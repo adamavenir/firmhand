@@ -1,7 +1,7 @@
 """New attachments must never replace an existing saved image."""
 from __future__ import annotations
 
-from freehand import export
+from firmhand import export
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
 

@@ -9,9 +9,9 @@ from urllib.parse import quote
 
 import pytest
 
-from freehand import session, workbench, workbench_state
-from freehand.runtime import auth
-from freehand.snapshots import SnapshotError
+from firmhand import session, workbench, workbench_state
+from firmhand.runtime import auth
+from firmhand.snapshots import SnapshotError
 from repl_driver import wait_until
 from test_server import Client
 
@@ -47,22 +47,22 @@ def git(cwd, *args):
 
 
 def test_state_survives_server_ports_and_merges_separate_drafts(client, tmp_path):
-    assert post(client, "state", changes={"freehand.drafts": {"a": "first"}, "freehand.sideWidth": "333"})[0] == 200
-    assert post(client, "state", changes={"freehand.drafts": {"b": "second"}})[0] == 200
-    assert post(client, "state", changes={"freehand.drafts": {"a": "new"}})[0] == 200
+    assert post(client, "state", changes={"firmhand.drafts": {"a": "first"}, "firmhand.sideWidth": "333"})[0] == 200
+    assert post(client, "state", changes={"firmhand.drafts": {"b": "second"}})[0] == 200
+    assert post(client, "state", changes={"firmhand.drafts": {"a": "new"}})[0] == 200
     other = Client(tmp_path / "another")
     try:
         data = get(other, "state")[1]
-        assert json.loads(data["freehand.drafts"]) == {"a": "new", "b": "second"}
-        assert data["freehand.sideWidth"] == "333" and client.base != other.base
+        assert json.loads(data["firmhand.drafts"]) == {"a": "new", "b": "second"}
+        assert data["firmhand.sideWidth"] == "333" and client.base != other.base
         assert other.request("/api/workbench/state", token=False)[0] == 403
         assert other.request("/api/workbench/state", {"changes": {}}, headers={"Origin": "https://bad.test"})[0] == 403
         assert post(other, "state", changes={"not-a-preference": "x"})[0] == 400
         assert (auth.home() / "workbench.sqlite3").stat().st_mode & 0o777 == 0o600
     finally:
         other.close()
-    assert post(client, "state", changes={"freehand.drafts": {"a": None}})[0] == 200
-    assert json.loads(get(client, "state")[1]["freehand.drafts"]) == {"b": "second"}
+    assert post(client, "state", changes={"firmhand.drafts": {"a": None}})[0] == 200
+    assert json.loads(get(client, "state")[1]["firmhand.drafts"]) == {"b": "second"}
 
 
 def test_explorer_independent_of_replies_and_symlink_boundaries(client, tmp_path):
@@ -254,21 +254,21 @@ def test_health_invalid_config_backup_and_no_model_calls(client):
 
 
 def test_state_bad_values_are_transactional():
-    workbench_state.patch({"freehand.drafts": {"A": "kept"}})
+    workbench_state.patch({"firmhand.drafts": {"A": "kept"}})
     with pytest.raises(ValueError):
-        workbench_state.patch({"freehand.drafts": {"A": "bad"}, "freehand.large": 123})
-    assert json.loads(workbench_state.read()["freehand.drafts"])["A"] == "kept"
+        workbench_state.patch({"firmhand.drafts": {"A": "bad"}, "firmhand.large": 123})
+    assert json.loads(workbench_state.read()["firmhand.drafts"])["A"] == "kept"
     with pytest.raises(workbench.WorkbenchError):
         workbench.parse_mcp("test", "missing-equals")
 
 
 def test_out_of_order_unload_writes_cannot_replace_newer_draft():
-    workbench_state.patch({"freehand.drafts": {"A": "new"}}, "tab", 2)
-    workbench_state.patch({"freehand.drafts": {"A": "old", "B": "other"}}, "tab", 1)
-    assert json.loads(workbench_state.read()["freehand.drafts"]) == {"A": "new", "B": "other"}
-    workbench_state.patch({"freehand.drafts": {"A": None}}, "tab", 3)
-    workbench_state.patch({"freehand.drafts": {"A": "new"}}, "tab", 2)
-    assert json.loads(workbench_state.read()["freehand.drafts"]) == {"B": "other"}
+    workbench_state.patch({"firmhand.drafts": {"A": "new"}}, "tab", 2)
+    workbench_state.patch({"firmhand.drafts": {"A": "old", "B": "other"}}, "tab", 1)
+    assert json.loads(workbench_state.read()["firmhand.drafts"]) == {"A": "new", "B": "other"}
+    workbench_state.patch({"firmhand.drafts": {"A": None}}, "tab", 3)
+    workbench_state.patch({"firmhand.drafts": {"A": "new"}}, "tab", 2)
+    assert json.loads(workbench_state.read()["firmhand.drafts"]) == {"B": "other"}
 
 
 def test_explicit_project_move_leaves_original_context_and_empty_folder(client, tmp_path):

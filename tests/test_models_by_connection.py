@@ -1,7 +1,7 @@
 """GET /api/models?connection= answers a saved connection's list and the scope a new session there would get."""
 from __future__ import annotations
 
-from freehand import session, ui
+from firmhand import session, ui
 import test_connections as connections
 import test_workbench as wb
 

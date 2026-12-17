@@ -1,4 +1,4 @@
-// Freehand's own notice for a reply that finished out of sight: a small card in the top right corner, in the app's
+// Firmhand's own notice for a reply that finished out of sight: a small card in the top right corner, in the app's
 // look, that opens its session when clicked. macOS gives an app without an Apple team signature no notifications,
 // and the system's grey banner is the system's look; this needs neither. It never takes focus from what the person
 // is doing, and goes when they come back to the app.
@@ -28,13 +28,13 @@ function createNotices({ BrowserWindow, screen, platform = process.platform, onO
       width: WIDTH, height: HEIGHT, show: false, frame: false, transparent: true, backgroundColor: "#00000000",
       hasShadow: false, resizable: false, movable: false, minimizable: false, maximizable: false,
       fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, acceptFirstMouse: true,
-      title: "Freehand notice", ...(platform === "darwin" ? { type: "panel" } : {}),
+      title: "Firmhand notice", ...(platform === "darwin" ? { type: "panel" } : {}),
       webPreferences: { preload: path.join(__dirname, "notice-preload.js"), contextIsolation: true,
                         nodeIntegration: false, sandbox: true,
                         autoplayPolicy: "no-user-gesture-required",     // its chime plays with no click first
                         backgroundThrottling: false },                    // and it paints as soon as it shows
     });
-    win.freehandNotice = true;
+    win.firmhandNotice = true;
     if (win.setAlwaysOnTop) win.setAlwaysOnTop(true, "floating");
     if (win.setVisibleOnAllWorkspaces) {
       // keep the app a foreground process on macOS so showing a notice does not drop its Dock icon

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src file: data:">
-<title>Freehand notice</title>
+<title>Firmhand notice</title>
 <style>
-  /* The app's own palette (src/freehand/web/app.css), so the notice reads as part of Freehand. */
+  /* The app's own palette (src/firmhand/web/app.css), so the notice reads as part of Firmhand. */
   :root {
     --raised: #ffffff; --ink: #18181b; --soft: #3f3f46; --muted: #71717a; --hair: rgba(24, 24, 27, .09);
     --hover: rgba(24, 24, 27, .06); --ok: #22a355; --bad: #e5484d;
@@ -73,7 +73,7 @@
 "use strict";
 const LIFE = 7000, MOST = 3;
 const stack = document.getElementById("stack");
-const bridge = window.freehandNotice;
+const bridge = window.firmhandNotice;
 const WORDS = {
   en: { done: "Reply is ready", now: "now", close: "Dismiss", stopped: "Stopped" },
   zh: { done: "回复已完成", now: "刚刚", close: "关闭", stopped: "已停止" },
@@ -153,7 +153,7 @@ function show(note) {
   mark.innerHTML = note.ok ? CHECK : BANG;
   art.append(icon, mark);
   const text = el("div", "text"), head = el("div", "head"), status = el("div", "status");
-  head.append(el("span", "title", note.title || "Freehand"), el("span", "when", words.now));
+  head.append(el("span", "title", note.title || "Firmhand"), el("span", "when", words.now));
   status.append(el("span", "body", note.ok ? words.done : (note.body || words.stopped)));
   text.append(head, status);
   const close = el("button", "close");

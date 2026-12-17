@@ -27,7 +27,7 @@ def test_documentation_allowlist(path):
 
 
 @pytest.mark.parametrize('path', [
-    'src/freehand/ui.py', 'src/freehand/prompt.md', 'desktop/README.md', '.github/workflows/ci.yml',
+    'src/firmhand/ui.py', 'src/firmhand/prompt.md', 'desktop/README.md', '.github/workflows/ci.yml',
     'tests/test_ci.py', 'pyproject.toml', 'uv.lock', 'AGENTS.md', 'docs/script.py', 'docs/site.js',
     'docs/package.json', 'README.py', 'new-file',
 ])
@@ -43,7 +43,7 @@ def route(paths, event_name='push', ref='refs/heads/main', workflow='CI', base=B
 @pytest.mark.parametrize('event', ['push', 'pull_request'])
 def test_docs_only_changes_skip_heavy_checks_but_mixed_changes_do_not(event):
     assert not route(['README.md', 'docs/releasing.md'], event_name=event)
-    assert route(['README.md', 'src/freehand/ui.py'], event_name=event)
+    assert route(['README.md', 'src/firmhand/ui.py'], event_name=event)
     assert route([], event_name=event)
 
 
@@ -341,7 +341,7 @@ def test_chrome_entrypoint_exports_prepared_path_before_browser_health_check(tmp
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     prepared = tmp_path / 'runner/Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'
-    assert output.read_text() == f'FREEHAND_CHROME={prepared}\n'
+    assert output.read_text() == f'FIRMHAND_CHROME={prepared}\n'
     workflow = (ROOT / '.github/workflows/ci.yml').read_text()
     assert workflow.index('ci.py chrome') < workflow.index('-k browser_connects') < workflow.index('--suite=browser')
-    assert 'FREEHAND_CHROME: ${{ steps.chrome.outputs.chrome-path }}' not in workflow
+    assert 'FIRMHAND_CHROME: ${{ steps.chrome.outputs.chrome-path }}' not in workflow

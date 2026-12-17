@@ -6,7 +6,7 @@ const API = "https://api.github.com/repos/microsoft/FreeHand/releases";
 async function publishedReleases(channel, request = fetch) {
   if (!["preview", "stable"].includes(channel)) throw new Error("Invalid update channel");
   const response = await request(channel === "stable" ? `${API}/latest` : `${API}?per_page=100`, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "Freehand-desktop" },
+    headers: { Accept: "application/vnd.github+json", "User-Agent": "Firmhand-desktop" },
     signal: AbortSignal.timeout(20000),
   });
   if (response.status === 404 && channel === "stable") return [];
@@ -28,12 +28,12 @@ function latestRelease(releases, current, channel) {
 }
 
 function installerNames(version, platform, arch, packageType) {
-  if (platform === "darwin" && arch === "arm64") return [`Freehand-${version}-arm64.dmg`];
-  if (platform === "darwin" && arch === "x64") return [`Freehand-${version}.dmg`];
+  if (platform === "darwin" && arch === "arm64") return [`Firmhand-${version}-arm64.dmg`];
+  if (platform === "darwin" && arch === "x64") return [`Firmhand-${version}.dmg`];
   if (platform === "linux" && arch === "x64") {
-    if (packageType === "deb") return [`freehand-desktop_${version}_amd64.deb`];
-    if (packageType === "rpm") return [`freehand-desktop-${version}.x86_64.rpm`];
-    return [`Freehand-${version}.AppImage`];
+    if (packageType === "deb") return [`firmhand-desktop_${version}_amd64.deb`];
+    if (packageType === "rpm") return [`firmhand-desktop-${version}.x86_64.rpm`];
+    return [`Firmhand-${version}.AppImage`];
   }
   return [];
 }
@@ -87,19 +87,19 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
 
   async function manual(release, reason) {
     const url = installerURL(release, platform, arch, packageType);
-    const answer = await showDialog({ type: "info", message: `Freehand ${release.tag_name.slice(1)} is available`,
+    const answer = await showDialog({ type: "info", message: `Firmhand ${release.tag_name.slice(1)} is available`,
       detail: `${reason}\n${url ? "Download the installer for this computer, then install it manually."
         : "No matching installer was found. Open the release page to review supported platforms."}`,
       buttons: [url ? "Open installer download" : "Open release page", "Later"], cancelId: 1 });
     if (answer.response !== 0) return { message: "Update postponed." };
     await openExternal(url || `${RELEASES}/tag/${release.tag_name}`);
-    return { message: "Opened the official download. Finish tasks and close Freehand before replacing the app." };
+    return { message: "Opened the official download. Finish tasks and close Firmhand before replacing the app." };
   }
 
   async function install() {
     const release = ready;
     let stopped = false;
-    const answer = await showDialog({ type: "info", message: `Freehand ${ready.tag_name.slice(1)} is ready`,
+    const answer = await showDialog({ type: "info", message: `Firmhand ${ready.tag_name.slice(1)} is ready`,
       detail: "Installation waits until tasks and integrated terminals are finished.",
       buttons: ["Restart and install", "Later"], cancelId: 1 });
     if (answer.response !== 0) return { message: "Update downloaded. Check for updates again when ready to install." };
@@ -147,12 +147,12 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
         channel: "latest", useMultipleRangeRequest: false });
       const found = await engine.checkForUpdates();
       if (!found || found.updateInfo.version !== release.tag_name.slice(1)) throw new Error("Missing update metadata");
-      if (platform === "darwin" && found.updateInfo.freehandMacSigned !== true) {
+      if (platform === "darwin" && found.updateInfo.firmhandMacSigned !== true) {
         return manual(release, "This release is not marked Developer ID signed; automatic installation is disabled.");
       }
       const version = release.tag_name.slice(1);
       const expected = platform === "darwin"
-        ? `Freehand-${version}${arch === "arm64" ? "-arm64" : ""}-mac.zip`
+        ? `Firmhand-${version}${arch === "arm64" ? "-arm64" : ""}-mac.zip`
         : installerNames(version, platform, arch, packageType)[0];
       // MacUpdater otherwise permits an Intel fallback when a broken feed omits the Apple Silicon ZIP.
       if (!found.updateInfo.files?.some((file) => file.url === expected && typeof file.sha512 === "string")) {
@@ -161,7 +161,7 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
       if (found.isUpdateAvailable === false) {
         return manual(release, "This update cannot be installed automatically on this system.");
       }
-      const answer = await showDialog({ type: "info", message: `Freehand ${found.updateInfo.version} is available`,
+      const answer = await showDialog({ type: "info", message: `Firmhand ${found.updateInfo.version} is available`,
         detail: "Download the update? You will be asked again before restarting to install.",
         buttons: ["Download", "Later"], cancelId: 1 });
       if (answer.response !== 0) return { message: "Update postponed." };

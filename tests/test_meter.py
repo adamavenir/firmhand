@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 from prompt_toolkit.output import DummyOutput
 
-from freehand import meter, session, style, ui
+from firmhand import meter, session, style, ui
 
 P = style.PALETTES["dark"]
 
@@ -52,7 +52,7 @@ def test_the_footer_gives_its_bar_up_while_the_stage_plays():
 
     from prompt_toolkit.history import InMemoryHistory
     from prompt_toolkit.input import create_pipe_input
-    from freehand import tui
+    from firmhand import tui
     host = SimpleNamespace(busy=False, palette=P, footer_parts=lambda: ("gpt-6.1-sol · high", 0.5, ""),
                            activity=lambda: [], interrupt=lambda: None, on_paste=lambda d: d, paste_image=lambda: None,
                            expand_last=lambda: None)

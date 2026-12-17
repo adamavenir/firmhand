@@ -28,15 +28,15 @@ def system_ca_file():
 
 
 if sys.argv[1:2] == ["__terminal__"]:
-    from freehand.terminal_child import main
+    from firmhand.terminal_child import main
     main()
-elif sys.argv[1:2] == ["__acp_mcp__"]:              # a session MCP worker of `freehand acp` (acp_mcp.Slot)
-    from freehand.acp_mcp import main
+elif sys.argv[1:2] == ["__acp_mcp__"]:              # a session MCP worker of `firmhand acp` (acp_mcp.Slot)
+    from firmhand.acp_mcp import main
     main()
 else:
     ca_file = system_ca_file()
     if ca_file:
         os.environ["SSL_CERT_FILE"] = ca_file
 
-    from freehand.cli import main
+    from firmhand.cli import main
     raise SystemExit(main())

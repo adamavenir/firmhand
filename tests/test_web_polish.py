@@ -171,17 +171,17 @@ def test_settings_reads_as_a_preferences_window_of_grouped_rows(page):
     assert page.eval("document.querySelector('#dialog .keys-button').dataset.combo") == "Mod+N"
     # About has the version, and the sidebar no longer does
     page.eval("document.querySelector('#dialog nav button[data-tab=\"about\"]').click()")
-    page.wait_for("document.querySelector('#dialog .about-hero')?.textContent.startsWith('Freehand ')")
+    page.wait_for("document.querySelector('#dialog .about-hero')?.textContent.startsWith('Firmhand ')")
     assert page.eval("$('about').textContent") == ""
     page.eval("document.querySelector('#dialog .settings-close').click()")
     assert not page.eval("dialog.open")
 
 
 def test_the_side_panel_has_its_tabs_in_its_header_and_never_opens_on_an_empty_preview(page):
-    page.eval("keep('freehand.panelTab', 'preview'); window.freehandPanels.togglePanel()")
+    page.eval("keep('firmhand.panelTab', 'preview'); window.firmhandPanels.togglePanel()")
     page.wait_for("!$('drawer').hidden && Boolean(document.querySelector('#drawer .workbench'))")
     # a preview nobody opened is not what the panel opens on: the files are
-    assert page.eval("freehandWorkbench.selected()") == "files"
+    assert page.eval("firmhandWorkbench.selected()") == "files"
     assert page.eval("document.querySelector('.drawer-tabs').parentElement.matches('#drawer > header')")
     assert page.eval("$('drawer').classList.contains('tabbed')")
     assert page.eval("getComputedStyle($('drawer-title')).visibility") == "hidden"
@@ -351,7 +351,7 @@ def test_folded_conversations_show_working_then_unread_until_reviewed(page):
     page.eval("Object.assign(view.overview.no_project.sessions[0], {busy: false, updated: 110}); drawSessions()")
     assert page.eval(f"{dot}.className") == "dot unread"
     assert page.eval(f"{dot}.title") == "2 conversations finished since you last looked"
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval(f"{dot}.title") == "2 个会话已完成，尚未查看"
     ui.click(page, "#conversations-heading")
     assert page.eval(dot) is None
@@ -460,8 +460,8 @@ def test_working_sessions_stay_together_when_another_finishes_or_is_reviewed(pag
 
 
 def test_models_rows_wear_brand_marks_and_keep_lesser_actions_out_of_sight(page):
-    from freehand import connections
-    from freehand.runtime import auth, providers
+    from firmhand import connections
+    from firmhand.runtime import auth, providers
     auth.Store().set_api_key("OPENROUTER_API_KEY", "fixture-only")
     connections.mutate({"operation": "save", "name": "OpenRouter", "default": True, "config": {
         "provider": providers.CHAT, "api_base": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY",
@@ -480,9 +480,9 @@ def test_models_rows_wear_brand_marks_and_keep_lesser_actions_out_of_sight(page)
 
 
 def test_a_newcomer_adds_a_service_by_picking_it_and_pasting_its_key(page, monkeypatch):
-    from freehand import connections
-    from freehand.runtime import auth
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    from firmhand import connections
+    from firmhand.runtime import auth
+    monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
     page.eval("void openSettings('account')")
     # nothing works yet: what new conversations would use says so, and the services are there to pick from
     page.wait_for("Boolean(document.querySelector('#dialog .service-tile[data-service=openai]'))")
@@ -509,9 +509,9 @@ def test_a_local_server_and_a_custom_endpoint_are_really_connected(page, monkeyp
     it; a custom endpoint keeps its address, protocol and key, the key under a variable of its own."""
     import http.server
     import threading
-    from freehand import ui as model_ui
-    from freehand import connections
-    from freehand.runtime import auth
+    from firmhand import ui as model_ui
+    from firmhand import connections
+    from firmhand.runtime import auth
 
     class Models(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -561,15 +561,15 @@ def test_a_local_server_and_a_custom_endpoint_are_really_connected(page, monkeyp
         team = next(p for p in connections.overview()["items"] if p["name"] == "Team proxy")
         assert team["config"]["api_base"] == "https://proxy.example/v1"
         assert team["config"]["provider"] == "anthropic" and team["config"]["auth"] == "api_key"
-        assert team["config"]["api_key_env"].startswith("FREEHAND_CONNECTION_")
+        assert team["config"]["api_key_env"].startswith("FIRMHAND_CONNECTION_")
         assert auth.Store().api_keys()[team["config"]["api_key_env"]] == "sk-fixture-only"
     finally:
         local.shutdown()
 
 
 def test_a_gateway_is_not_taken_for_the_service_its_endpoint_once_named(page):
-    from freehand import session as settings
-    from freehand.runtime import providers
+    from firmhand import session as settings
+    from firmhand.runtime import providers
     for key, value in {"provider": providers.CHAT, "api_base": "https://openrouter.ai/api/v1",
                        "api_key_env": "OPENROUTER_API_KEY", "model": "acme-dev-anthropic-claude-opus-5-5",
                        "gateway": {"api_base": "http://127.0.0.1:9/v1", "api_key_env": "GATEWAY_API_KEY"}}.items():

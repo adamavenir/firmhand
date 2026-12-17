@@ -7,7 +7,7 @@ import pytest
 from rich.console import Console
 
 from fakes import load_runtime
-from freehand import ui
+from firmhand import ui
 
 
 def charge(tmp_path, model, usage, pricing=None):

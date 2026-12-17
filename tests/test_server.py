@@ -1,4 +1,4 @@
-"""`freehand web`: the local server's API over real sessions, and who it answers."""
+"""`firmhand web`: the local server's API over real sessions, and who it answers."""
 from __future__ import annotations
 
 import base64
@@ -16,7 +16,7 @@ import pytest
 from fake_providers import FakeChat
 from fakes import FakeResponses, call, say
 from repl_driver import wait_until
-from freehand import server, session
+from firmhand import server, session
 
 
 class Client:
@@ -151,7 +151,7 @@ def test_a_long_first_message_names_its_session_up_to_a_word_with_an_ellipsis():
 
 @pytest.mark.parametrize("recovers", [True, False])
 def test_empty_chat_replies_keep_working_or_report_a_persistent_error(project, monkeypatch, recovers):
-    monkeypatch.setattr("freehand.runtime.agent.RETRY_DELAY_S", 0.01)
+    monkeypatch.setattr("firmhand.runtime.agent.RETRY_DELAY_S", 0.01)
     observed = []
     seen = []
 
@@ -196,7 +196,7 @@ def test_a_new_folder_is_asked_about_and_no_credentials_is_said_before_a_turn(tm
     status, made = client.request("/api/sessions", {})
     assert status == 200
     status, err = client.request(f"/api/sessions/{made['id']}/message", {"text": "hello"})
-    assert status == 409 and "freehand login" in err["error"]
+    assert status == 409 and "firmhand login" in err["error"]
     status, data = client.request(f"/api/sessions/{made['id']}")
     assert data["history"] == [] and data["state"]["busy"] is False
     assert client.request("/api/sessions/nope")[0] == 404 and client.request("/api/sessions/..")[0] == 404
@@ -211,9 +211,9 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     assert session.trust(client.hub.cwd) is None
 
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
-    with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `freehand web` opens
+    with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `firmhand web` opens
         html = page.read().decode()
-        assert "<title>Freehand</title>" in html
+        assert "<title>Firmhand</title>" in html
         assert "default-src 'self'" in page.headers["Content-Security-Policy"]
         assert "Set-Cookie" not in page.headers
     with pytest.raises(urllib.error.HTTPError) as refused:
@@ -358,7 +358,7 @@ def test_the_web_command_prints_its_address_as_json_and_stops_on_an_interrupt(tm
     import signal
     import subprocess
     import sys
-    proc = subprocess.Popen([sys.executable, "-m", "freehand", "web", "--json"], cwd=tmp_path, stdout=subprocess.PIPE,
+    proc = subprocess.Popen([sys.executable, "-m", "firmhand", "web", "--json"], cwd=tmp_path, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, env={**os.environ})
     try:
         started = json.loads(proc.stdout.readline())
@@ -366,7 +366,7 @@ def test_the_web_command_prints_its_address_as_json_and_stops_on_an_interrupt(tm
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         with opener.open(started["url"], timeout=20) as page:
             html = page.read().decode()
-        assert "<title>Freehand</title>" in html
+        assert "<title>Firmhand</title>" in html
         for name in ("app.js", "app.css", "favicon.svg", "logo-on-light.svg", "logo-on-dark.svg"):
             assert name in html
             with opener.open(started["url"].split("/?")[0] + "/" + name, timeout=20) as asset:   # each one is served
@@ -565,7 +565,7 @@ def test_settings_are_changed_from_the_page_and_a_saved_key_is_never_sent_back(c
 
 
 def test_the_page_is_told_which_service_new_sessions_use_and_making_one_default_moves_it(client, monkeypatch):
-    from freehand.runtime import auth
+    from firmhand.runtime import auth
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert client.request("/api/settings")[1]["current"] == "openai"            # nothing set: OpenAI's own API
     store = auth.Store()
@@ -626,11 +626,11 @@ def test_a_session_is_exported_and_deleted_and_files_are_found_for_a_mention(pro
         srv.close()
     project.request(f"/api/sessions/{sid}/title", {"title": "Cart: fix / tidy"})
     headers, page = project.raw(f"/api/sessions/{sid}/export")        # named after its title, cleaned
-    assert 'filename="freehand-Cart-fix-tidy.html"' in headers["Content-Disposition"] and b"hi there" in page
+    assert 'filename="firmhand-Cart-fix-tidy.html"' in headers["Content-Disposition"] and b"hi there" in page
     project.request(f"/api/sessions/{sid}/title", {"title": "购物车 修复"})
     headers, _ = project.raw(f"/api/sessions/{sid}/export")            # beyond ASCII: the UTF-8 name, and the id
-    assert f'filename="freehand-{sid}.html"' in headers["Content-Disposition"]
-    wide = "filename*=UTF-8''freehand-%E8%B4%AD%E7%89%A9%E8%BD%A6-%E4%BF%AE%E5%A4%8D.html"
+    assert f'filename="firmhand-{sid}.html"' in headers["Content-Disposition"]
+    wide = "filename*=UTF-8''firmhand-%E8%B4%AD%E7%89%A9%E8%BD%A6-%E4%BF%AE%E5%A4%8D.html"
     assert wide in headers["Content-Disposition"]
     assert headers["Content-Security-Policy"] == "sandbox"
     headers, text = project.raw(f"/api/sessions/{sid}/export?format=md")
@@ -879,7 +879,7 @@ def test_a_session_is_listed_from_its_first_message_and_projects_keep_the_order_
 
 def test_a_new_session_is_listed_at_once_even_while_its_first_snapshot_is_slow(tmp_path, client, monkeypatch):
     import time as _time
-    from freehand import snapshots
+    from firmhand import snapshots
     real = snapshots.Snapshots.checkpoint
     monkeypatch.setattr(snapshots.Snapshots, "checkpoint", lambda self, label: (_time.sleep(1.5), real(self, label))[1])
     srv = FakeResponses([[say("ok")]])
@@ -935,7 +935,7 @@ def test_interrupt_does_not_wait_for_slow_snapshot_and_emits_stopping(tmp_path, 
     import http.server
     import threading
     import time as _time
-    from freehand import snapshots
+    from firmhand import snapshots
 
     release_snap = threading.Event()
     snap_started = threading.Event()
@@ -999,7 +999,7 @@ def test_interrupt_does_not_wait_for_slow_snapshot_and_emits_stopping(tmp_path, 
 def test_a_stopped_turn_read_back_ends_when_it_was_stopped(tmp_path):
     # The page measures a turn from the person's message to its last event that has a time; a command stopped with
     # Esc has no result, so without the stop's own time a 40-second turn read back as one second.
-    from freehand import control
+    from firmhand import control
     (tmp_path / "log").mkdir()
     lines = [{"ts": 100.0, "kind": "user", "text": "sleep", "images": 0},
              {"ts": 101.0, "kind": "tool_call", "tool": "bash", "args": json.dumps({"command": "sleep 40"})},
@@ -1044,7 +1044,7 @@ def test_a_model_and_effort_chosen_while_the_model_works_are_set_when_the_turn_e
 
 
 def test_the_sidebar_search_finds_words_in_a_conversation_not_only_in_names(tmp_path):
-    from freehand import server as srv_mod
+    from firmhand import server as srv_mod
     srv = FakeResponses([[say("The parser lives in src/zebra_parse.py.")]])
     try:
         session.save_setting("api_base", srv.url)
@@ -1061,7 +1061,7 @@ def test_the_sidebar_search_finds_words_in_a_conversation_not_only_in_names(tmp_
 
 
 def test_listed_sessions_name_their_project_for_the_quick_switcher(tmp_path):
-    from freehand import server as srv_mod
+    from firmhand import server as srv_mod
     hub = srv_mod.Hub(tmp_path)
     d = session.create(tmp_path, interactive=True)
     session.set_title(d, "zebra work")
@@ -1083,7 +1083,7 @@ def test_a_refused_post_closes_its_connection_so_the_next_request_is_not_read_fr
 
 
 def test_the_persons_own_command_is_stopped_by_an_interrupt(tmp_path):
-    from freehand import server as srv_mod
+    from firmhand import server as srv_mod
     hub = srv_mod.Hub(tmp_path)
     c = hub.controller(session.create(tmp_path, interactive=True).name)
     done = {}
@@ -1106,7 +1106,7 @@ def test_two_folders_of_one_name_are_told_apart_by_the_folder_above(tmp_path, cl
 
 
 def test_stopped_receipt_is_already_idle_and_can_rewind(project, monkeypatch):
-    from freehand.runtime.agent import Cancelled
+    from firmhand.runtime.agent import Cancelled
 
     client = project
     session.set_trust(client.hub.cwd, True)

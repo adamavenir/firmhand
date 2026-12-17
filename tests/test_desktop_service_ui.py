@@ -23,7 +23,7 @@ def test_pending_desktop_update_notice_in_the_real_page(client, chrome_page, lan
     try:
         start(chrome_page, client, sid)
         chrome_page.set_viewport(1280, 860)
-        chrome_page.eval(f"freehandLanguage({json.dumps(language)})")
+        chrome_page.eval(f"firmhandLanguage({json.dumps(language)})")
         chrome_page.eval("show({type:'user',text:'请检查桌面应用更新后的后台服务。',n:0}); "
                          "show({type:'assistant',text:'正在检查后台服务。更新会等待当前任务完成，不会中断执行。'}); "
                          "setInput('任务完成后，请继续检查更新结果。'); keepDraft()")

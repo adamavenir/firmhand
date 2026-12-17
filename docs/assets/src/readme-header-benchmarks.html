@@ -32,7 +32,7 @@ h2{font-size:42px;font-weight:800;letter-spacing:-.025em;line-height:1.1}
 .foot small{display:block;font-size:13px;color:#55555b;margin-top:4px}
 </style>
 <header>
-  <img src="../../../src/freehand/web/logo-on-light.svg" alt="">
+  <img src="../../../src/firmhand/web/logo-on-light.svg" alt="">
   <p><b>Five benchmarks, averaged</b> across GPT-6-astra and Claude Opus 5.5. First-party: Codex, Claude Code.</p>
 </header>
 <div class="panels" id="panels"></div>
@@ -53,7 +53,7 @@ const P = [
   {t:"Fastest", s:"Mean normalized time per task, minutes",
     v:[31.7,33.0,32.0,36.5,35.2], f:x=>x.toFixed(1), floor:0, top:37},
 ];
-const names = ["Freehand","First-party","OpenCode","Pi","DeepSeek Harness"];
+const names = ["Firmhand","First-party","OpenCode","Pi","DeepSeek Harness"];
 const root = document.getElementById("panels");
 P.forEach((p,i)=>{
   const el = document.createElement("section");

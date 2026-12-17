@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from freehand import modelmetadata  # noqa: E402
+from firmhand import modelmetadata  # noqa: E402
 
 URL = "https://models.dev/api.json"
 
@@ -24,12 +24,12 @@ URL = "https://models.dev/api.json"
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, help="Use a downloaded catalog instead of the network")
-    parser.add_argument("--output", type=Path, default=ROOT / "src/freehand/model-metadata.json")
+    parser.add_argument("--output", type=Path, default=ROOT / "src/firmhand/model-metadata.json")
     args = parser.parse_args()
     if args.source:
         raw = args.source.read_bytes()
     else:
-        request = urllib.request.Request(URL, headers={"User-Agent": "freehand-model-metadata"})
+        request = urllib.request.Request(URL, headers={"User-Agent": "firmhand-model-metadata"})
         with urllib.request.urlopen(request, timeout=60) as response:
             raw = response.read()
     catalog = json.loads(raw)

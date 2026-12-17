@@ -1,4 +1,4 @@
-"""Real headless Chromium E2E + state-machine fuzz tests against `freehand web` + scripted FakeResponses.
+"""Real headless Chromium E2E + state-machine fuzz tests against `firmhand web` + scripted FakeResponses.
 
 Zero external dependencies: drives Chromium via Chrome DevTools Protocol using our own stdlib wsclient.py.
 """
@@ -24,13 +24,13 @@ import pytest
 
 from browser_ui import review_screenshots
 from fakes import FakeResponses, call, say
-from freehand import server, session
-from freehand.runtime import providers, wsclient
+from firmhand import server, session
+from firmhand.runtime import providers, wsclient
 
 
 def _find_chrome() -> str | None:
     candidates = [
-        os.environ.get("FREEHAND_CHROME") or "",
+        os.environ.get("FIRMHAND_CHROME") or "",
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",
         shutil.which("google-chrome") or "",
@@ -50,7 +50,7 @@ class CDPPage:
     live = set()
 
     def __init__(self, chrome: str) -> None:
-        self.user_dir = tempfile.mkdtemp(prefix="freehand-cdp-")
+        self.user_dir = tempfile.mkdtemp(prefix="firmhand-cdp-")
         args = [chrome, "--headless=new", "--remote-debugging-port=0", "--remote-allow-origins=*",
                 f"--user-data-dir={self.user_dir}", "--no-first-run", "--no-default-browser-check",
                 "--disable-gpu", "--disable-extensions", "--window-size=1280,860",
@@ -59,7 +59,7 @@ class CDPPage:
                 "--blink-settings=primaryHoverType=2,availableHoverTypes=2,"
                 "primaryPointerType=4,availablePointerTypes=4"]
         # Ubuntu 24.04 AppArmor blocks unprivileged user namespaces on CI runners unless sandbox is disabled.
-        if sys.platform.startswith("linux") and (os.environ.get("CI") or os.environ.get("FREEHAND_CHROME_NO_SANDBOX")):
+        if sys.platform.startswith("linux") and (os.environ.get("CI") or os.environ.get("FIRMHAND_CHROME_NO_SANDBOX")):
             args.extend(["--no-sandbox", "--disable-dev-shm-usage"])
         args.append("about:blank")
         self.proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -257,7 +257,7 @@ def test_urls_built_with_an_asset_ticket_stay_good_while_the_page_is_open(
 
 def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
         tmp_path, isolated_home, chrome_page, monkeypatch):
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
     srv = FakeResponses([
         [call("bash", 1, command="echo e2e-ok > ran.txt")],
         [say("Here is **bold** and [link https://a.test](https://b.test).")],
@@ -330,7 +330,7 @@ def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
 def test_web_e2e_amazon_bedrock_is_added_in_the_region_named(tmp_path, isolated_home, chrome_page, monkeypatch):
     for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -368,7 +368,7 @@ def test_web_e2e_amazon_bedrock_is_added_in_the_region_named(tmp_path, isolated_
 def test_web_e2e_azure_openai_is_added_with_its_resource_and_deployment(tmp_path, isolated_home, chrome_page,
                                                                         monkeypatch):
     monkeypatch.delenv("AZURE_OPENAI_API_KEY", raising=False)
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -409,8 +409,8 @@ def test_web_e2e_vertex_ai_is_added_with_its_project_and_no_key(tmp_path, isolat
     for name in ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GCLOUD_PROJECT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path / "gcloud"))
-    monkeypatch.setattr("freehand.runtime.auth.google_installed", lambda: True)
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("firmhand.runtime.auth.google_installed", lambda: True)
+    monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -993,7 +993,7 @@ def test_web_e2e_the_composer_does_not_lose_or_misread_what_the_person_does(tmp_
     srv = FakeResponses([[say("first")], [call("bash", 1, command="sleep 4")], [say("slept")],
                          [say("a path, read")]])
     project = tmp_path / "project"
-    project.mkdir()                                  # snapshots must not include the test's Freehand home
+    project.mkdir()                                  # snapshots must not include the test's Firmhand home
     httpd = _serve_page(project, srv, chrome_page)
     value = "document.getElementById('input').value"
     busy = "Boolean(view.state && view.state.busy)"
@@ -1041,10 +1041,10 @@ def test_web_e2e_the_composer_does_not_lose_or_misread_what_the_person_does(tmp_
         chrome_page.eval("add(el('p', '', 'more'))")
         assert chrome_page.eval("log.scrollTop") == top and not chrome_page.eval("$('latest').hidden")
         # another tab's draft is not written over by this one's
-        chrome_page.eval("localStorage.setItem('freehand.drafts', JSON.stringify({other: 'from the other tab'}))")
+        chrome_page.eval("localStorage.setItem('firmhand.drafts', JSON.stringify({other: 'from the other tab'}))")
         _type(chrome_page, "mine")
         chrome_page.eval("saveDrafts()")
-        kept = chrome_page.eval("JSON.parse(localStorage.getItem('freehand.drafts'))")
+        kept = chrome_page.eval("JSON.parse(localStorage.getItem('firmhand.drafts'))")
         assert kept["other"] == "from the other tab" and "mine" in kept.values()
         assert not chrome_page.exceptions, f"JS exceptions: {chrome_page.exceptions}"
     finally:

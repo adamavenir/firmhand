@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from freehand import server
+from firmhand import server
 import test_web_e2e as e2e
 import test_web_files as files
 from test_web_math import markdown
@@ -280,7 +280,7 @@ def test_reading_position_resize_latest_and_mobile_layout(page):
     assert "New content" in page.eval("$('latest').textContent")
     page.eval("closeDrawer(); window.anchor=readingPosition(); "
               "document.querySelector('.resize-side').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))")
-    assert page.eval("recall('freehand.sideWidth',0)") == 284
+    assert page.eval("recall('firmhand.sideWidth',0)") == 284
     assert abs(page.eval("anchor.range.getBoundingClientRect().top - anchor.top")) < 3
     page.eval("toBottom()")
     assert not page.eval("view.unseenContent")
@@ -294,7 +294,7 @@ def test_reading_position_resize_latest_and_mobile_layout(page):
 
 def test_interface_visual_fixtures(page):
     # Optional artifacts are test fixtures only; no real chat, account information or model requests.
-    directory = os.environ.get("FREEHAND_UI_SCREENSHOTS")
+    directory = os.environ.get("FIRMHAND_UI_SCREENSHOTS")
     if not directory:
         return
     folder = Path(directory)
@@ -314,23 +314,23 @@ def test_interface_visual_fixtures(page):
     for theme in ("light", "dark"):
         page.eval(f"applyTheme('{theme}')")
         image = page.call("Page.captureScreenshot", {"format": "png"})
-        (folder / f"freehand-ui-{theme}.png").write_bytes(base64.b64decode(image["data"]))
+        (folder / f"firmhand-ui-{theme}.png").write_bytes(base64.b64decode(image["data"]))
     page.eval("applyTheme('light'); fileTabs.length=0; "
               "activeFile={sid:'fixture',path:'docs/README.md',loading:false,scroll:0,"
               "data:{kind:'text',name:'README.md',size:128,text:'# Read-only preview\\n\\n**Markdown** and code.\\n'},"
               "info:{name:'README.md',path:'/workspace/docs/README.md',can_open:true}}; "
               "fileTabs.push({sid:'fixture',path:'app.py'},activeFile); drawFilePreview()")
     image = page.call("Page.captureScreenshot", {"format": "png"})
-    (folder / "freehand-ui-preview.png").write_bytes(base64.b64decode(image["data"]))
+    (folder / "firmhand-ui-preview.png").write_bytes(base64.b64decode(image["data"]))
     page.eval("closeDrawer(); commandPalette()")
     page.wait_for("document.activeElement.classList.contains('palette-search')")
     image = page.call("Page.captureScreenshot", {"format": "png"})
-    (folder / "freehand-ui-switcher.png").write_bytes(base64.b64decode(image["data"]))
+    (folder / "firmhand-ui-switcher.png").write_bytes(base64.b64decode(image["data"]))
     page.eval("dialogResolve(null)")
     page.set_viewport(390, 844)
     page.eval("closeDrawer(); applyTheme('light')")
     image = page.call("Page.captureScreenshot", {"format": "png"})
-    (folder / "freehand-ui-mobile.png").write_bytes(base64.b64decode(image["data"]))
+    (folder / "firmhand-ui-mobile.png").write_bytes(base64.b64decode(image["data"]))
     page.eval("view.session=null")
 
 
@@ -344,12 +344,12 @@ def test_pointer_panel_resize_persists_and_keyboard_reset(page):
     page.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x - 70, "y": y, "button": "left", "buttons": 1})
     page.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x - 70, "y": y,
                                           "button": "left", "clickCount": 1})
-    assert abs(page.eval("recall('freehand.drawerWidth',0)") - original - 70) < 2
+    assert abs(page.eval("recall('firmhand.drawerWidth',0)") - original - 70) < 2
     page.wait_for("!document.body.classList.contains('resizing')")
     page.eval("document.querySelector('.resize-drawer').dispatchEvent(new KeyboardEvent('keydown',{key:'Home'}))")
     assert page.eval("$('drawer').getBoundingClientRect().width") == 340
     page.eval("document.querySelector('.resize-drawer').dispatchEvent(new MouseEvent('dblclick'))")
-    assert page.eval("recall('freehand.drawerWidth',null)") is None
+    assert page.eval("recall('firmhand.drawerWidth',null)") is None
 
 
 def test_file_link_style_does_not_style_type_icons_as_code_or_reserve_menu_space(page):

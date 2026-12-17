@@ -11,8 +11,8 @@ import argparse
 import pytest
 
 from fakes import FakeAuth, signed_in_store
-from freehand import cli
-from freehand.runtime import auth
+from firmhand import cli
+from firmhand.runtime import auth
 import test_connections as conn
 import test_workbench as wb
 
@@ -22,7 +22,7 @@ client = wb.client
 @pytest.fixture
 def slow_auth(monkeypatch, isolated_home):
     srv = FakeAuth(rotate_refresh_tokens=True, refresh_delay=5.5)
-    monkeypatch.setenv("FREEHAND_AUTH_BASE", srv.url)
+    monkeypatch.setenv("FIRMHAND_AUTH_BASE", srv.url)
     signed_in_store(isolated_home, expires_in=10)       # inside REFRESH_MARGIN_S: the next use refreshes
     yield srv
     srv.close()
@@ -54,9 +54,9 @@ def test_new_session_picker_does_not_sign_the_person_out_on_a_slow_token_endpoin
     assert_sign_in_survived(slow_auth)
 
 
-def test_freehand_models_does_not_sign_the_person_out_on_a_slow_token_endpoint(slow_auth, monkeypatch):
+def test_firmhand_models_does_not_sign_the_person_out_on_a_slow_token_endpoint(slow_auth, monkeypatch):
     monkeypatch.setattr(auth, "get_json", lambda url, token=None, timeout=60: {"models": []})
     rc = cli.cmd_models(argparse.Namespace(provider=None, sync=False))
-    print("freehand models exit:", rc, "refreshes the server issued:", slow_auth.issued)
+    print("firmhand models exit:", rc, "refreshes the server issued:", slow_auth.issued)
     assert rc == 0
     assert_sign_in_survived(slow_auth)

@@ -1,11 +1,11 @@
 # Configuration
 
-Freehand keeps everything under `~/.freehand/` (or `$FREEHAND_HOME`).
+Firmhand keeps everything under `~/.firmhand/` (or `$FIRMHAND_HOME`).
 
 | Path | Contents |
 |---|---|
 | `config.json` | your settings: the defaults of new sessions, and how the interface looks |
-| `auth.json` | credentials (mode 0600): the ChatGPT sign-in and API keys saved with `freehand login` |
+| `auth.json` | credentials (mode 0600): the ChatGPT sign-in and API keys saved with `firmhand login` |
 | `AGENTS.md` | your own instructions, given to the model at the start of every session |
 | `skills/` | your skills (see [Skills](usage.md#skills)) |
 | `sessions/` | one directory per session |
@@ -18,7 +18,7 @@ Freehand keeps everything under `~/.freehand/` (or `$FREEHAND_HOME`).
 One JSON object. Every key is optional. Slash commands write some of them (`/model`, `/effort`, `/theme`,
 `/thinking`), and so does the question about trusting a folder.
 
-A file that is not valid JSON stops Freehand at startup with the line and column of the mistake. It is never
+A file that is not valid JSON stops Firmhand at startup with the line and column of the mistake. It is never
 replaced by defaults and never written over.
 
 ### Model and provider
@@ -43,7 +43,7 @@ replaced by defaults and never written over.
 | `stream_idle_timeout_ms` | milliseconds | `300000` | timeout waiting for response data; a connection that sends only keep-alives gets four times as long |
 | `retry_budget_s` | seconds or `null` | `null` | optional cap on accumulated retry waits, excluding request time |
 | `gateway` | an object | none | one service for several model families: see [gateway.md](gateway.md) |
-| `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `freehand mcp add`: see [MCP servers](usage.md#mcp-servers) |
+| `mcp_servers` | `{"<name>": {...}}` | none | MCP servers, written by `firmhand mcp add`: see [MCP servers](usage.md#mcp-servers) |
 
 `model`, `api_base`, `api_key_env`, `auth`, `request_extra` and `service_tier` belong to the `provider` in the same
 file; a session started with another `--provider` does not take them.
@@ -99,7 +99,7 @@ Completions only, not a generic parameter surface for every protocol.
 
 Catalog values are suggestions, not a guarantee of your endpoint's allowance. When the same model ID has
 conflicting catalog entries, the snapshot uses the smallest reported limit; adjust it to match your service.
-`freehand models --sync` explicitly refreshes local context windows, output limits, capabilities and pricing.
+`firmhand models --sync` explicitly refreshes local context windows, output limits, capabilities and pricing.
 Saved model overrides still take precedence and are not rewritten by a sync. Context lookup retains its existing
 cache and built-in-table precedence, with the bundled snapshot as an additional offline fallback. This does not
 enable context compaction; that remains a separate setting.
@@ -136,7 +136,7 @@ choosing **Standard (default)**. A per-model tier overrides the connection's tie
 or `null` model option) restores inheritance. Switching models restores that model's override or the connection default.
 Saving affects new conversations only; existing conversations retain their connection snapshot.
 
-For CLI/headless use, set this in `~/.freehand/config.json` for new sessions, or in a session's `config.json` before
+For CLI/headless use, set this in `~/.firmhand/config.json` for new sessions, or in a session's `config.json` before
 resuming it:
 
 ```json
@@ -147,7 +147,7 @@ resuming it:
 ```
 
 Unset or `null` omits `service_tier`; an explicit value is sent unchanged, including over WebSocket transport.
-Freehand does not change model, effort or authentication, silently downgrade the tier, or retry a rejected tier
+Firmhand does not change model, effort or authentication, silently downgrade the tier, or retry a rejected tier
 without it. The service decides availability and actual processing; requesting a tier does not guarantee it is used.
 `request_extra` remains Chat Completions only; this setting does not add a tier to Chat or Anthropic requests.
 
@@ -158,16 +158,16 @@ Authentication differences (official documentation checked 2026-12-03; no live i
   [Responses reference](https://developers.openai.com/api/reference/resources/responses/methods/create) also lists
   `auto`, `default`, `flex`, `scale` and `ultrafast`; access and availability vary. With no tier supplied, OpenAI uses
   project defaults, which may themselves enable Fast mode. Its response can report a different actual tier, for
-  example `default` after a service-side downgrade. Freehand's local token-cost estimates are not a tier-aware bill.
+  example `default` after a service-side downgrade. Firmhand's local token-cost estimates are not a tier-aware bill.
 - **ChatGPT sign-in:** uses the same public Responses endpoint but draws on ChatGPT plan usage, not API-key billing.
   The [plan API requirements](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
-  require `store: false` and `stream: true`, and reject fields such as `max_output_tokens`; Freehand preserves these
+  require `store: false` and `stream: true`, and reject fields such as `max_output_tokens`; Firmhand preserves these
   restrictions. They do not list `service_tier` as unsupported, but do not explicitly confirm `priority` availability
   or its plan-usage treatment either. **Priority on ChatGPT plans is unconfirmed**, not implied by API-key support.
-  Freehand forwards an explicitly chosen tier with either authentication method and surfaces any service rejection;
+  Firmhand forwards an explicitly chosen tier with either authentication method and surfaces any service rejection;
   it never falls back to an API key to obtain a tier. Leave it unspecified if unsure.
 - **Compatible Responses services:** support and pricing are defined by that service. Saved tier names not in the
-  dropdown are preserved; Freehand does not maintain a model-specific tier allowlist.
+  dropdown are preserved; Firmhand does not maintain a model-specific tier allowlist.
 
 ### Retries and recovery
 
@@ -190,7 +190,7 @@ details. The **Try again** button resends the last user message after rewinding 
 
 ### Reasoning effort
 
-For providers with an effort field, Freehand sends the selected `reasoning_effort` unchanged. It does not
+For providers with an effort field, Firmhand sends the selected `reasoning_effort` unchanged. It does not
 upgrade or downgrade levels to fit a model. An unsupported level can return a provider error; choose a supported
 level explicitly. Provider-specific field names still differ. Models with only a thinking on/off switch do not
 have a numeric or named effort control. For Chat Completions, `request_extra` remains an explicit wire override.
@@ -200,12 +200,12 @@ have a numeric or named effort control. For Chat Completions, `request_extra` re
 Interactive sessions (terminal, browser and desktop) give brief progress updates by default: one short sentence
 before the first tool call, then meaningful updates at findings, changes of direction or blockers, without narrating
 internal deliberation. The extra instructions, messages and reminders use a few more tokens; turn it off in
-**Settings → General → Progress updates**. Headless runs (`freehand -p`) and runs of the bare runtime leave it off
+**Settings → General → Progress updates**. Headless runs (`firmhand -p`) and runs of the bare runtime leave it off
 unless their config sets it.
 
 With a conversation open, choose **This conversation and new ones** or **New conversations**. A change to a working
 conversation takes effect after its current turn; other existing conversations keep their configuration. The same
-setting can be written as `"progress_updates": true` in `~/.freehand/config.json` for new sessions, or in a session's
+setting can be written as `"progress_updates": true` in `~/.firmhand/config.json` for new sessions, or in a session's
 `config.json` before resuming it. Set it to `false` to disable it. Sessions created before it became the default
 keep it off until it is turned on.
 
@@ -256,10 +256,10 @@ A model may return nothing when no natural follow-up is implied; suggestions are
 
 ### Optional context compaction
 
-Context remains model-managed by default: Freehand does not summarize or remove history on a schedule. The one
+Context remains model-managed by default: Firmhand does not summarize or remove history on a schedule. The one
 exception is a last-resort fallback, described below, for a context that would no longer fit the model's window.
 To opt into rolling automatic summaries, use **Settings → Context** in the browser or desktop app, or add this
-object to `~/.freehand/config.json` for new sessions:
+object to `~/.firmhand/config.json` for new sessions:
 
 ```json
 {
@@ -284,7 +284,7 @@ When a context window is known, the effective threshold is the smaller of `thres
 `context_window - reserve_tokens`. Without a known window, set an explicit threshold. The check runs before
 ordinary model requests; it triggers when context **exceeds** the threshold, not at a fixed percentage. The last
 successful request's token usage plus estimates for subsequent messages is preferred; after edits or a model
-switch, Freehand falls back to approximate character-based counting. This is not a precise tokenizer or a
+switch, Firmhand falls back to approximate character-based counting. This is not a precise tokenizer or a
 hard upper bound, especially for images and non-English text. Use enough headroom for your workload.
 
 The current model and provider generate a structured summary of older messages, updating any previous summary.
@@ -294,7 +294,7 @@ tools and cannot receive live steering; messages typed during it remain queued f
 Responses, Anthropic Messages and Chat Completions, including compatible gateways; it does not use a provider's
 native compact endpoint or automatically select a different model.
 
-**Fallback.** While `enabled` is `false`, Freehand still summarizes the same way as a last resort, but only when
+**Fallback.** While `enabled` is `false`, Firmhand still summarizes the same way as a last resort, but only when
 the context exceeds the model's window less `reserve_tokens` (`threshold_tokens` is ignored; without a known window,
 only an overflow error triggers it), or when the service reports an overflow. A turn that reaches that point would
 otherwise end as *context full*; a model that keeps its own context short never reaches it. Small models with short
@@ -337,9 +337,9 @@ tool description, or status-line format is changed by this setting.
 ### Credentials
 
 A key is looked up by the name in `api_key_env`: first in the environment, then among the keys saved with
-`freehand login openai`, `freehand login anthropic` or `freehand login --key-env NAME`. A saved key sits in
+`firmhand login openai`, `firmhand login anthropic` or `firmhand login --key-env NAME`. A saved key sits in
 `auth.json`, which only your account can read; a key in the environment is passed on to every command the model
-runs (unless `shell_environment_policy` leaves it out). `freehand status` shows which credentials are there without showing them.
+runs (unless `shell_environment_policy` leaves it out). `firmhand status` shows which credentials are there without showing them.
 
 `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are sent only to OpenAI's and Anthropic's own addresses. With an `api_base`
 of your own (a gateway, a proxy, a local server, any `openai-chat` service) no key is sent unless `api_key_env`
@@ -348,17 +348,17 @@ yours, say so: `"api_key_env": "OPENAI_API_KEY"`.
 
 ### Commands, trust and hooks
 
-Freehand has no sandbox: commands run with your account's permissions. See the
+Firmhand has no sandbox: commands run with your account's permissions. See the
 [security model](security.md).
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `shell_environment_policy` | object | inherit all | subprocess env policy: `inherit` (`all`/`core`/`none`), `ignore_default_excludes` (`false` scrubs `*KEY*`/`*SECRET*`/`*TOKEN*`), `exclude`, `include_only`, `set` |
 | `hooks` | `{"<event>": [...]}` | none | user-only lifecycle hooks (`on_session_start`, `pre_bash`, `post_bash`, `post_turn`); non-zero `pre_bash` blocks the command |
-| `model_catalog_url` | URL or `null` | `https://models.dev/api.json` | catalog used by `freehand models --sync` for context windows and pricing; `null` disables sync |
+| `model_catalog_url` | URL or `null` | `https://models.dev/api.json` | catalog used by `firmhand models --sync` for context windows and pricing; `null` disables sync |
 | `projects` | `{"<path>": "trusted" \| "untrusted"}` | none | your answers to "Do you trust the files in this folder?": whether its `AGENTS.md` and project skills are loaded |
 
-Freehand waits for a hook's own command; processes the hook starts in the background keep running after it exits.
+Firmhand waits for a hook's own command; processes the hook starts in the background keep running after it exits.
 Redirect such a process's output (`cmd > /dev/null 2>&1 &`, or to a log file): otherwise what it prints is kept in a
 hidden temporary file until it exits.
 
@@ -372,7 +372,7 @@ See [Trust and permissions](usage.md#trust-and-permissions).
 | `editor_mode` | `emacs`, `vim` | `emacs` | the input's keys; written by `/vim` |
 | `mouse` | `true`, `false` | `true` | `false` leaves selection and scrolling to the terminal; written by `/mouse` |
 | `show_thinking` | `titles`, `full`, `off` | `titles` | terminal only (`/thinking`); ignored by web/desktop |
-| `web_theme` | `dark`, `light`, `system` | `dark` | the colours of `freehand web` and the desktop app |
+| `web_theme` | `dark`, `light`, `system` | `dark` | the colours of `firmhand web` and the desktop app |
 | `web_projects` | lists `added`, `hidden` | none | folders added to, and taken off, the page's projects |
 | `context_bar` | `line`, `wide`, `block` | `wide` | the shape of the context bar in the footer |
 | `notify` | `bell`, `system`, `off` | `bell` | what happens when a turn longer than 30 seconds ends |
@@ -382,7 +382,7 @@ See [Trust and permissions](usage.md#trust-and-permissions).
 
 Each session directory has a `config.json` with the settings it runs with, copied from the above when it is
 created. Its keys, with one line each, are under `_doc` in `DEFAULT_CONFIG`
-([`runtime/agent.py`](../src/freehand/runtime/agent.py)): among them `max_turns`, `max_cost_usd`,
+([`runtime/agent.py`](../src/firmhand/runtime/agent.py)): among them `max_turns`, `max_cost_usd`,
 `pricing_per_token`, `context_window`, `tool_output_max_chars` and `writable_roots`. Edit it between runs to change
 one session only.
 
@@ -394,10 +394,10 @@ numbers and usage totals remain cumulative. `max_cost_usd` still limits the tota
 
 | Variable | Meaning |
 |---|---|
-| `FREEHAND_HOME` | where all of the above lives, instead of `~/.freehand` |
+| `FIRMHAND_HOME` | where all of the above lives, instead of `~/.firmhand` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | API keys; any other name can be set with `api_key_env` |
 | `VISUAL`, `EDITOR` | the editor `/context` and Ctrl-G open |
-| `FREEHAND_INSTALL_SPEC` | for `install.sh`: what to install instead of the GitHub source, such as a local checkout |
+| `FIRMHAND_INSTALL_SPEC` | for `install.sh`: what to install instead of the GitHub source, such as a local checkout |
 
 An entry of `mcp_servers` is `{"command": "...", "args": [...], "env": {...}}` for a server started as a process,
 or `{"url": "...", "headers": {...}}` for one over HTTP. `${NAME}` in `env` and `headers` values is read from the
@@ -405,6 +405,6 @@ environment at each call.
 
 ## There is no project configuration
 
-A repository cannot change Freehand's settings: a file in it could point requests (and your key) at another
+A repository cannot change Firmhand's settings: a file in it could point requests (and your key) at another
 server, add a hook, or add an MCP server. What a repository can give the model is instructions
 (`AGENTS.md`) and skills, and only in a folder you trust.

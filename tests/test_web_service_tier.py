@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from freehand import modelmetadata, session, ui
+from firmhand import modelmetadata, session, ui
 from test_web_model_settings import choose, click, edit, fill, loaded, open_models, save
 from test_web_workbench import start
 import test_web_e2e as e2e
@@ -121,7 +121,7 @@ def test_chatgpt_hint_and_mobile_layout(client, chrome_page):
 def test_tier_control_is_translated_and_can_save_in_chinese(client, chrome_page):
     sid = wb.create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}),language:'zh'})")
+    chrome_page.eval("keep('firmhand.appearance', {...recall('firmhand.appearance',{}),language:'zh'})")
     start(chrome_page, client, sid)
     chrome_page.eval("void openSettings('account', 'advanced')")
     chrome_page.wait_for("Boolean(document.querySelector('[data-section=models] select[aria-label=处理档位]'))")

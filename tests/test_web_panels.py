@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from freehand import server
+from firmhand import server
 
 WEB = Path(server.__file__).parent / "web"
 
@@ -27,7 +27,7 @@ def run(script: str, *files: str) -> object:
 
 
 def screen(data: str, cols: int = 20, rows: int = 4, then: str = "s.text()") -> object:
-    return run(f"(() => {{ const s = new FreehandTerminal.Screen({rows}, {cols}); s.write({json.dumps(data)}); "
+    return run(f"(() => {{ const s = new FirmhandTerminal.Screen({rows}, {cols}); s.write({json.dumps(data)}); "
                f"return {then}; }})()", "terminal.js")
 
 
@@ -64,10 +64,10 @@ def test_lines_scrolled_off_stay_in_the_scrollback_and_resizing_keeps_the_last_l
 
 
 def test_the_shell_s_questions_are_answered_and_keys_follow_its_cursor_mode():
-    assert run("(() => { const got = []; const s = new FreehandTerminal.Screen(10, 3, (r) => got.push(r)); "
+    assert run("(() => { const got = []; const s = new FirmhandTerminal.Screen(10, 3, (r) => got.push(r)); "
                "s.write('ab\\x1b[6n\\x1b[c'); return got; })()", "terminal.js") == ["\x1b[1;3R", "\x1b[?1;2c"]
-    keys = run("(() => { const s = new FreehandTerminal.Screen(3, 10); const k = (key, extra = {}) => "
-               "FreehandTerminal.keyInput({ key, ...extra }, s); const out = [k('ArrowUp')]; "
+    keys = run("(() => { const s = new FirmhandTerminal.Screen(3, 10); const k = (key, extra = {}) => "
+               "FirmhandTerminal.keyInput({ key, ...extra }, s); const out = [k('ArrowUp')]; "
                "s.write('\\x1b[?1h'); out.push(k('ArrowUp'), k('c', { ctrlKey: true }), k('b', { altKey: true }));"
                " return out; })()", "terminal.js")
     assert keys == ["\x1b[A", "\x1bOA", "\x03", "\x1bb"]

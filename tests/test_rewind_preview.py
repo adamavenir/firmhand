@@ -1,7 +1,7 @@
 """The confirmation previews only the files that the existing ownership-checked rewind can restore."""
 import threading
 
-from freehand import session
+from firmhand import session
 from test_server import project as project_fixture
 
 project = project_fixture

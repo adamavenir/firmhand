@@ -1,7 +1,7 @@
 // A last-mile write-ahead copy for renderer changes made while the local HTTP service is unavailable.
 const fs = require("node:fs");
 const path = require("node:path");
-const allowed = (key) => key.startsWith("freehand.") || ["folded", "next", "noside"].includes(key);
+const allowed = (key) => key.startsWith("firmhand.") || ["folded", "next", "noside"].includes(key);
 const object = (value) => value && typeof value === "object" && !Array.isArray(value);
 function read(file) {
   try { const data = JSON.parse(fs.readFileSync(file, "utf8")); return object(data) ? data : {}; } catch { return {}; }

@@ -11,7 +11,7 @@ from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.selection import SelectionState
 
 from fakes import say, send_json, send_sse, stream_events
-from freehand import session, tui
+from firmhand import session, tui
 from repl_driver import Driver, wait_until
 from test_runtime import serve
 from test_tui_fixes import started, plain
@@ -229,7 +229,7 @@ def test_small_picker_keeps_the_selected_choice_and_cancel_hint_visible():
             ("Paste an Anthropic API key", "Use Claude models"),
             ("Another service or gateway", "Configure the URL and credential")]
     for selected in range(len(rows)):
-        body = plain(tui.picker_body("Set up Freehand", rows, list(range(len(rows))), selected, 40,
+        body = plain(tui.picker_body("Set up Firmhand", rows, list(range(len(rows))), selected, 40,
                                     subtitle="Choose how to reach a model service from this terminal.",
                                     hint="↑↓ move · enter select · esc cancel", height=10))
         assert len(body.splitlines()) <= 10

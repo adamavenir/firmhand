@@ -10,7 +10,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
-from freehand import ui
+from firmhand import ui
 
 
 def wait_until(cond, timeout=20.0, what="condition"):

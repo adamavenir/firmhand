@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from fakes import load_runtime, make_session, meta, say, send_json, send_sse, stream_events
-from freehand import cli, session
+from firmhand import cli, session
 from test_runtime import serve
 
 
@@ -49,7 +49,7 @@ def run_against(tmp_path, handler, **config):
 
 @pytest.mark.parametrize("status, body, expected", [
     (401, {"error": {"message": "Incorrect API key provided: sk-te****1234.", "code": "invalid_api_key"}},
-     ["did not accept the API key (HTTP 401): Incorrect API key provided", "$OPENAI_API_KEY", "freehand login"]),
+     ["did not accept the API key (HTTP 401): Incorrect API key provided", "$OPENAI_API_KEY", "firmhand login"]),
     (402, {"error": {"message": "Add credits at https://example.com/credits", "code": 402}},
      ["no credit or quota left (HTTP 402): Add credits at https://example.com/credits"]),
     (403, [{"error": {"message": "User location is not supported.", "status": "FAILED_PRECONDITION"}}],
@@ -123,7 +123,7 @@ def test_a_reply_cut_off_and_retried_is_on_the_screen_once(tmp_path):
     # The first stream breaks after part of the reply; the second brings the whole reply. The full screen takes
     # the first part back, so the person reads the reply once.
     from rich.console import Console
-    from freehand import tui, ui
+    from firmhand import tui, ui
     hits = []
 
     class Handler(BaseHTTPRequestHandler):

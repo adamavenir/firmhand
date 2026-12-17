@@ -20,7 +20,7 @@ for (const name of [".env", "README.md", "package-lock.json", "node_modules/elec
 const resources = new FileMatcher(root, "/unused-output", (value) => value,
   ["**/*", "!**/*.tmp"]).createFilter();
 assert.equal(resources(path.join(root, "runtime/.hidden/data.json"), stat), true);
-assert.equal(resources(path.join(root, "runtime/with spaces/freehand"), stat), true);
+assert.equal(resources(path.join(root, "runtime/with spaces/firmhand"), stat), true);
 assert.equal(resources(path.join(root, "runtime/ignored.tmp"), stat), false);
 for (const load of [builderRequire, universalRequire]) {
   const { minimatch, Minimatch } = load("minimatch");

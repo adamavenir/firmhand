@@ -15,8 +15,8 @@ import time
 
 import pytest
 
-from freehand import cli, session, ui
-from freehand.runtime import auth
+from firmhand import cli, session, ui
+from firmhand.runtime import auth
 from repl_driver import Driver, wait_until
 import test_connections as conn
 import test_workbench as wb
@@ -72,7 +72,7 @@ def configure(client, service, provider="anthropic"):
 
 def command():
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
-    return subprocess.run([sys.executable, "-m", "freehand", "models"],
+    return subprocess.run([sys.executable, "-m", "firmhand", "models"],
                           capture_output=True, text=True, env=env, timeout=12)
 
 
@@ -126,15 +126,15 @@ def test_untrusted_exception_text_never_reaches_a_picker(client, monkeypatch, ca
     assert len(shown) == 1 and PRIVATE not in str(shown)
 
 
-def test_missing_anthropic_key_keeps_freehands_own_guidance(client, monkeypatch):
-    variable = "FREEHAND_FIXTURE_MISSING_MODEL_KEY"
+def test_missing_anthropic_key_keeps_firmhands_own_guidance(client, monkeypatch):
+    variable = "FIRMHAND_FIXTURE_MISSING_MODEL_KEY"
     monkeypatch.delenv(variable, raising=False)
     conn.add(client, config={"provider": "anthropic", "auth": "api_key", "api_key_env": variable}, default=True)
     sid = wb.create(client)
     for route in ["/api/models", f"/api/sessions/{sid}/models"]:
         status, result = client.request(route)
         assert status == 502 and result["code"] == "discovery_credentials"
-        assert "freehand login anthropic" in result["error"] and variable in result["error"]
+        assert "firmhand login anthropic" in result["error"] and variable in result["error"]
 
 
 def test_terminal_picker_uses_safe_error(client, model_service):

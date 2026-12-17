@@ -11,7 +11,7 @@ import pytest
 
 from fake_providers import FakeChat
 from fakes import load_runtime, make_session, meta, transcript
-from freehand.runtime import providers
+from firmhand.runtime import providers
 
 
 DATA = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u0AAAAASUVORK5CYII="
@@ -47,7 +47,7 @@ def body(items, **config):
 def edit_command(additions):
     return "\n".join([
         "python3 - <<'PY'", "import json, os", "from pathlib import Path",
-        "p = Path(os.environ['FREEHAND_SESSION']) / 'transcript.json'", "t = json.loads(p.read_text())",
+        "p = Path(os.environ['FIRMHAND_SESSION']) / 'transcript.json'", "t = json.loads(p.read_text())",
         f"t['items'].extend(json.loads({json.dumps(additions)!r}))", "p.write_text(json.dumps(t))", "PY"])
 
 

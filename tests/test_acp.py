@@ -12,15 +12,15 @@ import time
 import pytest
 
 from fakes import FakeResponses, call, say
-from freehand import session
+from firmhand import session
 
 
 class Peer:
     def __init__(self):
         env = {k: v for k, v in os.environ.items()
-               if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
+               if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FIRMHAND_SESSION"))}
         env["ACP_TEST_KEY"] = "offline-test"
-        self.proc = subprocess.Popen([sys.executable, "-m", "freehand", "acp"], env=env,
+        self.proc = subprocess.Popen([sys.executable, "-m", "firmhand", "acp"], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.inbox = queue.Queue()
         self.seen = []
@@ -206,8 +206,8 @@ def test_session_mcp_stdio_is_real_private_and_literal(peers, tmp_path, monkeypa
         assert "FAKE_TOKEN" not in (directory / ".state/acp-mcp.json").read_text()
         assert "mcp_servers" not in session.load_settings()
         peer.close()
-        env = {**os.environ, "FREEHAND_SESSION": str(directory)}
-        result = subprocess.run([sys.executable, "-m", "freehand", "mcp", "tools", "host"],
+        env = {**os.environ, "FIRMHAND_SESSION": str(directory)}
+        result = subprocess.run([sys.executable, "-m", "firmhand", "mcp", "tools", "host"],
                                 env=env, capture_output=True, timeout=5)
         assert result.returncode == 1 and b"reconnect" in result.stderr
     finally:
@@ -430,8 +430,8 @@ def test_cancel_while_waiting_for_model_response(peers, tmp_path):
 
 def test_a_client_that_does_not_read_stdout_cannot_hold_the_agent_open():
     env = {k: v for k, v in os.environ.items()
-           if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
-    proc = subprocess.Popen([sys.executable, "-m", "freehand", "acp"], env=env,
+           if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FIRMHAND_SESSION"))}
+    proc = subprocess.Popen([sys.executable, "-m", "firmhand", "acp"], env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         payload = b'{"jsonrpc":"2.0","id":1,"method":"unknown"}\n' * 2000
@@ -450,7 +450,7 @@ def test_a_client_that_does_not_read_stdout_cannot_hold_the_agent_open():
 
 def test_a_prompt_another_process_took_first_is_reported_as_not_sent(tmp_path):
     import fcntl
-    from freehand import acp, control
+    from firmhand import acp, control
     srv = FakeResponses([[say("sent the second time")]])
     configure(srv)
     out = []
@@ -471,7 +471,7 @@ def test_a_prompt_another_process_took_first_is_reported_as_not_sent(tmp_path):
         work = ctl.work
 
         def taken_first(*args):
-            # another Freehand process takes the session after send() found it free and before the turn locks it
+            # another Firmhand process takes the session after send() found it free and before the turn locks it
             ctl.work = work
             with open(ctl.dir / ".state" / "session.lock", "a+") as elsewhere:
                 fcntl.flock(elsewhere, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -492,7 +492,7 @@ def test_a_prompt_another_process_took_first_is_reported_as_not_sent(tmp_path):
 
 
 def test_a_sender_waiting_for_room_is_released_when_the_client_stops_reading(monkeypatch):
-    from freehand import acp
+    from firmhand import acp
     read_end, write_end = os.pipe()                    # a client that never reads: the pipe fills, then nothing moves
     monkeypatch.setattr(sys, "stdout", os.fdopen(write_end, "w"))
     monkeypatch.setattr(acp.Stdio, "STALL_S", .3)
@@ -514,7 +514,7 @@ def test_a_sender_waiting_for_room_is_released_when_the_client_stops_reading(mon
 @pytest.mark.parametrize("event", ["retry", "transport_fallback"])
 def test_retry_notice_separates_repeated_partial_text_without_echoing_errors(tmp_path, event):
     from types import SimpleNamespace
-    from freehand.acp import Conversation
+    from firmhand.acp import Conversation
     messages = []
     ctl = SimpleNamespace(dir=tmp_path, listeners=[])
     conv = Conversation(ctl, None, messages.append)

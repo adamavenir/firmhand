@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from freehand import session, ui
+from firmhand import session, ui
 import test_connections as conn
 import test_web_model_settings as settings
 import test_workbench as wb

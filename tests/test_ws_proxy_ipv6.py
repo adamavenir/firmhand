@@ -5,7 +5,7 @@ import io
 
 import pytest
 
-from freehand.runtime import wsclient
+from firmhand.runtime import wsclient
 
 
 @pytest.mark.parametrize("host, authority", [("2001:db8::1", "[2001:db8::1]:443"),

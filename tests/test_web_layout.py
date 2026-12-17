@@ -133,7 +133,7 @@ def test_panel_opens_immediately_and_ignores_closed_or_outdated_requests(client,
     chrome_page.eval("window.changesFetch = fetch; window.changesReplies = []; "
                      "window.fetch = (url, opts) => String(url).includes('/changes') "
                      "? new Promise(resolve => changesReplies.push(resolve)) : changesFetch(url, opts); "
-                     "keep('freehand.panelTab', 'changes')")
+                     "keep('firmhand.panelTab', 'changes')")
     click_control(chrome_page, ".panel-toggle")
     assert chrome_page.eval("!$('drawer').hidden && $('drawer-body').textContent === 'Loading changes…'")
     assert chrome_page.eval("document.querySelector('.panel-toggle').getAttribute('aria-pressed')") == "true"
@@ -141,10 +141,10 @@ def test_panel_opens_immediately_and_ignores_closed_or_outdated_requests(client,
     chrome_page.eval("changesReplies.splice(0).forEach(done => done(new Response(JSON.stringify({files:[]}))))")
     assert chrome_page.eval("$('drawer').hidden")
     click_control(chrome_page, ".panel-toggle")
-    chrome_page.eval("freehandPanels.openPanel('files')")
+    chrome_page.eval("firmhandPanels.openPanel('files')")
     chrome_page.eval("changesReplies.splice(0).forEach(done => done(new Response(JSON.stringify({files:[]}))))")
     assert chrome_page.eval("Boolean(document.querySelector('.workbench[data-section=files]'))")
-    chrome_page.eval("closeDrawer(); keep('freehand.panelTab', 'changes')")
+    chrome_page.eval("closeDrawer(); keep('firmhand.panelTab', 'changes')")
     click_control(chrome_page, ".panel-toggle")
     chrome_page.eval("changesReplies.splice(0).forEach(done => done(new Response("
                      "JSON.stringify({error:'Changes unavailable'}), {status:503})))")
@@ -152,11 +152,11 @@ def test_panel_opens_immediately_and_ignores_closed_or_outdated_requests(client,
     click_control(chrome_page, "#drawer-body button")
     chrome_page.eval("changesReplies.splice(0).forEach(done => done(new Response(JSON.stringify({files:[]}))))")
     chrome_page.wait_for("$('drawer-body').textContent.includes('No file has changed')")
-    chrome_page.eval("window.fetch = changesFetch; closeDrawer(); keep('freehand.panelTab', 'old-panel')")
+    chrome_page.eval("window.fetch = changesFetch; closeDrawer(); keep('firmhand.panelTab', 'old-panel')")
     click_control(chrome_page, ".panel-toggle")
     assert chrome_page.eval("Boolean(document.querySelector('.workbench[data-section=files]'))")
-    chrome_page.eval("clearSession(); view.cwd = null; keep('freehand.panelTab', 'changes'); "
-                     "dispatchEvent(new Event('freehand-state'))")
+    chrome_page.eval("clearSession(); view.cwd = null; keep('firmhand.panelTab', 'changes'); "
+                     "dispatchEvent(new Event('firmhand-state'))")
     click_control(chrome_page, ".panel-toggle")
     assert chrome_page.eval("!$('drawer').hidden && Boolean(document.querySelector('.workbench[data-section=files]'))")
     assert chrome_page.eval("$('drawer-body').textContent.includes('Start a conversation')")
@@ -214,7 +214,7 @@ def test_header_has_three_aligned_icons_with_and_without_a_project(client, chrom
         assert_three_header_icons(chrome_page)
         assert chrome_page.eval("$('more').disabled && view.changes === null")
         if sid == project:
-            chrome_page.eval("keep('freehand.panelTab', 'changes'); document.querySelector('.panel-toggle').click()")
+            chrome_page.eval("keep('firmhand.panelTab', 'changes'); document.querySelector('.panel-toggle').click()")
             chrome_page.wait_for("Boolean(document.querySelector('.workbench[data-section=files]'))")
             chrome_page.eval("closeDrawer()")
     assert not chrome_page.exceptions
@@ -231,7 +231,7 @@ def test_sidebar_section_titles_and_add_buttons_share_alignment(client, chrome_p
                      "drawSessions()")
     assert not chrome_page.eval("$('conversations').hidden")
     for language in ["en", "zh"]:
-        chrome_page.eval(f"freehandLanguage({json.dumps(language)})")
+        chrome_page.eval(f"firmhandLanguage({json.dumps(language)})")
         assert chrome_page.eval("(() => {const titles = [...document.querySelectorAll("
                                 "'section:not([hidden]) > .side-head h2')]"
                                 ".map(e => e.getBoundingClientRect()); "
@@ -279,7 +279,7 @@ def test_workspace_menu_retains_git_editor_scripts_and_panels(client, chrome_pag
     wb.git(cwd, "commit", "-m", "Initial")
     (cwd / "notes.md").write_text("Updated draft\n")
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandPanels.refresh({pr:false})")
+    chrome_page.eval("firmhandPanels.refresh({pr:false})")
     workspace_menu(chrome_page)
     labels = chrome_page.eval("[...document.querySelectorAll('.pop button')]"
                               ".map(b => (b.querySelector('.menu-label') || b).textContent)")
@@ -306,11 +306,11 @@ def test_workspace_menu_retains_git_editor_scripts_and_panels(client, chrome_pag
     menu_item(chrome_page, "Files")
     chrome_page.wait_for("Boolean(document.querySelector('.workbench[data-section=files]'))")
     chrome_page.eval("closeDrawer(); window.openedEditor = null; "
-                     "freehandWorkbench.editor = async path => {openedEditor = path}")
+                     "firmhandWorkbench.editor = async path => {openedEditor = path}")
     workspace_menu(chrome_page)
     menu_item(chrome_page, "Open in VS Code")
     assert chrome_page.eval("openedEditor") == "."
-    chrome_page.eval("localStorage.setItem('freehand.editor', JSON.stringify('cursor'))")
+    chrome_page.eval("localStorage.setItem('firmhand.editor', JSON.stringify('cursor'))")
     workspace_menu(chrome_page)
     assert not chrome_page.eval("document.querySelector('.overview-editor svg.fi-vscode')")
     menu_item(chrome_page, "Open in Cursor")
@@ -324,12 +324,12 @@ def test_workspace_menu_retains_git_editor_scripts_and_panels(client, chrome_pag
                      "inputs[0].dispatchEvent(new Event('input')); inputs[1].dispatchEvent(new Event('input')); "
                      "document.querySelector('dialog.scripts .primary').click()})()")
     chrome_page.wait_for("!dialog.open && $('toasts').textContent.includes('Scripts saved')")
-    chrome_page.eval("freehandPanels.refresh({pr:false})")
+    chrome_page.eval("firmhandPanels.refresh({pr:false})")
     workspace_menu(chrome_page)
     menu_item(chrome_page, "Project scripts…")
     menu_item(chrome_page, "Quick check")
     chrome_page.wait_for("document.querySelector('.terminal-screen').textContent.includes('layout-script-ok')")
-    chrome_page.eval("freehandPanels.terminal.hide()")
+    chrome_page.eval("firmhandPanels.terminal.hide()")
     # The same overview stays usable in narrow windows.
     chrome_page.set_viewport(390, 844)
     workspace_menu(chrome_page)
@@ -369,7 +369,7 @@ def test_long_workspace_menu_and_script_editor_fit_small_windows(client, chrome_
     items = [{"name": f"Project check {i}", "command": "true", "setup": False} for i in range(30)]
     assert client.request("/api/workbench/scripts", {"session": sid, "items": items})[0] == 200
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandPanels.refresh({pr:false})")
+    chrome_page.eval("firmhandPanels.refresh({pr:false})")
     chrome_page.set_viewport(390, 600)
     workspace_menu(chrome_page)
     menu_item(chrome_page, "Project scripts…")

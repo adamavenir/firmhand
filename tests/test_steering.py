@@ -68,7 +68,7 @@ def test_a_service_without_websocket_mode_is_used_over_http(tmp_path):
 
 
 def test_steering_is_on_by_default_only_for_gpt_6_at_openai_and_an_interface(tmp_path):
-    from freehand.runtime import providers
+    from firmhand.runtime import providers
     h = make_session(tmp_path, "https://api.openai.com/v1", model="gpt-6.1-sol")
     agent = load_runtime(h).Agent(h)
     agent.start()
@@ -85,7 +85,7 @@ def test_steering_is_on_by_default_only_for_gpt_6_at_openai_and_an_interface(tmp
 
 
 def test_image_messages_wait_whole_and_later_text_does_not_overtake_them(tmp_path):
-    from freehand.runtime.agent import image_part
+    from firmhand.runtime.agent import image_part
 
     h = make_session(tmp_path, "http://unused.invalid/v1")
     agent = load_runtime(h).Agent(h)

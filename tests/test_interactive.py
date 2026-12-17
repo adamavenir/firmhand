@@ -16,8 +16,8 @@ from rich.console import Console
 
 from fakes import FakeResponses, call, developer_texts, load_runtime, make_session, say, transcript
 from repl_driver import Driver, wait_until
-from freehand import cli, session, ui
-from freehand.runtime import agent as runtime, progress
+from firmhand import cli, session, ui
+from firmhand.runtime import agent as runtime, progress
 
 
 # ---- turns ------------------------------------------------------------------------------------------------------------ #

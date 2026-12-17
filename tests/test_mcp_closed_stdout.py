@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from freehand import mcp
+from firmhand import mcp
 
 
 def test_a_server_that_closes_stdout_without_exiting_reports_an_mcp_error():

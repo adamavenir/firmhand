@@ -100,10 +100,10 @@ def test_chinese_draft_larger_than_keepalive_byte_limit_saves(client, chrome_pag
     sid = wb.create(client)
     start(chrome_page, client, sid)
     chrome_page.eval("setInput('草'.repeat(30000)); keepDraft(); saveDrafts()")
-    assert chrome_page.eval(f"freehandStorage.flush({json.dumps(leaving)})")
-    assert chrome_page.eval("!freehandStorage.error && document.querySelector('.draft-storage-status').hidden")
+    assert chrome_page.eval(f"firmhandStorage.flush({json.dumps(leaving)})")
+    assert chrome_page.eval("!firmhandStorage.error && document.querySelector('.draft-storage-status').hidden")
     data = wb.get(client, "state")[1]
-    assert json.loads(data["freehand.drafts"])[sid] == "草" * 30000
+    assert json.loads(data["firmhand.drafts"])[sid] == "草" * 30000
     assert not chrome_page.exceptions
 
 
@@ -111,11 +111,11 @@ def test_chinese_draft_larger_than_keepalive_byte_limit_saves(client, chrome_pag
 def test_failed_draft_sync_retries_and_clears_the_warning(client, chrome_page, retry):
     sid = wb.create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandStorage.flush()")
+    chrome_page.eval("firmhandStorage.flush()")
     chrome_page.eval("window.realFetch = fetch; window.failSave = true; fetch = (path, opts) => "
                      "path === '/api/workbench/state' && failSave ? Promise.reject(new TypeError('Failed to fetch')) "
                      ": realFetch(path, opts); setInput('Draft stays safe'); keepDraft(); saveDrafts()")
-    assert not chrome_page.eval("freehandStorage.flush()")
+    assert not chrome_page.eval("firmhandStorage.flush()")
     chrome_page.wait_for("!document.querySelector('.draft-storage-status').hidden")
     assert chrome_page.eval("input.value") == "Draft stays safe"
     chrome_page.eval("failSave = false")
@@ -124,8 +124,8 @@ def test_failed_draft_sync_retries_and_clears_the_warning(client, chrome_page, r
     else:
         click(chrome_page, ".draft-storage-status")
     chrome_page.wait_for("document.querySelector('.draft-storage-status').hidden")
-    assert not chrome_page.eval("freehandStorage.error")
-    assert json.loads(wb.get(client, "state")[1]["freehand.drafts"])[sid] == "Draft stays safe"
+    assert not chrome_page.eval("firmhandStorage.error")
+    assert json.loads(wb.get(client, "state")[1]["firmhand.drafts"])[sid] == "Draft stays safe"
     assert not chrome_page.exceptions
 
 

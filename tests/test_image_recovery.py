@@ -21,7 +21,7 @@ def append_image(url):
         "python3 - <<'PY'",
         "import json, os",
         "from pathlib import Path",
-        "p = Path(os.environ['FREEHAND_SESSION']) / 'transcript.json'",
+        "p = Path(os.environ['FIRMHAND_SESSION']) / 'transcript.json'",
         "t = json.loads(p.read_text())",
         "t['items'].append({'type': 'message', 'role': 'user', 'content': [",
         "    {'type': 'input_text', 'text': 'Keep the completed investigation.'},",

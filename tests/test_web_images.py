@@ -140,7 +140,7 @@ def test_broken_image_preview_can_be_closed(page):
     page.eval("view.images = [{name:'Missing.png', url:'data:image/png;base64,invalid'}]; drawThumbs()")
     click(page, '.image-preview')
     page.wait_for("Boolean(document.querySelector('.picture-error'))")
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval("dialog.querySelector('.picture-copy').disabled && dialog.querySelector('.picture-save').disabled")
     assert page.eval("document.querySelector('.picture-error').textContent") == '无法加载此图片。'
     assert page.eval("document.querySelector('.picture-close').getAttribute('aria-label')") == '关闭'
@@ -278,7 +278,7 @@ def test_zoom_limits_localization_and_observer_cleanup(page):
     page.eval("for(let i=0;i<60;i++) dialog.querySelector('.picture-zoom-out').click()")
     assert picture_rect(page)['width'] == 5
     assert page.eval("dialog.querySelector('.picture-zoom-out').disabled")
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval("dialog.querySelector('.picture-zoom-in').getAttribute('aria-label')") == '放大'
     assert page.eval("dialog.querySelector('.picture-fit').title") == '适应窗口'
     click(page, '.picture-fit')
@@ -342,7 +342,7 @@ def test_images_shown_together_step_with_buttons_and_arrow_keys(page):
     click(page, '.picture-next')
     assert shown_picture(page) == ['two.png', '2 / 3']
     assert_fitted(page)
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval("dialog.querySelector('.picture-next').getAttribute('aria-label')") == '下一张'
     assert page.eval("dialog.querySelector('.picture-previous').title") == '上一张'
     for width, height in [(390, 700), (320, 620)]:
@@ -526,7 +526,7 @@ def test_image_actions_copy_original_pixels_and_save_current_attachment(page, tm
     wait_until((downloads / 'portrait.png').is_file, what='next picture download')
     for name, data in page.eval('view.images.map(i => [i.name, i.data])'):
         assert (downloads / name).read_bytes() == base64.b64decode(data)
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval("dialog.querySelector('.picture-copy').title") == '复制图片'
     assert page.eval("dialog.querySelector('.picture-save').title") == '下载图片'
     assert page.eval('dialog.open')

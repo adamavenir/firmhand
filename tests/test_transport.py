@@ -142,10 +142,10 @@ def test_chatgpt_sign_in_forces_streaming_and_drops_rejected_fields(tmp_path, is
 
 
 def test_api_key_is_used_when_auto_finds_no_sign_in(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEHAND_TEST_KEY", "key-1")
+    monkeypatch.setenv("FIRMHAND_TEST_KEY", "key-1")
     srv = FakeResponses([[say("ok")]])
     try:
-        h = make_session(tmp_path, srv.url, auth="auto", api_key_env="FREEHAND_TEST_KEY", max_output_tokens=500)
+        h = make_session(tmp_path, srv.url, auth="auto", api_key_env="FIRMHAND_TEST_KEY", max_output_tokens=500)
         assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
@@ -155,7 +155,7 @@ def test_api_key_is_used_when_auto_finds_no_sign_in(tmp_path, monkeypatch):
 
 def test_401_refreshes_the_sign_in_once_and_retries(tmp_path, isolated_home, monkeypatch):
     fake_auth = FakeAuth()
-    monkeypatch.setenv("FREEHAND_AUTH_BASE", fake_auth.url)
+    monkeypatch.setenv("FIRMHAND_AUTH_BASE", fake_auth.url)
     signed_in_store(isolated_home, access="stale-token")
     seen = []
 
@@ -192,7 +192,7 @@ def test_signed_out_run_stops_with_a_login_hint(tmp_path, isolated_home):
         srv.close()
     assert not srv.requests
     m = meta(h)
-    assert m["status"] == "error" and "run `freehand login`" in m["finish_summary"]
+    assert m["status"] == "error" and "run `firmhand login`" in m["finish_summary"]
 
 
 def test_a_stream_without_content_type_is_read_as_a_stream(tmp_path):
@@ -250,7 +250,7 @@ def test_an_https_request_reaches_the_network_on_every_python():
     # the handler itself (Python 3.12 removed what it once passed on: every HTTPS call failed there).
     import socket
     import urllib.error
-    from freehand.runtime import providers
+    from firmhand.runtime import providers
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]

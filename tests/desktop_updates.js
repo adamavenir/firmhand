@@ -5,8 +5,8 @@ const { createUpdates, publishedReleases, latestRelease, installerURL, prepareMa
   = require("../desktop/updates");
 const base = "https://github.com/microsoft/FreeHand/releases";
 function release(version = "0.2.0", changes = {}) {
-  const names = [`Freehand-${version}-arm64.dmg`, `Freehand-${version}.dmg`, `Freehand-${version}.AppImage`,
-    `freehand-desktop_${version}_amd64.deb`, `freehand-desktop-${version}.x86_64.rpm`];
+  const names = [`Firmhand-${version}-arm64.dmg`, `Firmhand-${version}.dmg`, `Firmhand-${version}.AppImage`,
+    `firmhand-desktop_${version}_amd64.deb`, `firmhand-desktop-${version}.x86_64.rpm`];
   return { tag_name: `v${version}`, draft: false, prerelease: true,
     assets: names.map((name) => ({ name, browser_download_url: `${base}/download/v${version}/${name}` })), ...changes };
 }
@@ -19,9 +19,9 @@ function fixture(options = {}) {
   engine.setFeedURL = (feed) => calls.push(["feed", feed]);
   engine.checkForUpdates = async () => {
     calls.push(["check"]);
-    return { updateInfo: { version: "0.2.0", freehandMacSigned: true,
-      files: ["Freehand-0.2.0-arm64-mac.zip", "Freehand-0.2.0-mac.zip", "Freehand-0.2.0.AppImage",
-        "freehand-desktop_0.2.0_amd64.deb"].map((url) => ({ url, sha512: "fixture-hash" })) } };
+    return { updateInfo: { version: "0.2.0", firmhandMacSigned: true,
+      files: ["Firmhand-0.2.0-arm64-mac.zip", "Firmhand-0.2.0-mac.zip", "Firmhand-0.2.0.AppImage",
+        "firmhand-desktop_0.2.0_amd64.deb"].map((url) => ({ url, sha512: "fixture-hash" })) } };
   };
   engine.downloadUpdate = async () => { calls.push(["download"]); };
   engine.quitAndInstall = (...args) => { calls.push(["quit", ...args]); };
@@ -84,7 +84,7 @@ test("unsigned Mac uses the matching manual installer, without loading the nativ
   const f = fixture({ macSigned: false }); f.answers.push(0);
   assert.match((await f.check()).message, /Opened the official download/);
   assert.equal(f.count("updater"), 0);
-  assert.equal(f.calls.find(([name]) => name === "open")[1], `${base}/download/v0.2.0/Freehand-0.2.0-arm64.dmg`);
+  assert.equal(f.calls.find(([name]) => name === "open")[1], `${base}/download/v0.2.0/Firmhand-0.2.0-arm64.dmg`);
 });
 
 test("unsupported and missing packages offer the official release page instead of another architecture", async () => {
@@ -178,7 +178,7 @@ for (const eventError of [false, true]) {
 }
 
 test("a signed client refuses automatic installation of an unsigned target or mismatched metadata", async () => {
-  for (const info of [{ version: "0.2.0", freehandMacSigned: false }, { version: "0.1.0" }, null]) {
+  for (const info of [{ version: "0.2.0", firmhandMacSigned: false }, { version: "0.1.0" }, null]) {
     const f = fixture();
     f.engine.checkForUpdates = async () => info && { updateInfo: info };
     await f.check();
@@ -247,8 +247,8 @@ test("installer rejection after shutdown restores the service and offers a manua
 
 test("an incomplete feed never silently falls back from Apple Silicon to Intel", async () => {
   const f = fixture();
-  f.engine.checkForUpdates = async () => ({ updateInfo: { version: "0.2.0", freehandMacSigned: true,
-    files: [{ url: "Freehand-0.2.0-mac.zip", sha512: "fixture-hash" }] } });
+  f.engine.checkForUpdates = async () => ({ updateInfo: { version: "0.2.0", firmhandMacSigned: true,
+    files: [{ url: "Firmhand-0.2.0-mac.zip", sha512: "fixture-hash" }] } });
   await f.check();
   assert.equal(f.count("download"), 0);
   assert.match(f.calls.find(([name]) => name === "dialog")[1].detail, /Automatic update failed/);
@@ -265,6 +265,6 @@ test("RPM updates offer a manual RPM download, never native installation or anot
     assert.equal(f.count("updater"), 0);
     assert.equal(f.count("quit"), 0);
     assert.equal(f.calls.find(([name]) => name === "open")[1], missing ? `${base}/tag/v0.2.0`
-      : `${base}/download/v0.2.0/freehand-desktop-0.2.0.x86_64.rpm`);
+      : `${base}/download/v0.2.0/firmhand-desktop-0.2.0.x86_64.rpm`);
   }
 });

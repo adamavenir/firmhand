@@ -14,7 +14,7 @@ from PIL import Image, ImageFilter
 import resvg_py
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = "src/freehand/web/favicon.svg"
+SOURCE = "src/firmhand/web/favicon.svg"
 OUTPUTS = ("desktop/build/icon.png", "desktop/build/icon-mac.png")
 
 

@@ -5,7 +5,7 @@ from urllib.parse import unquote, urlsplit
 
 import pytest
 
-from freehand import gitflow
+from firmhand import gitflow
 
 
 @pytest.mark.parametrize("branch", ["fix/#123", "feature/100%done", "feature/a&b", "feature/中文"])

@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Freehand keeps the model-facing side minimal. Features that decide something for the model (plan mode, todo
+        Firmhand keeps the model-facing side minimal. Features that decide something for the model (plan mode, todo
         tools, sub-agents, automatic compaction, approval prompts) are out of scope. See CONTRIBUTING.md.
   - type: textarea
     id: problem
@@ -25,7 +25,7 @@ body:
     attributes:
       label: Who does it change things for?
       options:
-        - The person using Freehand (interface, sessions, providers, installation)
+        - The person using Firmhand (interface, sessions, providers, installation)
         - The model (prompt, tools, status line, notes)
         - Both
     validations:

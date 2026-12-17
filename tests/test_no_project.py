@@ -8,8 +8,8 @@ from urllib.parse import quote
 import pytest
 
 from fakes import FakeResponses, call, say
-from freehand import server, session
-from freehand.control import Controller
+from firmhand import server, session
+from firmhand.control import Controller
 from repl_driver import wait_until
 from test_server import Client
 
@@ -82,7 +82,7 @@ def test_no_project_api_does_not_inherit_the_launch_folder_or_ask_for_trust(clie
 def test_no_project_only_loads_personal_commands_and_skills(client, isolated_home):
     folder = client.hub.cwd
     session.set_trust(folder, True)
-    for base, name in [(folder / ".freehand", "projectonly"), (isolated_home, "personal")]:
+    for base, name in [(folder / ".firmhand", "projectonly"), (isolated_home, "personal")]:
         (base / "commands").mkdir(parents=True)
         (base / "commands" / f"{name}.md").write_text(f"A {name} command")
         (base / "skills" / name).mkdir(parents=True)

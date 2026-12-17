@@ -226,9 +226,9 @@ def test_stalled_refresh_does_not_hold_up_command(tmp_path, monkeypatch, end):
 
 
 def test_user_can_disable_keepalives_for_new_sessions(tmp_path, monkeypatch):
-    from freehand import session
+    from firmhand import session
 
-    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path))
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path))
     settings = {"provider": "anthropic", "cache_keepalive_s": 0, "cache_keepalive_max": 3}
     (tmp_path / "config.json").write_text(json.dumps(settings))
     config = session.new_config(tmp_path, interactive=True)

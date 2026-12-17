@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from freehand import mcp
+from firmhand import mcp
 
 
 @pytest.mark.parametrize("diagnostic", [None, [], "starting", 42, True])

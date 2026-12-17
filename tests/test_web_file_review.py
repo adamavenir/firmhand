@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from freehand import server
+from firmhand import server
 from browser_ui import click, key, review_screenshots
 from repl_driver import wait_until
 import test_web_e2e as e2e
@@ -63,7 +63,7 @@ def office_examples(folder):
     packages = {
         'document.docx': ('word/document.xml', {
             'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
-                                 '<w:body><w:p><w:r><w:t>Freehand file preview review</w:t></w:r></w:p></w:body>'
+                                 '<w:body><w:p><w:r><w:t>Firmhand file preview review</w:t></w:r></w:p></w:body>'
                                  '</w:document>',
         }, {'word/document.xml': 'wordprocessingml.document.main'}),
         'workbook.xlsx': ('xl/workbook.xml', {
@@ -135,8 +135,8 @@ parent.postMessage({type:'file-preview-check', ready:data.ready, parentBlocked, 
   css:getComputedStyle(document.body).backgroundColor === 'rgb(243, 247, 247)'}, '*');
 '''.replace('APP_ORIGIN', json.dumps(app_origin)))
     (folder / 'index.html').write_text('''<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Freehand 文件预览验收</title>
-<link rel="stylesheet" href="assets/style.css"><header>FREEHAND / FILE PREVIEW</header>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Firmhand 文件预览验收</title>
+<link rel="stylesheet" href="assets/style.css"><header>FIRMHAND / FILE PREVIEW</header>
 <h1>页面就该显示为页面。</h1><p class="lead">真实 HTML 渲染 · 本地相对资源 · 独立隔离环境</p>
 <div class="stats"><article><strong>16</strong><small>种文件样例</small></article>
 <article><strong>2</strong><small>种界面主题</small></article>
@@ -160,17 +160,17 @@ parent.postMessage({type:'file-preview-check', ready:data.ready, parentBlocked, 
     (folder / 'example.py').write_text('''"""Generate a report without leaving the conversation."""\n
 from pathlib import Path\n\ndef report_title(path: Path) -> str:\n    return f"Review: {path.name}"\n\n
 if __name__ == "__main__":\n    print(report_title(Path("index.html")))\n''')
-    (folder / 'app.js').write_text('''// Previewing code must never execute it in Freehand.\n
+    (folder / 'app.js').write_text('''// Previewing code must never execute it in Firmhand.\n
 export const types = ["html", "markdown", "image", "pdf", "csv"];\n\n
 export function canPreview(type) {\n  return types.includes(type);\n}\n''')
-    (folder / 'config.json').write_text(json.dumps({'project': 'Freehand', 'preview': True,
+    (folder / 'config.json').write_text(json.dumps({'project': 'Firmhand', 'preview': True,
                                                    'types': ['html', 'markdown', 'image', 'pdf', 'csv'],
                                                    'nativeActions': ['browser', 'editor', 'finder']}, indent=2))
     (folder / 'run.log').write_text('10:00:00 INFO Starting local file preview checks\n'
                                   '10:00:01 INFO HTML resources loaded\n10:00:02 INFO Sandbox checks passed\n')
     (folder / 'notes.txt').write_text('文件预览测试笔记\n\n普通文本保持可读，不当成 HTML 执行。\n'
                                     '所有文件都可复制路径、下载，并在 Finder 中显示。\n')
-    # Office containers are intentionally not interpreted by Freehand; no Office app is required for these checks.
+    # Office containers are intentionally not interpreted by Firmhand; no Office app is required for these checks.
     office_examples(folder)
     with ZipFile(folder / 'archive.zip', 'w') as archive:
         archive.writestr('README.txt', 'Offline file-preview fixture.')
@@ -187,7 +187,7 @@ def review(client, chrome_page):
     controller.agent.journal('user', text='请检查各类文件的预览和右键菜单。')
     links = '\n'.join(f'- [{label}](review/{name})' for name, label, _ in CASES)
     controller.agent.journal('assistant', text='## 文件预览验收\n\n'
-                             '点击文件在 Freehand 中查看；右键可复制路径、下载或在 Finder 中显示。\n\n' + links)
+                             '点击文件在 Firmhand 中查看；右键可复制路径、下载或在 Finder 中显示。\n\n' + links)
     controller.mine()
     page = chrome_page
     page.set_viewport(1600, 1000)
@@ -211,11 +211,11 @@ def right_click(page, selector):
 
 
 def shot(page, name):
-    if os.environ.get('FREEHAND_UI_SCREENSHOTS'):
+    if os.environ.get('FIRMHAND_UI_SCREENSHOTS'):
         page.wait_for("!document.querySelector('.toast')")
-        page.eval("freehandLanguage('zh')")
+        page.eval("firmhandLanguage('zh')")
         review_screenshots(page, name)
-        page.eval("freehandLanguage('en')")
+        page.eval("firmhandLanguage('en')")
 
 
 def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, tmp_path):
@@ -248,12 +248,12 @@ def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, 
             if kind == 'pdf':
                 page.eval('new Promise(r => setTimeout(r, 700))')
         assert len(launches) == count  # Previewing never launches a native app.
-        page.eval("freehandLanguage('zh')")
+        page.eval("firmhandLanguage('zh')")
         if kind == 'html':
             assert page.eval("document.querySelector('.preview-mode').textContent") == '源码'
         if kind == 'unavailable':
             assert '下载' in page.eval("document.querySelector('.preview-error').textContent")
-        page.eval("freehandLanguage('en')")
+        page.eval("firmhandLanguage('en')")
         shot(page, f'{n:02d}-{kind}-{name.replace(".", "-")}-preview')
         if kind == 'image':
             key(page, 'Escape')
@@ -316,7 +316,7 @@ def test_html_source_refresh_tabs_browser_actions_and_mobile(review, launches):
         assert launches[-1][0][1].startswith('http://127.0.0.1:')
     click(page, '#log .file-open[data-file="review/example.py"]')
     page.wait_for("activeFile?.path === 'review/example.py' && !activeFile.loading")
-    page.eval("localStorage.setItem('freehand.editor', JSON.stringify('cursor'))")
+    page.eval("localStorage.setItem('firmhand.editor', JSON.stringify('cursor'))")
     right_click(page, '.file-tab.current .tab-name')
     menu_item(page, 'Open in editor')
     wait_until(lambda: len(launches) == 5, what='selected editor command')
@@ -334,9 +334,9 @@ def test_html_source_refresh_tabs_browser_actions_and_mobile(review, launches):
     page.wait_for("document.querySelector('#status')?.textContent.includes('正常运行')")
     click(page, 'button')
     assert page.eval('document.querySelector("#clicks").textContent') == '1'
-    if os.environ.get('FREEHAND_UI_SCREENSHOTS'):
+    if os.environ.get('FIRMHAND_UI_SCREENSHOTS'):
         import base64
         image = page.call('Page.captureScreenshot', {'format': 'png'})
-        (Path(os.environ['FREEHAND_UI_SCREENSHOTS']) / '19-html-external-browser.png').write_bytes(
+        (Path(os.environ['FIRMHAND_UI_SCREENSHOTS']) / '19-html-external-browser.png').write_bytes(
             base64.b64decode(image['data']))
     assert not page.exceptions

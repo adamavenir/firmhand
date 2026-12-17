@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fakes import FakeResponses, call, say
 from repl_driver import Driver, wait_until
-from freehand import session, ui
+from firmhand import session, ui
 
 CLEAR = "\x1b[2J"
 CLIPBOARD = "\x1b]52;c;cGFzdGVk\x1b\\"

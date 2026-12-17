@@ -11,15 +11,15 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from freehand import cli, connections, copilot_bridge, session, ui
-from freehand.runtime import auth, copilot, providers
-from freehand.runtime.agent import Agent
+from firmhand import cli, connections, copilot_bridge, session, ui
+from firmhand.runtime import auth, copilot, providers
+from firmhand.runtime.agent import Agent
 from fakes import make_session, meta, transcript
 
 
 @pytest.fixture(autouse=True)
 def no_copilot_credentials(monkeypatch):
-    for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):
+    for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FIRMHAND_COPILOT_PYTHON"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(copilot, "available", lambda: True)
 
@@ -57,7 +57,7 @@ def test_login_default_models_logout_without_copying_tokens(monkeypatch, capsys,
 
 
 def test_missing_sdk_or_auth_has_actionable_error(monkeypatch):
-    assert "freehand login copilot" in session.credentials_problem({"provider": "copilot"})
+    assert "firmhand login copilot" in session.credentials_problem({"provider": "copilot"})
     monkeypatch.setattr(copilot, "available", lambda: False)
     assert "Python 3.11+" in session.credentials_problem({"provider": "copilot"})
     with pytest.raises(copilot.CopilotError, match="Install Copilot"):
@@ -269,7 +269,7 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
     asyncio.run(run())
 
 
-def test_provider_real_freehand_loop_executes_bash_and_sees_edited_transcript(tmp_path, monkeypatch):
+def test_provider_real_firmhand_loop_executes_bash_and_sees_edited_transcript(tmp_path, monkeypatch):
     sent = []
     class Bridge:
         def request(self, operation, data, **kwargs):

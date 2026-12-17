@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from freehand import modelmetadata, session, ui
-from freehand.runtime import auth
+from firmhand import modelmetadata, session, ui
+from firmhand.runtime import auth
 import test_workbench as wb
 from test_connections import add
 
@@ -76,7 +76,7 @@ def test_bundle_is_shipped_as_package_data_and_contains_only_valid_metadata():
     assert '"model-metadata.json"' in (root / "pyproject.toml").read_text()
     assert "model-metadata.json" in (root / "THIRD_PARTY_NOTICES.md").read_text()
     assert modelmetadata.lookup("not-a-real-model-123") == {}
-    assert all(len(line) <= 120 for line in (root / "src/freehand/model-metadata.json").read_text().splitlines())
+    assert all(len(line) <= 120 for line in (root / "src/firmhand/model-metadata.json").read_text().splitlines())
 
 
 def test_cache_and_existing_tables_precede_bundle_and_sessions_respect_overrides(tmp_path, monkeypatch):

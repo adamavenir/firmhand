@@ -17,17 +17,17 @@ from pathlib import Path
 # shutdown() waits for this poll; idle fake servers must not add half a second to each test.
 SERVER_POLL_INTERVAL = 0.02
 
-PKG = Path(__file__).resolve().parents[1] / "src" / "freehand"
+PKG = Path(__file__).resolve().parents[1] / "src" / "firmhand"
 RUNTIME = PKG / "runtime"
 PROMPT = PKG / "prompt.md"
 TEST_PRICING = {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5}
 
 
 def load_runtime(session: Path):
-    os.environ["FREEHAND_SESSION"] = str(session)
-    spec = importlib.util.spec_from_file_location("freehand_runtime_under_test", RUNTIME / "agent.py")
+    os.environ["FIRMHAND_SESSION"] = str(session)
+    spec = importlib.util.spec_from_file_location("firmhand_runtime_under_test", RUNTIME / "agent.py")
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["freehand_runtime_under_test"] = mod
+    sys.modules["firmhand_runtime_under_test"] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -137,7 +137,7 @@ def make_session(tmp_path: Path, url: str, **config) -> Path:
 
 
 def run_runner(h: Path, timeout=120) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(h / "src" / "run.sh")], env={**os.environ, "FREEHAND_SESSION": str(h)},
+    return subprocess.run(["bash", str(h / "src" / "run.sh")], env={**os.environ, "FIRMHAND_SESSION": str(h)},
                           capture_output=True, text=True, timeout=timeout)
 
 
@@ -163,7 +163,7 @@ def fake_jwt(claims):
 
 
 class FakeAuth:
-    """OpenAI's sign-in endpoints as far as Freehand uses them: token (code exchange and refresh), OIDC discovery,
+    """OpenAI's sign-in endpoints as far as Firmhand uses them: token (code exchange and refresh), OIDC discovery,
     revocation, and the plan's model list. Records every form it receives."""
 
     def __init__(self, scope="openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",

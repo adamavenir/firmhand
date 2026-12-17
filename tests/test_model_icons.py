@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from freehand import modelicons, session
+from firmhand import modelicons, session
 from test_server import Client
 
 CATALOG = {

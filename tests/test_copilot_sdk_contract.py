@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from fake_providers import FakeChat
-from freehand import copilot_bridge
+from firmhand import copilot_bridge
 
 
 DEVICE_CODE_API = """
@@ -32,7 +32,7 @@ assert sdk.AccountDeviceCodeLoginRequest(flow_id="f").to_dict() == {"flowId": "f
 def test_pinned_sdk_still_has_the_device_code_api_the_adapter_uses(tmp_path):
     # Sign-in passes the storage decision through an API the SDK keeps private (issue #344); a version bump that
     # moves it must fail here, not at somebody's sign-in. Needs the SDK but no runtime. It runs in its own
-    # interpreter because other tests put src/freehand/runtime on sys.path, where `copilot` is Freehand's module.
+    # interpreter because other tests put src/firmhand/runtime on sys.path, where `copilot` is Firmhand's module.
     done = subprocess.run([sys.executable, "-I", "-c", DEVICE_CODE_API], cwd=tmp_path, capture_output=True, text=True,
                           timeout=120)
     if done.returncode == 77:
@@ -41,9 +41,9 @@ def test_pinned_sdk_still_has_the_device_code_api_the_adapter_uses(tmp_path):
 
 
 def test_native_sdk_preserves_prompt_tools_history_and_one_call_per_turn(tmp_path, monkeypatch):
-    runtime = os.environ.get("FREEHAND_TEST_COPILOT_RUNTIME")
+    runtime = os.environ.get("FIRMHAND_TEST_COPILOT_RUNTIME")
     if not runtime:
-        pytest.skip("Set FREEHAND_TEST_COPILOT_RUNTIME to a pre-downloaded Copilot runtime bundle")
+        pytest.skip("Set FIRMHAND_TEST_COPILOT_RUNTIME to a pre-downloaded Copilot runtime bundle")
     for key in list(os.environ):
         if key.startswith(("COPILOT_", "GITHUB_", "GH_", "OPENAI_", "ANTHROPIC_")):
             monkeypatch.delenv(key)
@@ -73,7 +73,7 @@ def test_native_sdk_preserves_prompt_tools_history_and_one_call_per_turn(tmp_pat
             signin = await asyncio.wait_for(client.create_session(**params), 15)
             assert callable(signin.rpc.accounts.login.begin)
             await client.delete_session(signin.session_id)
-            request = {"model": "offline-model", "prompt": "Exact Freehand prompt.",
+            request = {"model": "offline-model", "prompt": "Exact Firmhand prompt.",
                        "items": [{"role": "user", "content": "Please inspect."}],
                        "tools": [{"name": "bash", "description": "Exact tool description.",
                                   "parameters": {"type": "object", "properties": {"command": {"type": "string"}},
@@ -85,7 +85,7 @@ def test_native_sdk_preserves_prompt_tools_history_and_one_call_per_turn(tmp_pat
                 {"role": "system", "content": request["prompt"]}, *request["items"]]
             assert srv.requests[0]["tools"] == [{"type": "function", "function": request["tools"][0]}]
             request["items"].extend([output["output"], {"role": "tool", "tool_call_id": "call_0_0",
-                                                       "content": "Edited tool result from Freehand"}])
+                                                       "content": "Edited tool result from Firmhand"}])
             output = await asyncio.wait_for(copilot_bridge.call(client, rpc, request, lambda m: None), 30)
             assert len(srv.requests) == 2
             assert output["output"] == {"role": "assistant", "content": "done"}

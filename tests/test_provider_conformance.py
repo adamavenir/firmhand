@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from freehand.runtime import providers
+from firmhand.runtime import providers
 
 
 def _dummy_agent(model: str, api_base: str = "https://api.openai.com/v1", items: list | None = None,

@@ -13,7 +13,7 @@ class FakeWindow extends EventEmitter {
   constructor(options = {}) {
     super();
     this.options = options;
-    if (options.title === "Freehand notice") notices.push(this); else window = this;
+    if (options.title === "Firmhand notice") notices.push(this); else window = this;
     this.focused = false;
     this.minimized = false;
     this.flashes = [];
@@ -112,7 +112,7 @@ assert.equal(window.minimized, false, "clicking a notification restores the mini
 assert.equal(window.isFocused(), true);
 if (app.dock) assert.equal(badges.at(-1), "");
 assert.equal(window.flashes.at(-1), false);
-// Freehand's own notice: a card in the corner, never taking focus, that opens its session when clicked.
+// Firmhand's own notice: a card in the corner, never taking focus, that opens its session when clicked.
 (async () => {
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   window.focused = false;

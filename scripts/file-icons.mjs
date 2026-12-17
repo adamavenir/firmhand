@@ -1,9 +1,9 @@
-// Writes src/freehand/web/file-icons.js and file-icons.css from @pierre/trees. Run from the repository's root:
+// Writes src/firmhand/web/file-icons.js and file-icons.css from @pierre/trees. Run from the repository's root:
 //   npm pack @pierre/trees && tar xzf pierre-trees-*.tgz && node scripts/file-icons.mjs package
 //   rm -r package pierre-trees-*.tgz
 import fs from "fs";
 const pkg = process.argv[2] || "package";
-const web = "src/freehand/web";
+const web = "src/firmhand/web";
 const src = fs.readFileSync(pkg + "/dist/builtInIcons.js", "utf8").replace(/^export .*$/m, "");
 const mod = new Function(src + "\n; return {BUILT_IN_SVG_SPRITE_SHEETS, BUILT_IN_FILE_NAME_TOKENS, "
   + "BUILT_IN_FILE_EXTENSION_TOKENS, COMPLETE_EXTENSION_OVERRIDES};")();

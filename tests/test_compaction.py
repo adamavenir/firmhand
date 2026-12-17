@@ -10,7 +10,7 @@ import pytest
 
 from fakes import FakeResponses, call, load_runtime, make_session, say, transcript
 from fake_providers import FakeAnthropic, FakeChat, text as anthropic_text
-from freehand.runtime import compaction as c, providers
+from firmhand.runtime import compaction as c, providers
 
 
 def user(text):
@@ -217,7 +217,7 @@ def test_concurrent_transcript_edit_wins(tmp_path):
 
 def test_runtime_stays_python39_compatible():
     for name in ("agent.py", "compaction.py"):
-        path = Path(__file__).parents[1] / "src" / "freehand" / "runtime" / name
+        path = Path(__file__).parents[1] / "src" / "firmhand" / "runtime" / name
         ast.parse(path.read_text(), feature_version=(3, 9))
 
 
@@ -335,7 +335,7 @@ def test_parallel_tool_calls_cannot_be_cut_between_results(provider):
 
 
 def test_compaction_notifications_survive_history_and_html_export(tmp_path):
-    from freehand import control, export, ui
+    from firmhand import control, export, ui
     server = FakeResponses([[say("checkpoint")], [say("finished")]])
     try:
         a, _ = agent(tmp_path, server.url)
@@ -351,7 +351,7 @@ def test_compaction_notifications_survive_history_and_html_export(tmp_path):
 
 def test_headless_events_and_main_request_baseline_follow_compaction(tmp_path):
     import io
-    from freehand.ui import JsonEvents
+    from firmhand.ui import JsonEvents
     server = FakeResponses([[say("checkpoint")], [say("finished")]])
     try:
         a, _ = agent(tmp_path, server.url)
@@ -396,7 +396,7 @@ def test_with_summaries_off_a_fallback_waits_for_the_window_edge(tmp_path):
     event = [e for e in map(json.loads, (a.log_dir / "journal.jsonl").read_text().splitlines())
              if e["kind"] == "compaction"][-1]
     assert event["reason"] == "fallback" and event["fallback"] is True
-    from freehand import ui
+    from firmhand import ui
     assert ui.compaction_note(event).startswith("Context nearly full, compacted as a fallback: ")
 
 

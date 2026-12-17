@@ -118,7 +118,7 @@ def test_rewind_preview_failure_retry_and_late_result(page):
 def test_rewind_without_file_changes_and_enter_confirmation(page):
     hold_requests(page, "path.includes('/rewind-preview?')")
     preview(page, [])
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval("dialog.querySelector('h2').textContent") == '确认回退'
     assert page.eval("dialog.querySelector('[name=revert-files]').disabled")
     key(page, 'Enter')

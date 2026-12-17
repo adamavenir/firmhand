@@ -3,9 +3,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# Published as freehand-ai because "freehand" is taken on PyPI; the command, the import package and the harness are
-# all called freehand.
-name = "freehand-ai"
+# Published as firmhand because "firmhand" is taken on PyPI; the command, the import package and the harness are
+# all called firmhand.
+name = "firmhand"
 dynamic = ["version"]
 description = "An agent harness that leaves the decisions to the model, including what stays in its context."
 readme = "README.md"
@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Software Development",
 ]
 requires-python = ">=3.10"
-# The runtime (src/freehand/runtime) stays stdlib-only and Python 3.9-compatible so it can run inside task
+# The runtime (src/firmhand/runtime) stays stdlib-only and Python 3.9-compatible so it can run inside task
 # containers; anthropic is imported only when the Anthropic provider is used.
 # SDK 2.x changes API-key authentication; compatible endpoints still require x-api-key.
 dependencies = [
@@ -38,7 +38,7 @@ Homepage = "https://github.com/microsoft/FreeHand"
 Issues = "https://github.com/microsoft/FreeHand/issues"
 
 [project.scripts]
-freehand = "freehand.cli:main"
+firmhand = "firmhand.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyflakes>=3"]
@@ -46,13 +46,13 @@ copilot = ["microsoft-copilot-sdk==2.0.6; python_version >= '3.11'"]
 vertex = ["google-auth[requests]>=2,<3"]
 
 [tool.setuptools.dynamic]
-version = { attr = "freehand.__version__" }
+version = { attr = "firmhand.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-freehand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "web/*"]
+firmhand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]

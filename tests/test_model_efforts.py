@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from freehand import cli, modelmetadata, session, ui
-from freehand.runtime import auth, providers
+from firmhand import cli, modelmetadata, session, ui
+from firmhand.runtime import auth, providers
 from test_provider_conformance import _dummy_agent
 import test_workbench as wb
 
@@ -25,9 +25,9 @@ def use_kimi(model="kimi-k3.1-pro", effort=None):
     ([{"type": "toggle"}, {"type": "effort", "values": ["max", "minimal", "high"]}], "none high max"),
     ([{"type": "effort", "values": ["max", "none", "low"]}], "none low max"),
     ([], ""),                                                       # thinks, but cannot be set
-    ([{"type": "budget_tokens", "min": 1024}], None),               # no Freehand setting for a budget
+    ([{"type": "budget_tokens", "min": 1024}], None),               # no Firmhand setting for a budget
     (None, None), ("toggle", None), ([{"type": "effort", "values": "low"}], None)])
-def test_catalog_reasoning_options_become_freehand_levels(options, levels):
+def test_catalog_reasoning_options_become_firmhand_levels(options, levels):
     assert modelmetadata.effort_levels(options) == levels
 
 

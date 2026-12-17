@@ -2,7 +2,7 @@
 // what was clicked; nothing more.
 const { contextBridge, ipcRenderer } = require("electron");
 
-contextBridge.exposeInMainWorld("freehandNotice", {
+contextBridge.exposeInMainWorld("firmhandNotice", {
   onNotice: (listener) => ipcRenderer.on("notice", (event, note) => listener(note)),
   onClear: (listener) => ipcRenderer.on("clear", () => listener()),
   resize: (height) => ipcRenderer.send("notice-resize", Number(height) || 0),

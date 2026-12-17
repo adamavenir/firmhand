@@ -1,4 +1,4 @@
-"""Release plumbing: one version everywhere, and `freehand update` picks the tool that installed Freehand."""
+"""Release plumbing: one version everywhere, and `firmhand update` picks the tool that installed Firmhand."""
 from __future__ import annotations
 
 import json
@@ -10,20 +10,20 @@ from pathlib import Path
 
 import pytest
 
-import freehand
-from freehand import acp_mcp, cli, mcp, session
-from freehand.runtime import agent
+import firmhand
+from firmhand import acp_mcp, cli, mcp, session
+from firmhand.runtime import agent
 from test_mcp import STDIO_SERVER
 
 
 def test_runtime_and_desktop_versions_match_the_package():
-    assert agent.VERSION == freehand.__version__
+    assert agent.VERSION == firmhand.__version__
     desktop = Path(__file__).resolve().parents[1] / "desktop"
     package = json.loads((desktop / "package.json").read_text())
     lock = json.loads((desktop / "package-lock.json").read_text())
-    assert package["version"] == freehand.__version__
-    assert lock["version"] == freehand.__version__
-    assert lock["packages"][""]["version"] == freehand.__version__
+    assert package["version"] == firmhand.__version__
+    assert lock["version"] == firmhand.__version__
+    assert lock["packages"][""]["version"] == firmhand.__version__
 
 
 DEBIAN_CA = "/etc/ssl/certs/ca-certificates.crt"
@@ -55,7 +55,7 @@ def test_desktop_cli_ca_bundle(monkeypatch, platform, present, defaults_exist, o
         "/usr/lib/ssl/certs"))
     monkeypatch.setattr(os, "environ", dict(overrides))
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(sys, "argv", ["freehand", "models"])
+    monkeypatch.setattr(sys, "argv", ["firmhand", "models"])
 
     def check_cli_environment():
         assert os.environ.get("SSL_CERT_FILE") == expected_file
@@ -71,12 +71,12 @@ def test_desktop_cli_ca_bundle(monkeypatch, platform, present, defaults_exist, o
 @pytest.fixture
 def frozen_cli(tmp_path, monkeypatch):
     """Stand in for the desktop app's bundled CLI: sys.frozen set and sys.executable an executable that takes
-    Freehand's arguments through desktop/bundle_entry.py, as the PyInstaller binary does. Returns this Python, for the
+    Firmhand's arguments through desktop/bundle_entry.py, as the PyInstaller binary does. Returns this Python, for the
     MCP servers themselves."""
     if os.name != "posix":
         pytest.skip("POSIX launcher")
     entry = Path(__file__).resolve().parents[1] / "desktop" / "bundle_entry.py"
-    launcher = tmp_path / "freehand-bundle"
+    launcher = tmp_path / "firmhand-bundle"
     launcher.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(entry))} \"$@\"\n")
     launcher.chmod(0o755)
     python = sys.executable
@@ -117,26 +117,26 @@ def test_the_bundled_cli_tells_the_model_a_command_that_reaches_its_mcp_servers(
     capsys.readouterr()
     command = session.own_command() + " mcp"
     assert f"`{command} call <server> <tool> '<JSON arguments>'`" in session.context_block(tmp_path)
-    # as the model would from bash: the binary is Freehand itself, and it refuses the `-m freehand` of a Python
+    # as the model would from bash: the binary is Firmhand itself, and it refuses the `-m firmhand` of a Python
     done = subprocess.run(command + """ call fake echo '{"text": "hi"}' --timeout 10""", shell=True, cwd=tmp_path,
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.startswith("hi | "), done.stderr
 
 
 def test_update_uses_the_installer(tmp_path):
-    pkg = tmp_path / "lib" / "python3.12" / "site-packages" / "freehand" / "__init__.py"
+    pkg = tmp_path / "lib" / "python3.12" / "site-packages" / "firmhand" / "__init__.py"
     pkg.parent.mkdir(parents=True)
     pip = [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall"]
     assert cli.update_command(tmp_path, pkg) == pip + ["git+https://github.com/microsoft/FreeHand"]
     (tmp_path / "pipx_metadata.json").write_text("{}")
-    assert cli.update_command(tmp_path, pkg) == ["pipx", "upgrade", "freehand-ai"]
+    assert cli.update_command(tmp_path, pkg) == ["pipx", "upgrade", "firmhand"]
     (tmp_path / "uv-receipt.toml").write_text("")
-    assert cli.update_command(tmp_path, pkg) == ["uv", "tool", "upgrade", "freehand-ai"]
-    assert cli.update_command(tmp_path, Path(freehand.__file__)) is None     # this source checkout
+    assert cli.update_command(tmp_path, pkg) == ["uv", "tool", "upgrade", "firmhand"]
+    assert cli.update_command(tmp_path, Path(firmhand.__file__)) is None     # this source checkout
 
 
-def test_install_sh_says_how_to_reach_freehand_when_its_directory_is_not_on_path(tmp_path):
-    # uv's installer puts its directory on PATH for new shells only; "next: freehand login" in this one would fail.
+def test_install_sh_says_how_to_reach_firmhand_when_its_directory_is_not_on_path(tmp_path):
+    # uv's installer puts its directory on PATH for new shells only; "next: firmhand login" in this one would fail.
     import os
     import subprocess
     fake = tmp_path / "fake-bin"
@@ -156,7 +156,7 @@ def test_install_sh_says_how_to_reach_freehand_when_its_directory_is_not_on_path
 
 
 def test_install_sh_builds_from_the_github_source_unless_told_otherwise(tmp_path):
-    # Freehand is not on PyPI yet, so the one-line install must not ask uv for a package it cannot find there.
+    # Firmhand is not on PyPI yet, so the one-line install must not ask uv for a package it cannot find there.
     import os
     import subprocess
     fake = tmp_path / "fake-bin"
@@ -166,11 +166,11 @@ def test_install_sh_builds_from_the_github_source_unless_told_otherwise(tmp_path
     uv.write_text(f'#!/bin/sh\necho "$@" >> "{log}"\n[ "$1 $2" = "tool dir" ] && echo "{tmp_path}"\nexit 0\n')
     uv.chmod(0o755)
     script = Path(__file__).resolve().parents[1] / "install.sh"
-    env = {k: v for k, v in os.environ.items() if k != "FREEHAND_INSTALL_SPEC"}
+    env = {k: v for k, v in os.environ.items() if k != "FIRMHAND_INSTALL_SPEC"}
     run = lambda **extra: subprocess.run(["/bin/sh", str(script)], capture_output=True, text=True, check=True,
                                          env={**env, "PATH": f"{fake}:/usr/bin:/bin", **extra})
     run()
     assert "tool install --upgrade --python 3.12 git+https://github.com/microsoft/FreeHand" in log.read_text()
     log.unlink()
-    run(FREEHAND_INSTALL_SPEC=str(tmp_path / "checkout"))
+    run(FIRMHAND_INSTALL_SPEC=str(tmp_path / "checkout"))
     assert f"tool install --upgrade --python 3.12 {tmp_path / 'checkout'}" in log.read_text()

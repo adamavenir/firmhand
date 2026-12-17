@@ -20,8 +20,8 @@ function harness(first) {
   const renderer = vm.createContext({
     document: { body: { inert: false }, documentElement: { lang: "en" } }, notice: (text) => h.notices.push(text),
     keepDraft() { h.events.push("keep"); },
-    saveDrafts() { h.events.push("save"); h.recovery = { "freehand.drafts": { s1: "unsent draft" } }; },
-    window: { freehandStorage: { async flush() {
+    saveDrafts() { h.events.push("save"); h.recovery = { "firmhand.drafts": { s1: "unsent draft" } }; },
+    window: { firmhandStorage: { async flush() {
       h.events.push("flush");
       const result = await h.flush();
       h.events.push("flushed");
@@ -49,7 +49,7 @@ function harness(first) {
     isDestroyed() { return false; }
   }
   const context = vm.createContext({
-    __dirname: root, URL, AbortSignal, process: { env: { FREEHAND_BIN: "/fake/freehand" }, platform: "darwin" },
+    __dirname: root, URL, AbortSignal, process: { env: { FIRMHAND_BIN: "/fake/firmhand" }, platform: "darwin" },
     setTimeout() { return 1; }, clearTimeout() {},
     setInterval(fn, ms) { assert.equal(ms, 60_000); h.tick = fn; },
     async fetch(url, options) {
@@ -76,13 +76,13 @@ function harness(first) {
       } };
       if (name === "node:os") return { homedir: () => "/home" };
       if (name === "node:path") return path;
-      if (name === "./package.json") return { freehandDevelopment: true };
+      if (name === "./package.json") return { firmhandDevelopment: true };
       if (name === "./notice") return { createNotices: () => ({ close() {} }) };
       if (name === "./recovery") return {
         read: () => h.recovery, ack: () => { h.recovery = {}; },
       };
       if (name === "node:child_process") return { spawn(bin, args, options) {
-        assert.equal(bin, "/fake/freehand");
+        assert.equal(bin, "/fake/firmhand");
         assert.deepEqual(Array.from(args), ["web", "--background"]);
         assert.equal(options.cwd, "/home");
         assert.ok(h.outputs.length, "unexpected attempt to start a service");
@@ -154,7 +154,7 @@ async function check() {
     assert.equal(h.inert(), false);
     assert.deepEqual(h.loads, [OLD + "#session/s1", NEW + "#session/s1"]);
     assert.deepEqual(h.events, ["start", "load", "keep", "save", "flush", "flushed", "start", "replay", "load"]);
-    assert.deepEqual(h.saved, { "freehand.drafts": { s1: "unsent draft" } });
+    assert.deepEqual(h.saved, { "firmhand.drafts": { s1: "unsent draft" } });
     await h.tick();
     assert.equal(h.starts.length, 2, "successful replacement clears the pending update");
   }

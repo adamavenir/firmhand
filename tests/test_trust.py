@@ -1,6 +1,6 @@
-"""Folder trust, and what Freehand promises without a sandbox: commands run with the person's own permissions, and a
+"""Folder trust, and what Firmhand promises without a sandbox: commands run with the person's own permissions, and a
 folder nobody has said they trust neither adds its AGENTS.md and skills to the context nor runs code of its own when
-Freehand looks at it."""
+Firmhand looks at it."""
 from __future__ import annotations
 
 import json
@@ -9,11 +9,11 @@ import subprocess
 import pytest
 
 from fakes import FakeResponses, call, load_runtime, make_session, say, transcript
-from freehand import cli, session
-from freehand.inputs import FileIndex
-from freehand.runtime import agent as runtime
-from freehand.server import Hub
-from freehand.snapshots import Snapshots
+from firmhand import cli, session
+from firmhand.inputs import FileIndex
+from firmhand.runtime import agent as runtime
+from firmhand.server import Hub
+from firmhand.snapshots import Snapshots
 
 
 def outputs(h):
@@ -73,7 +73,7 @@ def test_a_trust_entry_edited_by_hand_into_something_else_is_asked_again(tmp_pat
 
 
 def test_the_trust_question_says_there_is_no_sandbox_and_records_the_answer(tmp_path, monkeypatch):
-    from freehand import tui
+    from firmhand import tui
     (tmp_path / "sub").mkdir()
     asked = []
     monkeypatch.setattr(tui, "select", lambda title, rows, **kw: asked.append((title, rows, kw.get("subtitle"))) or 1)

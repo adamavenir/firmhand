@@ -7,7 +7,7 @@ import pytest
 
 import browser_ui as ui
 import test_web_timeline as timeline
-from freehand import session
+from firmhand import session
 
 page = timeline.page
 

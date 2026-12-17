@@ -1,4 +1,4 @@
-"""`freehand web`'s API for what the page does beyond a turn: following another process's turn, a reply stopped
+"""`firmhand web`'s API for what the page does beyond a turn: following another process's turn, a reply stopped
 midway, images sent again, slash commands that are messages, pins and archives, a long sidebar."""
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from fakes import FakeResponses, say, send_sse, stream_events
 from repl_driver import wait_until
 from test_server import Client
-from freehand import server, session
-from freehand.runtime.agent import Agent
+from firmhand import server, session
+from firmhand.runtime.agent import Agent
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5E"
                        "rkJggg==")
@@ -44,7 +44,7 @@ def test_a_turn_another_process_runs_is_followed_and_a_message_sent_meanwhile_is
         wait_until(lambda: any(e["type"] == "external" and e["state"]["elsewhere"] for e in seen),
                    what="the page to hear of the other turn")
         status, refused = client.request(at + "/message", {"text": "me too"})
-        assert status == 409 and "another Freehand window or terminal" in refused["error"]
+        assert status == 409 and "another Firmhand window or terminal" in refused["error"]
         assert client.request("/api/state")[1]["sessions"][0]["busy"] is True     # the sidebar says it works
         wait_until(lambda: any(e["type"] == "external" and e.get("done") for e in seen), timeout=15,
                    what="the other turn to end")
@@ -235,8 +235,8 @@ def test_a_service_that_needs_no_key_is_not_said_to_be_signed_out_and_models_are
         sid = client.request("/api/sessions", {})[1]["id"]
         account = client.request(f"/api/sessions/{sid}")[1]["state"]["account"]
         assert account == f"Using {srv.url}" and "signed in" not in account
-        monkeypatch.setattr("freehand.ui.list_models", lambda cfg: ["fake-a", "fake-b"] if cfg.get("api_base") else [])
-        from freehand import ui
+        monkeypatch.setattr("firmhand.ui.list_models", lambda cfg: ["fake-a", "fake-b"] if cfg.get("api_base") else [])
+        from firmhand import ui
         cfg = session.new_config(client.hub.cwd, interactive=True)
         assert client.request("/api/models") == (200, {"models": ["fake-a", "fake-b"],
                                                        "current": cfg["model"],

@@ -20,7 +20,7 @@ def attachments(tmp_path, isolated_home, page):
     stub = """
       window.previewCalls = 0;
       window.makePreview = async () => '';
-      window.freehandDesktop = {platform: 'darwin', pathFor: f => PREFIX + f.name,
+      window.firmhandDesktop = {platform: 'darwin', pathFor: f => PREFIX + f.name,
         thumbnailFor: f => { previewCalls++; return makePreview(f); }};
     """.replace("PREFIX", json.dumps(PREFIX))
     httpd, hub = e2e.serve(tmp_path, model.url, page, before=stub)
@@ -127,17 +127,17 @@ def test_cards_and_brand_copy_survive_reload_and_fit_small_windows(attachments):
     page.wait_for("Boolean(document.querySelector('.file-card-preview')?.naturalWidth)")
     page.eval("window.makePreview = async () => { throw Error('No Quick Look provider'); }")
     drop(page, "A very long document filename — 中文资料.pdf")
-    page.eval("keepDraft(); saveDrafts(); window.freehandStorage?.flush()")
+    page.eval("keepDraft(); saveDrafts(); window.firmhandStorage?.flush()")
     page.call("Page.reload")
     page.wait_for("typeof view !== 'undefined' && view.files.length === 2 && "
                   "Boolean(document.querySelector('.file-card-preview')?.naturalWidth)")
     assert page.eval("input.value") == ""
     page.wait_for("Boolean(document.querySelector('.welcome-tagline img')?.naturalWidth)")
-    assert page.eval("document.querySelector('.welcome-title img').alt") == "Give the model a freehand!"
+    assert page.eval("document.querySelector('.welcome-title img').alt") == "Give the model a firmhand!"
     for language in ("en", "zh"):
-        page.eval(f"freehandLanguage({json.dumps(language)})")
+        page.eval(f"firmhandLanguage({json.dumps(language)})")
         if language == "zh":
-            assert page.eval("document.querySelector('.welcome-title img').alt") == "Give the model a freehand!"
+            assert page.eval("document.querySelector('.welcome-title img').alt") == "Give the model a firmhand!"
             assert "本地文件" in page.eval("document.querySelector('.file-card-meta').textContent")
         for width, height in [(1440, 900), (390, 844), (320, 620)]:
             page.set_viewport(width, height)
@@ -225,9 +225,9 @@ def test_failed_attachment_blocks_click_enter_and_queue_without_losing_draft(att
     assert page.eval("view.files[0].text") == "Notes"
     assert page.eval("Boolean(document.querySelector('#thumbs .bad'))")
     assert not model.requests
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     page.wait_for("$('notice').textContent.includes('移除或重新添加')")
-    page.eval("freehandLanguage('en')")
+    page.eval("firmhandLanguage('en')")
     click(page, '#thumbs .bad button')
     click(page, '#send')
     page.wait_for("document.body.textContent.includes('Read the file reference.')")

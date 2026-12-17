@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from freehand import control, session
+from firmhand import control, session
 import test_web_timeline as timeline
 
 page = timeline.page
@@ -64,7 +64,7 @@ def test_network_status_restores_from_hello_and_is_translated(page):
               "reason:'DNS lookup failed',detail:'DNS lookup failed',retry_at:Date.now()/1000+60}}})")
     page.wait_for("log.querySelector('.retry-status')?.textContent.includes('Waiting for network')")
     assert "7/" not in page.eval("log.querySelector('.retry-status').textContent")
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     page.wait_for("log.querySelector('.retry-status')?.textContent.includes('正在等待网络恢复')")
     assert "DNS lookup failed" in page.eval("log.querySelector('.diagnostic').textContent")
     assert "秒后重试" in page.eval("log.querySelector('.retry-countdown').textContent")

@@ -5,8 +5,8 @@ import subprocess
 
 import pytest
 
-from freehand.inputs import FileIndex
-from freehand.server import Hub
+from firmhand.inputs import FileIndex
+from firmhand.server import Hub
 
 
 @pytest.mark.parametrize("name", ['quoted"name.py', "back\\slash.py", "tab\tname.py", "line\nname.py", "中文.py"])

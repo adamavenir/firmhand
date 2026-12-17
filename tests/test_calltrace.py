@@ -5,7 +5,7 @@ import json
 from http.server import BaseHTTPRequestHandler
 
 from fakes import load_runtime, make_session, say, send_json, send_sse, stream_events
-from freehand.runtime import calltrace
+from firmhand.runtime import calltrace
 from test_runtime import serve
 
 
@@ -65,8 +65,8 @@ def test_requests_are_rebuilt_exactly_failures_kept_and_edits_name_what_they_cut
 
 
 def test_the_trace_command_lists_rebuilds_and_verifies(tmp_path, monkeypatch, capsys):
-    from freehand import cli, session
-    from freehand.runtime.agent import Agent
+    from firmhand import cli, session
+    from firmhand.runtime.agent import Agent
     from fakes import FakeResponses, call
     srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("ok")]])
     try:
@@ -87,7 +87,7 @@ def test_the_trace_command_lists_rebuilds_and_verifies(tmp_path, monkeypatch, ca
 
 
 def test_removing_a_session_removes_its_trace(tmp_path):
-    from freehand import cli, session
+    from firmhand import cli, session
     d = session.create(tmp_path, interactive=True)
     calltrace.Trace(calltrace.trace_dir(d)).put({"x": 1})
     assert cli.main(["sessions", "rm", d.name, "-y"]) == 0

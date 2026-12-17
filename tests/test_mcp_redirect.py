@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from freehand import mcp
+from firmhand import mcp
 
 
 def serve(handler):

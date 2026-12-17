@@ -43,7 +43,7 @@ def test_all_branches_can_be_searched_and_main_selected(client, chrome_page, exi
     if not existing:
         page.eval(f"openFolder({json.dumps(str(cwd))})")
         page.wait_for("!view.session && Boolean(view.cwd)")
-    page.eval("freehandPanels.refresh({pr:false})")
+    page.eval("firmhandPanels.refresh({pr:false})")
     click(page, "#input")
     page.call("Input.insertText", {"text": "Keep this draft"})
     open_picker(page)
@@ -86,14 +86,14 @@ def test_all_branches_can_be_searched_and_main_selected(client, chrome_page, exi
         page.wait_for("dialog.open")
         assert "from main" in page.eval("dialog.textContent")
         page.eval("dialog.querySelector('input').select()")
-        page.call("Input.insertText", {"text": "freehand/from-main"})
+        page.call("Input.insertText", {"text": "firmhand/from-main"})
         key(page, "Enter")
         page.wait_for("view.nextWorktree?.base === 'main' && !dialog.open")
-        assert page.eval("freehandNewSession()") == {"worktree": {"branch": "freehand/from-main", "base": "main"}}
+        assert page.eval("firmhandNewSession()") == {"worktree": {"branch": "firmhand/from-main", "base": "main"}}
         assert wb.git(cwd, "branch", "--show-current").strip() == "feature/000"
         open_picker(page)
         click(page, ".branch-before button")  # The Local action remains available after choosing a worktree.
-        assert page.eval("freehandNewSession()") == {}
+        assert page.eval("firmhandNewSession()") == {}
     assert page.eval("input.value") == "Keep this draft"
     assert client.hub.controller(sid).agent.meta["model_calls"] == 0
     assert not page.exceptions
@@ -103,7 +103,7 @@ def test_branch_picker_dismissal_search_reset_and_small_viewports(client, chrome
     page = chrome_page
     many_branches(client.hub.cwd)
     start(page, client, wb.create(client))
-    page.eval("freehandPanels.refresh({pr:false})")
+    page.eval("firmhandPanels.refresh({pr:false})")
     open_picker(page)
     search(page, "main")
     key(page, "Escape")
@@ -125,7 +125,7 @@ def test_branch_picker_dismissal_search_reset_and_small_viewports(client, chrome
     for existing in (True, False):
         if not existing:
             page.eval(f"openFolder({json.dumps(str(client.hub.cwd))})")
-            page.eval("freehandPanels.refresh({pr:false})")
+            page.eval("firmhandPanels.refresh({pr:false})")
         for width, height in ((390, 600), (640, 360)):
             page.set_viewport(width, height)
             open_picker(page)
@@ -143,7 +143,7 @@ def test_only_current_branch_still_offers_actions_and_localized_search(client, c
     page = chrome_page
     repo(client.hub.cwd)
     start(page, client, wb.create(client))
-    page.eval("freehandPanels.refresh({pr:false})")
+    page.eval("firmhandPanels.refresh({pr:false})")
     page.eval("document.documentElement.lang = 'zh-CN'")
     open_picker(page)
     assert page.eval("document.querySelector('.branches-menu input').placeholder") == "搜索分支"

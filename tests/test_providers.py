@@ -8,8 +8,8 @@ import pytest
 
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import expected_prompt, load_runtime, make_session, meta, transcript
-from freehand import session
-from freehand.runtime import providers
+from firmhand import session
+from firmhand.runtime import providers
 
 
 def anthropic_session(tmp_path, url, monkeypatch, **cfg):
@@ -533,7 +533,7 @@ def test_openrouter_reasoning_details_and_mistral_quirks_and_stream_options_fall
 def test_service_presets_configure_chat_sessions(tmp_path, monkeypatch, capsys):
     import io
     import sys
-    from freehand import cli
+    from firmhand import cli
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(sys, "stdin", io.StringIO("ds-secret-key\n"))
     assert cli.main(["login", "deepseek"]) == 0

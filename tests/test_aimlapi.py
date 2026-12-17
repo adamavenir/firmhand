@@ -9,8 +9,8 @@ import pytest
 
 from fake_providers import FakeChat
 from fakes import load_runtime, make_session, meta
-from freehand import cli, connections, modelicons, server, session
-from freehand.runtime import auth, providers
+from firmhand import cli, connections, modelicons, server, session
+from firmhand.runtime import auth, providers
 
 KEY = "aimlapi-key-never-shown"
 
@@ -51,7 +51,7 @@ def test_login_aimlapi_keeps_existing_default_unless_default_flag_is_passed(monk
     session.set_default_provider(providers.RESPONSES)
     assert login(monkeypatch, "aimlapi") == 0
     out = capsys.readouterr().out
-    assert "freehand login aimlapi --default" in out
+    assert "firmhand login aimlapi --default" in out
     assert session.load_settings().get("provider", providers.RESPONSES) == providers.RESPONSES
     assert login(monkeypatch, "aimlapi", "--default") == 0
     assert session.load_settings()["provider"] == providers.CHAT

@@ -10,8 +10,8 @@ import test_server as api
 from fake_providers import FakeAnthropic, FakeChat, text, tool_use
 from fakes import FakeResponses, call, say
 from repl_driver import wait_until
-from freehand import session, suggestions
-from freehand.runtime.agent import Agent
+from firmhand import session, suggestions
+from firmhand.runtime.agent import Agent
 
 client = api.client
 
@@ -209,7 +209,7 @@ def test_enabled_setting_alone_never_starts_a_request_and_stale_events_are_suppr
 
 
 def test_reopened_controller_preserves_completed_turn_and_cached_prediction(client, tmp_path):
-    from freehand.control import Controller
+    from firmhand.control import Controller
 
     _, controller = create(client, tmp_path)
     controller.configure("next_question", True)

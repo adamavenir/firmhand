@@ -13,7 +13,7 @@ import pytest
 
 from fake_providers import FakeAnthropic, text, thinking, tool_use
 from fakes import load_runtime, make_session, meta, transcript
-from freehand.runtime import providers
+from firmhand.runtime import providers
 
 
 PNG = base64.b64decode(
@@ -147,7 +147,7 @@ def test_strict_gateway_accepts_snapshots_without_embedding_bytes_in_history(
     additions = messages({"type": "image", "path": str(path)}, nested)
     edit = "\n".join([
         "python3 - <<'PY'", "import json, os", "from pathlib import Path",
-        "p = Path(os.environ['FREEHAND_SESSION']) / 'transcript.json'", "t = json.loads(p.read_text())",
+        "p = Path(os.environ['FIRMHAND_SESSION']) / 'transcript.json'", "t = json.loads(p.read_text())",
         f"t['items'].extend(json.loads({json.dumps(additions)!r}))", "p.write_text(json.dumps(t))", "PY"])
     def strict(body):
         if any(b.get("type") == "image" and "source" not in b
@@ -181,7 +181,7 @@ def test_strict_gateway_accepts_snapshots_without_embedding_bytes_in_history(
     saved = list(blocks(transcript(h)))
     if readable:
         stored = next(b for b in saved if b["type"] == "image")
-        digest = stored["source"]["url"].removeprefix("freehand-image:")
+        digest = stored["source"]["url"].removeprefix("firmhand-image:")
         assert (h / "image-blobs" / digest).read_bytes() == PNG
     else:
         assert any("does not exist" in b.get("text", "") for b in saved)

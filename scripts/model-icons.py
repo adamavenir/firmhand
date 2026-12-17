@@ -1,8 +1,8 @@
-"""Writes src/freehand/model-icons.json: the brand icons of model names and the index they are looked up in.
+"""Writes src/firmhand/model-icons.json: the brand icons of model names and the index they are looked up in.
 
 Run from the repository's root when the catalog or the icon set has moved on: uv run python scripts/model-icons.py
 Sources: the models.dev catalog (who makes a model, its family) and the LobeHub icon set (@lobehub/icons-static-svg),
-both MIT licensed; their notices are in src/freehand/model-icons.LICENSE. Only icons some name leads to are kept.
+both MIT licensed; their notices are in src/firmhand/model-icons.LICENSE. Only icons some name leads to are kept.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from freehand import modelicons, session  # noqa: E402
+from firmhand import modelicons, session  # noqa: E402
 
 PACKAGE = "@lobehub/icons-static-svg"
 RESOLVE_URL = f"https://data.jsdelivr.com/v1/packages/npm/{PACKAGE}/resolved"
@@ -27,7 +27,7 @@ SERVICE_WORDS = ["openai", "claude", "moonshot", "ollama", "lmstudio"]
 
 
 def fetch(url: str, timeout: float = 60) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "freehand", "Accept": "*/*"})
+    req = urllib.request.Request(url, headers={"User-Agent": "firmhand", "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read()
 
@@ -54,7 +54,7 @@ def main() -> None:
         body = fetch(ICON_URL.format(package=PACKAGE, version=version, slug=slug)).decode("utf-8")
         assert body.lstrip().startswith("<svg") and len(body) < 200_000, slug
         svgs[slug] = re.sub(r">\s+<", "><", body.strip())
-    out = ROOT / "src" / "freehand" / "model-icons.json"
+    out = ROOT / "src" / "firmhand" / "model-icons.json"
     out.write_text(json.dumps({**index, "svg": svgs}, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf-8")
     print(f"{out.relative_to(ROOT)}: {len(kept)} icons from {PACKAGE}@{version}, {out.stat().st_size // 1024} KB")
 

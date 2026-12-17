@@ -9,7 +9,7 @@ import pytest
 
 import test_web_e2e as e2e
 from fakes import FakeResponses, call, say
-from freehand import server, session
+from firmhand import server, session
 from repl_driver import wait_until
 
 chrome_page = e2e.chrome_page
@@ -88,7 +88,7 @@ def test_desktop_restores_selection_or_starts_with_no_project(tmp_path, chrome_p
     try:
         folder = str(tmp_path) if saved else None
         chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {
-            "source": "window.freehandDesktop = {rememberFolder() {}, "
+            "source": "window.firmhandDesktop = {rememberFolder() {}, "
                       f"lastFolder: async () => {json.dumps(folder)}}};",
         })
         chrome_page.navigate(server.address(httpd, hub))

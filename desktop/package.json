@@ -1,15 +1,15 @@
 {
-  "name": "freehand-desktop",
-  "productName": "Freehand",
+  "name": "firmhand-desktop",
+  "productName": "Firmhand",
   "version": "0.1.5",
-  "description": "A local-first AI workbench with a bundled Freehand CLI.",
+  "description": "A local-first AI workbench with a bundled Firmhand CLI.",
   "homepage": "https://github.com/microsoft/FreeHand",
   "license": "MIT",
   "private": true,
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "smoke": "FREEHAND_DESKTOP_SMOKE=1 electron .",
+    "smoke": "FIRMHAND_DESKTOP_SMOKE=1 electron .",
     "app": "npm run bundle:cli && node scripts/dev-app.js",
     "dist": "npm run bundle:cli && electron-builder",
     "bundle:cli": "sh scripts/bundle-cli.sh",
@@ -22,7 +22,7 @@
     "js-yaml": "^4.3.2"
   },
   "build": {
-    "appId": "com.microsoft.freehand",
+    "appId": "com.microsoft.firmhand",
     "files": [
       "main.js",
       "preload.js",
@@ -59,8 +59,8 @@
     },
     "extraResources": [
       {
-        "from": "runtime/freehand",
-        "to": "freehand",
+        "from": "runtime/firmhand",
+        "to": "firmhand",
         "filter": [
           "**/*"
         ]
@@ -70,7 +70,7 @@
       {
         "provider": "github",
         "owner": "microsoft",
-        "repo": "FreeHand",
+        "repo": "Firmhand",
         "releaseType": "draft",
         "channel": "latest"
       }
@@ -89,6 +89,6 @@
   "engines": {
     "node": ">=22.12.0"
   },
-  "freehandUpdateChannel": "preview",
-  "freehandMacSigned": false
+  "firmhandUpdateChannel": "preview",
+  "firmhandMacSigned": false
 }

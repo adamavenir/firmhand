@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from freehand.snapshots import SnapshotError, Snapshots
+from firmhand.snapshots import SnapshotError, Snapshots
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -194,7 +194,7 @@ def test_an_unreadable_directory_aborts_the_plan_before_any_changes(workspace, m
     def unreadable(top, *, onerror, followlinks):
         onerror(PermissionError("cannot read container"))
 
-    monkeypatch.setattr("freehand.snapshots.os.walk", unreadable)
+    monkeypatch.setattr("firmhand.snapshots.os.walk", unreadable)
     with pytest.raises(SnapshotError, match="Cannot check restore paths"):
         snaps.restore_paths(commit, ["added.txt", "container"])
     assert contents(work) == before and snaps.entries() == entries

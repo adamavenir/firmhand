@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from freehand import cli, mcp, session
+from firmhand import cli, mcp, session
 
 CRASHABLE_SERVER = r'''
 import json, os, sys

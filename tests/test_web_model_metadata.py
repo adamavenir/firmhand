@@ -6,7 +6,7 @@ import json
 import pytest
 
 from browser_ui import review_screenshots
-from freehand import modelmetadata, session, ui
+from firmhand import modelmetadata, session, ui
 import test_web_e2e as e2e
 import test_web_model_settings as settings
 import test_workbench as wb
@@ -213,11 +213,11 @@ def test_real_bundled_metadata_in_chinese_desktop_and_mobile(client, chrome_page
         "provider": "openai-chat", "api_base": "https://gateway.example/v1", "auth": "none", "model": "Qwen/Qwen3-32B"})
     assert status == 200
     start(chrome_page, client, wb.create(client))
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}),language:'zh'})")
-    chrome_page.eval("window.freehandStorage.flush()")
+    chrome_page.eval("keep('firmhand.appearance', {...recall('firmhand.appearance',{}),language:'zh'})")
+    chrome_page.eval("window.firmhandStorage.flush()")
     chrome_page.call("Page.reload")
     # Reload can briefly expose a document without its root element on CI browsers.
-    chrome_page.wait_for("document.documentElement?.lang === 'zh-CN' && Boolean(window.freehandWorkbench)")
+    chrome_page.wait_for("document.documentElement?.lang === 'zh-CN' && Boolean(window.firmhandWorkbench)")
     chrome_page.eval("void openSettings('account', 'advanced')")
     chrome_page.wait_for("Boolean(document.querySelector('[data-section=models] [aria-label=上下文窗口]'))")
     expected = session.model_metadata("Qwen/Qwen3-32B")

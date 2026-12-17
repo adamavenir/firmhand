@@ -1,7 +1,7 @@
 # Through a gateway
 
 A gateway that serves GPT through the Responses API and Claude through the Messages API with one key (for example
-[LiteLLM](https://docs.litellm.ai/)) is set once in `~/.freehand/config.json`:
+[LiteLLM](https://docs.litellm.ai/)) is set once in `~/.firmhand/config.json`:
 
 ```json
 {"gateway": {"api_base": "http://127.0.0.1:4000/v1", "api_key_env": "GATEWAY_API_KEY"},

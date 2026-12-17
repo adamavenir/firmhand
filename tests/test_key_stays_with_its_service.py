@@ -11,9 +11,9 @@ import pytest
 
 from fake_providers import FakeChat
 from fakes import FakeResponses, say
-from freehand import cli, connections, session, ui
-from freehand.runtime import auth, providers
-from freehand.runtime.agent import Agent
+from firmhand import cli, connections, session, ui
+from firmhand.runtime import auth, providers
+from firmhand.runtime.agent import Agent
 
 OPENAI, ANTHROPIC, OTHER = "sk-openai-made-up", "sk-ant-made-up", "sk-other-made-up"
 
@@ -166,7 +166,7 @@ def test_a_key_typed_for_another_address_is_not_saved_over_the_openai_key(keys):
     saved = connections.mutate({"operation": "save", "name": "Example", "key": OTHER, "config": custom})
     kept = auth.Store().api_keys()
     assert kept["OPENAI_API_KEY"] == OPENAI                  # a connection of its own keeps a key of its own
-    assert kept[f"FREEHAND_CONNECTION_{saved['id'].upper()}_API_KEY"] == OTHER
+    assert kept[f"FIRMHAND_CONNECTION_{saved['id'].upper()}_API_KEY"] == OTHER
     # the settings in use have no name of their own to save it under: asked for, not borrowed from OpenAI
     with pytest.raises(connections.WorkbenchError, match="Name the environment variable"):
         connections.mutate({"operation": "save", "id": "current", "name": "Current", "key": OTHER, "config": custom})

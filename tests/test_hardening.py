@@ -18,10 +18,10 @@ from pathlib import Path
 import pytest
 
 from fakes import FakeResponses, call, make_session, say, transcript
-from freehand import cli, hooks, mcp, server, session, stats
-from freehand.runtime import agent as runtime
-from freehand.runtime import shellenv, wsclient
-from freehand.snapshots import Snapshots
+from firmhand import cli, hooks, mcp, server, session, stats
+from firmhand.runtime import agent as runtime
+from firmhand.runtime import shellenv, wsclient
+from firmhand.snapshots import Snapshots
 
 
 # ---- 1. Environment policy and folder trust ------------------------------------------------------------------------ #
@@ -290,7 +290,7 @@ def test_doctor_and_gc_run_offline_and_clean_expected_artifacts(tmp_path, isolat
 
     cli.main(["doctor"])
     doc_out = capsys.readouterr().out
-    assert "Freehand" in doc_out and "git" in doc_out and "disk" in doc_out
+    assert "Firmhand" in doc_out and "git" in doc_out and "disk" in doc_out
 
     assert cli.main(["gc", "--dry-run"]) == 0
     dry_out = capsys.readouterr().out
@@ -403,7 +403,7 @@ def test_trash_keeps_the_session_lock_until_the_folder_has_moved(has_lock_file, 
     real_move = shutil.move
 
     def move(src, dst):
-        with open(lock, "a+") as f:                               # what a turn starting in another Freehand does
+        with open(lock, "a+") as f:                               # what a turn starting in another Firmhand does
             try:
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 held.append(False)

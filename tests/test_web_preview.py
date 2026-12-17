@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from freehand import server
+from firmhand import server
 from repl_driver import wait_until
 import test_web_e2e as e2e
 import test_web_files as files
@@ -22,7 +22,7 @@ chrome_page = e2e.chrome_page
 
 def sample_pdf():
     stream = (b"0.12 0.30 0.32 rg 48 736 500 3 re f\n"
-              b"BT /F1 11 Tf 48 709 Td (FREEHAND  /  DOCUMENT PREVIEW) Tj ET\n"
+              b"BT /F1 11 Tf 48 709 Td (FIRMHAND  /  DOCUMENT PREVIEW) Tj ET\n"
               b"0.10 0.12 0.14 rg BT /F1 26 Tf 48 653 Td (Room for the work.) Tj ET\n"
               b"BT /F1 12 Tf 48 621 Td (A quiet workspace for your ideas, files and finished work.) Tj ET\n"
               b"0.94 0.96 0.96 rg 48 445 500 130 re f\n"
@@ -33,7 +33,7 @@ def sample_pdf():
               b"BT /F1 12 Tf 48 359 Td (Compact tabs. A clear breadcrumb. Your work, front and centre.) Tj ET\n"
               b"BT /F1 17 Tf 48 291 Td (02    The details, when you need them.) Tj ET\n"
               b"BT /F1 12 Tf 48 259 Td (Preview, reveal, download or open with your favourite app.) Tj ET\n"
-              b"0.45 0.48 0.49 rg BT /F1 10 Tf 48 45 Td (Freehand - generated test document) Tj ET")
+              b"0.45 0.48 0.49 rg BT /F1 10 Tf 48 45 Td (Firmhand - generated test document) Tj ET")
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 792] /Resources << /Font << /F1 4 0 R >> >> "
                b"/Contents 5 0 R >>", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
@@ -201,8 +201,8 @@ def test_document_layout_and_responsive_chrome(preview, launches, theme):
             && document.documentElement.scrollWidth <= innerWidth
             && $('drawer-body').scrollHeight <= $('drawer-body').clientHeight + 1;
         })()""")
-        if os.environ.get('FREEHAND_PREVIEW_ARTIFACTS'):
-            folder = Path(os.environ['FREEHAND_PREVIEW_ARTIFACTS'])
+        if os.environ.get('FIRMHAND_PREVIEW_ARTIFACTS'):
+            folder = Path(os.environ['FIRMHAND_PREVIEW_ARTIFACTS'])
             folder.mkdir(parents=True, exist_ok=True)
             # Native PDF paint completes independently of the surrounding app's DOM.
             page.eval('new Promise(resolve => setTimeout(resolve, 700))')
@@ -221,7 +221,7 @@ def test_image_file_entry_points_share_popup(preview, launches, entry):
         page.eval('log.append(userNode({text:' + json.dumps(str(cwd / 'figure.png')) + '}))')
         click(page, '.sent-file[data-file$="figure.png"]')
     elif entry == 'file-browser':
-        page.eval("freehandWorkbench.open('files')")
+        page.eval("firmhandWorkbench.open('files')")
         page.wait_for("Boolean(document.querySelector('.file-row .file-name'))")
         page.eval("[...document.querySelectorAll('.file-row .file-name')]"
                   ".find(b => b.textContent === 'figure.png').click()")
@@ -255,7 +255,7 @@ def test_image_symlink_with_document_name_uses_server_type(preview, launches):
 
 def test_desktop_picture_menu_distinguishes_files_from_attachments(client, chrome_page, launches):
     page = chrome_page
-    page.call('Page.addScriptToEvaluateOnNewDocument', {'source': "window.freehandDesktop = {platform:'darwin'}"})
+    page.call('Page.addScriptToEvaluateOnNewDocument', {'source': "window.firmhandDesktop = {platform:'darwin'}"})
     page.set_viewport(1280, 660)
     page, _, cwd = load_preview(client, page)
     page.wait_for("Boolean(log.querySelector('img.md-img')?.naturalWidth)")

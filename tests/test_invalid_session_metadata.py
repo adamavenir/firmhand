@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from freehand import session
+from firmhand import session
 
 
 @pytest.mark.parametrize("bad", [None, [], "broken", 42])

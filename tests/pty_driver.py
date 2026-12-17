@@ -1,4 +1,4 @@
-"""Run `freehand` as a person does: its own process in a pseudo-terminal, so it takes the full screen. repl_driver
+"""Run `firmhand` as a person does: its own process in a pseudo-terminal, so it takes the full screen. repl_driver
 hands the UI a console and so never reaches that mode; what a terminal is left in afterwards only shows here."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class Pty:
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.master = master
-        self.proc = subprocess.Popen([sys.executable, "-m", "freehand", *args], cwd=cwd, env=env, stdin=slave,
+        self.proc = subprocess.Popen([sys.executable, "-m", "firmhand", *args], cwd=cwd, env=env, stdin=slave,
                                      stdout=slave, stderr=slave, start_new_session=True, close_fds=True)
         os.close(slave)
         self._buf = bytearray()
@@ -88,9 +88,9 @@ class Pty:
         return last
 
 
-def environment(home: Path, freehand_home: Path, **extra: str) -> dict[str, str]:
+def environment(home: Path, firmhand_home: Path, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
-    env.update(HOME=str(home), FREEHAND_HOME=str(freehand_home), TERM="xterm-256color", LANG="en_US.UTF-8",
+    env.update(HOME=str(home), FIRMHAND_HOME=str(firmhand_home), TERM="xterm-256color", LANG="en_US.UTF-8",
                PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), **extra)
     env.pop("NO_COLOR", None)
     return env

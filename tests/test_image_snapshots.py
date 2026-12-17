@@ -8,9 +8,9 @@ import pytest
 
 from fake_providers import FakeChat
 from fakes import FakeResponses, make_session, say, transcript
-from freehand import session
-from freehand.runtime import providers
-from freehand.runtime.agent import Agent
+from firmhand import session
+from firmhand.runtime import providers
+from firmhand.runtime.agent import Agent
 from test_anthropic_images import PNG
 
 
@@ -80,8 +80,8 @@ def test_missing_or_invalid_image_does_not_remove_valid_neighbors(tmp_path):
 
 
 def test_fork_and_provider_switch_replay_the_same_snapshot(tmp_path):
-    from freehand.copilot_bridge import history
-    from freehand.runtime import imagefiles
+    from firmhand.copilot_bridge import history
+    from firmhand.runtime import imagefiles
 
     d = session.create(tmp_path, interactive=True, overrides={"provider": providers.CHAT})
     path = tmp_path / "plot.png"
@@ -105,7 +105,7 @@ def test_fork_and_provider_switch_replay_the_same_snapshot(tmp_path):
             assert base64.b64decode(blob["data"]) == PNG
 
 
-@pytest.mark.parametrize("bad", ["file://other-host/shot.png", "file:///etc/shot.png", "freehand-image:invalid"])
+@pytest.mark.parametrize("bad", ["file://other-host/shot.png", "file:///etc/shot.png", "firmhand-image:invalid"])
 def test_only_explicit_local_user_attachments_are_read(tmp_path, bad):
     srv = FakeChat([{"content": "ok"}])
     try:
@@ -152,6 +152,6 @@ def test_legacy_history_resolves_localhost_uri_before_first_request(tmp_path):
         Agent(h).save_meta()
         assert Agent(h).run() == 0
         assert sent_images(srv.requests[0])[0]["url"].endswith(base64.b64encode(PNG).decode())
-        assert "freehand-image:" in json.dumps(transcript(h))
+        assert "firmhand-image:" in json.dumps(transcript(h))
     finally:
         srv.close()

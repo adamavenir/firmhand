@@ -10,8 +10,8 @@ import pytest
 
 from fakes import FakeResponses, call, meta, say
 from repl_driver import Driver, wait_until
-from freehand import cli, session
-from freehand.runtime import auth, providers
+from firmhand import cli, session
+from firmhand.runtime import auth, providers
 
 
 # ---- settings ------------------------------------------------------------------------------------------------------ #
@@ -50,9 +50,9 @@ def test_print_mode_without_credentials_says_how_to_get_them_and_sends_nothing(t
     monkeypatch.chdir(tmp_path)
     assert cli.main(["-p", "say hi"]) == 2
     err = capsys.readouterr().err
-    assert "freehand login " in err and "freehand login openai" in err and "freehand login anthropic" in err
+    assert "firmhand login " in err and "firmhand login openai" in err and "firmhand login anthropic" in err
     assert cli.main(["--provider", "anthropic", "-p", "say hi"]) == 2
-    assert "freehand login anthropic" in capsys.readouterr().err
+    assert "firmhand login anthropic" in capsys.readouterr().err
     assert not list(session.sessions_dir().iterdir())                         # no session is left behind
 
 
@@ -60,7 +60,7 @@ def test_a_gateway_or_a_local_server_needs_no_credentials():
     assert session.credentials_problem({"provider": "openai-responses", "api_base": "http://127.0.0.1:4000/v1"}) is None
     assert session.credentials_problem({"provider": "openai-chat", "api_base": "http://127.0.0.1:11434/v1"}) is None
     assert session.credentials_problem({"provider": "openai-responses", "auth": "none"}) is None
-    assert "freehand login" in session.credentials_problem({"provider": "openai-responses"})
+    assert "firmhand login" in session.credentials_problem({"provider": "openai-responses"})
 
 
 def test_a_saved_api_key_signs_requests_and_is_never_printed(tmp_path, monkeypatch, capsys, isolated_home):
@@ -125,7 +125,7 @@ def test_a_message_without_credentials_is_kept_in_the_input_and_nothing_is_sent(
     drv = Driver(d, tmp_path)
     auth.Store().set_api_key("OPENAI_API_KEY", None)
     drv.send("hello there\r")
-    wait_until(lambda: drv.app.asking == "Set up Freehand", what="the ways to sign in")
+    wait_until(lambda: drv.app.asking == "Set up Firmhand", what="the ways to sign in")
     drv.send("\x1b")                                                          # not now
     wait_until(lambda: drv.app.prompt.app.is_running and drv.app.prompt.buffer.text == "hello there",
                what="the message back in the input")
@@ -185,8 +185,8 @@ def test_print_mode_expands_slash_commands_that_are_messages(tmp_path, monkeypat
     (auth.home() / "commands").mkdir(parents=True)
     (auth.home() / "commands" / "fix-issue.md").write_text("Fix issue $ARGUMENTS, with a test.")
     work = tmp_path / "work"
-    (work / ".freehand" / "commands").mkdir(parents=True)
-    (work / ".freehand" / "commands" / "theirs.md").write_text("The project's own way.")
+    (work / ".firmhand" / "commands").mkdir(parents=True)
+    (work / ".firmhand" / "commands" / "theirs.md").write_text("The project's own way.")
     srv = FakeResponses([[say("one")], [say("two")], [say("three")], [say("four")]])
     try:
         session.save_setting("api_base", srv.url)
@@ -205,8 +205,8 @@ def test_print_mode_expands_slash_commands_that_are_messages(tmp_path, monkeypat
 
 
 def test_print_mode_uses_a_trusted_projects_commands(tmp_path, monkeypatch):
-    (tmp_path / ".freehand" / "commands").mkdir(parents=True)
-    (tmp_path / ".freehand" / "commands" / "theirs.md").write_text("The project's own way.")
+    (tmp_path / ".firmhand" / "commands").mkdir(parents=True)
+    (tmp_path / ".firmhand" / "commands" / "theirs.md").write_text("The project's own way.")
     session.set_trust(tmp_path, True)
     srv = FakeResponses([[say("done")]])
     try:
@@ -306,8 +306,8 @@ def test_the_json_stream_opens_with_the_session_and_closes_with_the_result(tmp_p
 
 
 def test_signing_in_over_ssh_says_how_the_browser_gets_back_and_opens_none(monkeypatch, capsys):
-    # The sign-in ends at 127.0.0.1 on the machine Freehand runs on; a browser on another computer cannot reach it.
-    from freehand.runtime import auth
+    # The sign-in ends at 127.0.0.1 on the machine Firmhand runs on; a browser on another computer cannot reach it.
+    from firmhand.runtime import auth
     seen = {}
 
     def fake_login(store, **kw):

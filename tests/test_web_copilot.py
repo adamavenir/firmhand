@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import threading
 
-from freehand.runtime import copilot
+from firmhand.runtime import copilot
 import test_web_e2e as e2e
 import test_workbench as wb
 from test_web_workbench import start

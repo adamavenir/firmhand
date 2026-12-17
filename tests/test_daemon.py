@@ -9,7 +9,7 @@ import urllib.error
 
 import pytest
 
-from freehand import daemon
+from firmhand import daemon
 
 
 def stop(state):
@@ -32,7 +32,7 @@ def test_a_background_server_is_started_reused_and_replaced_by_a_newer_build(
         return result
 
     monkeypatch.setattr(daemon, "_call", call)
-    monkeypatch.setenv("FREEHAND_WEB_BUILD", "build-a")
+    monkeypatch.setenv("FIRMHAND_WEB_BUILD", "build-a")
     first = daemon.ensure(tmp_path)
     state = daemon.read_state()
     try:
@@ -40,7 +40,7 @@ def test_a_background_server_is_started_reused_and_replaced_by_a_newer_build(
         assert oct(daemon.state_path().stat().st_mode)[-3:] == "600"           # it holds the token
         assert daemon.ensure(tmp_path) == {**first, "reused": True}             # the app opened again: same server
         assert daemon.ping(state)["busy"] is False
-        monkeypatch.setenv("FREEHAND_WEB_BUILD", "build-b")                     # an update, while it is idle
+        monkeypatch.setenv("FIRMHAND_WEB_BUILD", "build-b")                     # an update, while it is idle
         second = daemon.ensure(tmp_path)
         assert second["reused"] is False and second["url"] != first["url"]
         assert daemon.ping(state) is None and daemon.read_state()["build"] == "build-b"
@@ -58,7 +58,7 @@ def test_an_out_of_date_server_that_is_working_is_kept(monkeypatch):
 
 
 def test_an_idle_background_server_ends_and_says_so(tmp_path, monkeypatch):
-    monkeypatch.setenv("FREEHAND_WEB_IDLE_S", "1")
+    monkeypatch.setenv("FIRMHAND_WEB_IDLE_S", "1")
     daemon.ensure(tmp_path)
     state = daemon.read_state()
     end = time.time() + 10

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from freehand import server, session
+from firmhand import server, session
 from test_server import Client
 import test_web_e2e as e2e
 import test_workbench as wb
@@ -17,7 +17,7 @@ client = wb.client
 
 def start(page, client, sid):
     page.navigate(server.address(client.httpd, client.hub) + "#" + sid)
-    page.wait_for(f"view.session === {json.dumps(sid)} && Boolean(view.state) && Boolean(window.freehandWorkbench)")
+    page.wait_for(f"view.session === {json.dumps(sid)} && Boolean(view.state) && Boolean(window.firmhandWorkbench)")
 
 
 def test_workbench_panels_file_csv_git_and_safe_review(client, chrome_page):
@@ -29,7 +29,7 @@ def test_workbench_panels_file_csv_git_and_safe_review(client, chrome_page):
     git(cwd, "commit", "-m", "initial")
     (cwd / "data.csv").write_text('name,value\n"A,B","new"\n')
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandWorkbench.open('files')")
+    chrome_page.eval("firmhandWorkbench.open('files')")
     chrome_page.wait_for("Boolean(document.querySelector('.file-row'))")
     assert "data.csv" in chrome_page.eval("document.querySelector('.file-tree').textContent")
     chrome_page.eval("document.querySelector('.file-name').click()")
@@ -37,15 +37,15 @@ def test_workbench_panels_file_csv_git_and_safe_review(client, chrome_page):
     assert "A,B" in chrome_page.eval("document.querySelector('.data-table').textContent")
     for key in ("git", "tasks", "workspaces", "usage", "trash", "skills", "appearance", "health",
       "preview"):
-        chrome_page.eval(f"freehandWorkbench.open({json.dumps(key)})")
+        chrome_page.eval(f"firmhandWorkbench.open({json.dumps(key)})")
         chrome_page.wait_for("[...document.querySelectorAll('.workbench')].some((w) => w.isConnected "
                              f"&& w.dataset.section === {json.dumps(key)})")
         assert not chrome_page.eval("Boolean(document.querySelector('.wb-error'))"), key
     chrome_page.eval("document.querySelector('#dialog').close()")                    # the settings window
-    chrome_page.eval("freehandWorkbench.open('git')")
+    chrome_page.eval("firmhandWorkbench.open('git')")
     chrome_page.eval("[...document.querySelectorAll('.git-files button')][0].click()")
     chrome_page.wait_for("document.querySelector('.git-patch')?.textContent.includes('+')")
-    chrome_page.eval("void freehandWorkbench.feedback('data.csv', '2')")
+    chrome_page.eval("void firmhandWorkbench.feedback('data.csv', '2')")
     chrome_page.wait_for("document.querySelector('#dialog').open")
     chrome_page.eval("document.querySelector('#dialog input').value = 'Please keep the original header'; "
                      "document.querySelector('#dialog form').requestSubmit()")
@@ -60,16 +60,16 @@ def test_port_change_restores_text_attachments_preferences_and_session(client, c
     start(chrome_page, client, sid)
     chrome_page.eval("setInput('draft across a new port'); keepDraft(); "
                      "attach([new File(['attachment contents'], 'notes.txt', {type:'text/plain'})]); "
-                     "keep('freehand.sideWidth', 333)")
+                     "keep('firmhand.sideWidth', 333)")
     chrome_page.wait_for("view.files.length === 1")
-    chrome_page.eval("saveDrafts(); freehandStorage.flush()")
-    assert not chrome_page.eval("freehandStorage.error")
+    chrome_page.eval("saveDrafts(); firmhandStorage.flush()")
+    assert not chrome_page.eval("firmhandStorage.error")
     second = Client(tmp_path / "second-server")
     try:
         chrome_page.navigate(server.address(second.httpd, second.hub))
         chrome_page.wait_for(f"view.session === {json.dumps(sid)} && input.value === 'draft across a new port'")
         assert chrome_page.eval("view.files[0].text") == "attachment contents"
-        assert chrome_page.eval("recall('freehand.sideWidth', 0)") == 333
+        assert chrome_page.eval("recall('firmhand.sideWidth', 0)") == 333
         assert not chrome_page.exceptions
     finally:
         second.close()
@@ -79,7 +79,7 @@ def test_terminal_does_not_send_model_messages_and_appearance_survives_reload(cl
     sid = create(client)
     start(chrome_page, client, sid)
     # the terminal drawer under the conversation opens with a shell running in it
-    chrome_page.eval("freehandWorkbench.open('terminal')")
+    chrome_page.eval("firmhandWorkbench.open('terminal')")
     chrome_page.wait_for("Boolean(document.querySelector('.term-tab')) && !document.querySelector('.termdock').hidden")
     chrome_page.eval("document.querySelector('.term-input').dispatchEvent(new ClipboardEvent('paste', "
                      "{clipboardData: new DataTransfer(), bubbles:true}))")
@@ -89,14 +89,14 @@ def test_terminal_does_not_send_model_messages_and_appearance_survives_reload(cl
     term.write("printf 'browser-%s\\n' terminal\n")
     chrome_page.wait_for("document.querySelector('.terminal-screen').textContent.includes('browser-terminal')")
     # appearance is a page of the one settings window
-    chrome_page.eval("freehandWorkbench.open('appearance')")
+    chrome_page.eval("firmhandWorkbench.open('appearance')")
     chrome_page.wait_for("Boolean(document.querySelector('dialog.settings select[aria-label=Language]'))")
     chrome_page.eval("(() => { const s = document.querySelector('dialog.settings select[aria-label=Language]'); "
                      "s.value='zh'; "
                      "s.dispatchEvent(new Event('change')); })()")
     assert chrome_page.eval("document.documentElement.lang") == "zh-CN"
     chrome_page.wait_for("$('settings').textContent === '设置'")
-    chrome_page.eval("freehandStorage.flush()")
+    chrome_page.eval("firmhandStorage.flush()")
     chrome_page.navigate(server.address(client.httpd, client.hub))
     chrome_page.wait_for("document.documentElement.lang === 'zh-CN'")
     assert client.hub.controller(sid).agent.meta["model_calls"] == 0
@@ -106,7 +106,7 @@ def test_terminal_does_not_send_model_messages_and_appearance_survives_reload(cl
 def test_preview_uses_different_cookie_host_and_blocks_service_origin(client, chrome_page):
     sid = create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandWorkbench.open('preview')")
+    chrome_page.eval("firmhandWorkbench.open('preview')")
     # nothing opened yet: the panel says how to get a page, instead of an empty frame
     chrome_page.wait_for("Boolean(document.querySelector('.preview-stage .panel-empty'))")
     chrome_page.eval("document.querySelector('.preview-address').value='http://127.0.0.1:49199'; "
@@ -129,7 +129,7 @@ def test_native_and_page_search_use_the_same_switcher():
 def test_remapped_shortcut_replaces_default_and_handles_document_events(client, chrome_page):
     sid = create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("keep('freehand.keybindings',{switcher:'Alt+9'}); "
+    chrome_page.eval("keep('firmhand.keybindings',{switcher:'Alt+9'}); "
                      "document.dispatchEvent(new KeyboardEvent('keydown',"
                      "{key:'k',code:'KeyK',metaKey:true,bubbles:true}))")
     assert not chrome_page.eval("dialog.open")
@@ -174,7 +174,7 @@ def test_overview_commits_shows_the_branch_and_settings_is_one_window(client, ch
     (cwd / "a.txt").write_text("2\n")
     start(chrome_page, client, sid)
     # No remote: overview offers a commit with a message started from the files it touches.
-    chrome_page.eval("freehandPanels.refresh({pr:false});")
+    chrome_page.eval("firmhandPanels.refresh({pr:false});")
     chrome_page.eval("document.querySelector('.workspace-menu').click()")
     chrome_page.wait_for("document.querySelector('.git-action')?.textContent.trim() === 'Commit'")
     assert "main" in chrome_page.eval("document.querySelector('#composer .chip.branch').textContent")
@@ -186,7 +186,7 @@ def test_overview_commits_shows_the_branch_and_settings_is_one_window(client, ch
     wait_until(lambda: git(cwd, "--no-optional-locks", "status", "--porcelain") == "", what="the commit")
     assert git(cwd, "log", "-1", "--format=%s").strip() == "Update a.txt"
     # the side panel's tabs
-    chrome_page.eval("freehandPanels.openPanel('git')")
+    chrome_page.eval("firmhandPanels.openPanel('git')")
     chrome_page.wait_for("[...document.querySelectorAll('.drawer-tabs button')].map((b) => b.textContent).join() "
                          "=== 'Changes,Files,Git,Preview'")
     # the workbench's pages are in the settings window, and a question it asks opens over it
@@ -240,7 +240,7 @@ def test_a_commit_message_being_written_survives_staging_and_goes_once_committed
     git(cwd, "commit", "-m", "initial")
     (cwd / "notes.md").write_text("two\n")
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandWorkbench.open('git')")
+    chrome_page.eval("firmhandWorkbench.open('git')")
     chrome_page.wait_for("Boolean(document.querySelector('.git-files input[type=checkbox]'))")
     field = "[...document.querySelectorAll('.wb-field')].find(f => f.textContent.includes('Commit message'))"
     chrome_page.eval(f"(() => {{ const i = {field}.querySelector('input, textarea'); i.value = 'Say two'; "
@@ -257,10 +257,10 @@ def test_a_commit_message_being_written_survives_staging_and_goes_once_committed
     chrome_page.wait_for("dialog.open")
     chrome_page.eval("[...document.querySelectorAll('#dialog button')].find(b => b.textContent === 'Commit').click()")
     wait_until(lambda: git(cwd, "log", "-1", "--format=%s").strip() == "Say two", what="the commit")
-    chrome_page.eval("freehandWorkbench.open('git')")
+    chrome_page.eval("firmhandWorkbench.open('git')")
     chrome_page.wait_for("document.querySelector('.git-content')?.textContent.includes('Working tree clean')")
     (cwd / "notes.md").write_text("three\n")
-    chrome_page.eval("freehandWorkbench.open('git')")
+    chrome_page.eval("firmhandWorkbench.open('git')")
     chrome_page.wait_for(f"Boolean({field})")
     assert chrome_page.eval(f"{field}.querySelector('input, textarea').value") == ""      # committed: let go
     assert not chrome_page.exceptions
@@ -272,7 +272,7 @@ def test_files_shows_its_folder_as_steps_and_keeps_it_when_a_file_is_opened_and_
     (cwd / "src").mkdir()
     (cwd / "src" / "app.js").write_text("export const one = 1;\n")
     start(chrome_page, client, sid)
-    chrome_page.eval("freehandPanels.openPanel('files')")
+    chrome_page.eval("firmhandPanels.openPanel('files')")
     chrome_page.wait_for("Boolean(document.querySelector('#drawer .file-row'))")
     folder = "[...document.querySelectorAll('#drawer .file-row .file-name')].find(b => b.textContent.trim() === %s)"
     chrome_page.eval(f"{folder % json.dumps('src')}.click()")
@@ -309,7 +309,7 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
     page.eval(f"unmarkSeen({bad!r}, 0); unmarkSeen({done!r}, 0); drawSessions()")
     assert page.eval("$('inbox').querySelector('.badge').textContent") == "3"
     try:
-        page.eval("freehandWorkbench.open('tasks')")
+        page.eval("firmhandWorkbench.open('tasks')")
         page.wait_for("Boolean(document.querySelector('.act-card'))")
         # running: what it is doing now, and for how long
         assert page.eval("[...document.querySelectorAll('.act-card')].map(c => c.dataset.id)") == [run]
@@ -353,7 +353,7 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
 
 
 def test_a_turn_says_what_it_is_doing():
-    from freehand.control import doing
+    from firmhand.control import doing
 
     now = doing({"type": "model_call"}, None)
     assert now == {"kind": "thinking"}

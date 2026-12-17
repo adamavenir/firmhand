@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from fakes import FakeResponses, say
-from freehand import attachments, inputs, session
+from firmhand import attachments, inputs, session
 from repl_driver import Driver
 import test_web_e2e_more as web
 

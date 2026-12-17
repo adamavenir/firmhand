@@ -7,7 +7,7 @@ import pytest
 
 import browser_ui as ui
 import test_web_timeline as timeline
-from freehand import session
+from firmhand import session
 
 page = timeline.page
 GHOST = "!$('next-question').hidden"
@@ -226,7 +226,7 @@ def test_description_drives_live_status_without_reasoning_and_stops_cleanly(page
 def test_model_generated_status_and_suggestion_are_not_translated_as_interface_labels(page):
     setup(page)
     page.wait_for(GHOST)
-    page.eval("show({type:'suggestion',turn:'one',status:'ready',text:'Continue'}); freehandLanguage('zh')")
+    page.eval("show({type:'suggestion',turn:'one',status:'ready',text:'Continue'}); firmhandLanguage('zh')")
     pause(page)
     assert page.eval("$('next-question-text').textContent") == "Continue"
     page.eval("setState({...view.state,busy:true}); show({type:'user',text:'test',n:0}); "
@@ -345,7 +345,7 @@ def test_real_session_navigation_and_reload_reuse_the_same_model_result(page, tm
             assert len(srv.requests) == 4
         page.eval("dispatchEvent(new PageTransitionEvent('pagehide'))")
         page.call("Page.reload")
-        page.wait_for("Boolean(window.freehandSuggestions && document.getElementById('next-question') "
+        page.wait_for("Boolean(window.firmhandSuggestions && document.getElementById('next-question') "
                       "&& !document.getElementById('next-question').hidden)")
         assert page.eval("$('next-question-text').textContent") == "Review the changes"
         assert len(srv.requests) == 4

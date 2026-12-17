@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 from fakes import FakeResponses, call, developer_texts, say
 from repl_driver import Driver, wait_until
-from freehand import session
-from freehand.snapshots import SnapshotConflict, Snapshots, ignores_case
+from firmhand import session
+from firmhand.snapshots import SnapshotConflict, Snapshots, ignores_case
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -35,7 +35,7 @@ def test_undo_keeps_a_file_renamed_only_in_case_where_the_work_tree_ignores_case
     (tmp_path / "session").mkdir()
     snaps = Snapshots(tmp_path / "session", work)
     assert snaps.checkpoint("rename")
-    # The repository as it is under a case-sensitive FREEHAND_HOME (the WSL case); macOS's git init would say true.
+    # The repository as it is under a case-sensitive FIRMHAND_HOME (the WSL case); macOS's git init would say true.
     git(work, f"--git-dir={snaps.git_dir}", "config", "core.ignorecase", "false")
     (work / "Foo.txt").rename(work / "tmp.txt")
     (work / "tmp.txt").rename(work / "foo.txt")
@@ -180,7 +180,7 @@ def test_undo_in_the_repl_asks_before_overwriting_an_edit_and_the_next_undo_puts
 
 
 def test_large_files_and_what_can_be_made_again_are_left_out_and_stay_out(tmp_path, monkeypatch):
-    from freehand import snapshots
+    from firmhand import snapshots
     monkeypatch.setattr(snapshots, "MAX_FILE_BYTES", 1000)
     work = tmp_path / "work"
     (work / "node_modules" / "x").mkdir(parents=True)
@@ -233,7 +233,7 @@ def test_a_nested_repository_with_no_commit_yet_is_left_out_and_undo_stays_on(tm
 
 
 def test_the_first_model_call_does_not_wait_for_the_snapshot_but_commands_do(tmp_path, monkeypatch):
-    from freehand import control, snapshots
+    from firmhand import control, snapshots
     real = snapshots.Snapshots.checkpoint
     taken = {}
 

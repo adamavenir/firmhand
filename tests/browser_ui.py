@@ -54,7 +54,7 @@ def key(page, name, modifiers=0):
 
 
 def review_screenshots(page, name):
-    directory = os.environ.get("FREEHAND_UI_SCREENSHOTS")
+    directory = os.environ.get("FIRMHAND_UI_SCREENSHOTS")
     if not directory:
         return
     folder = Path(directory)

@@ -31,22 +31,22 @@ def test_desktop_service_recovery(script):
 
 def test_packaging_includes_cli_and_signed_release_configuration():
     data = json.loads((ROOT / "desktop" / "package.json").read_text())
-    assert data["build"]["extraResources"][0]["to"] == "freehand"
+    assert data["build"]["extraResources"][0]["to"] == "firmhand"
     # released under Microsoft's name: installed copies update in place only while this stays the same
-    assert data["build"]["appId"] == "com.microsoft.freehand"
+    assert data["build"]["appId"] == "com.microsoft.firmhand"
     assert data["build"]["mac"]["notarize"] and data["build"]["mac"]["hardenedRuntime"]
     assert data["build"]["mac"].get("identity") != "-"
     assert data["dependencies"]["electron-updater"]
     assert "bundle:cli" in data["scripts"]["dist"]
     source = (ROOT / "desktop" / "main.js").read_text()
-    assert source.index('"freehand", "freehand"') < source.index('const dirs =')
+    assert source.index('"firmhand", "firmhand"') < source.index('const dirs =')
     updates = (ROOT / "desktop" / "updates.js").read_text()
     assert "updates.js" in data["build"]["files"]
     assert 'autoUpdater.autoDownload = false' in updates
     assert 'autoUpdater.autoInstallOnAppQuit = false' in updates
     assert 'event.sender === win?.webContents' in source
     assert 'if (DEVELOPMENT) return' in source
-    assert 'extraMetadata.freehandDevelopment=true' in (ROOT / "desktop/scripts/dev-app.js").read_text()
+    assert 'extraMetadata.firmhandDevelopment=true' in (ROOT / "desktop/scripts/dev-app.js").read_text()
 
 
 def test_the_window_appears_with_its_first_frame_not_as_an_empty_window_before_it():

@@ -1,4 +1,4 @@
-# Releasing Freehand
+# Releasing Firmhand
 
 ## Required checks
 
@@ -97,14 +97,14 @@ A configured workflow is not evidence that a signed installer has shipped. See
 7. On clean target machines, verify installation, sign-in, a small task, interrupt/resume and uninstall. Before making
    the draft public, verify the signatures/notarization and perform the desktop update acceptance tests below.
    For RPM, use a clean Fedora x86_64 machine to install with dnf, query the installed version with
-   `rpm -q freehand-desktop`, launch from the application menu, upgrade and remove with dnf (see the
+   `rpm -q firmhand-desktop`, launch from the application menu, upgrade and remove with dnf (see the
    [RPM instructions](../desktop/README.md#install-the-rpm-on-fedora)).
 
 Do not treat local partial test results or dependency-audit success as a substitute for the complete release checks.
 
 ## Desktop update acceptance
 
-The official feed is `microsoft/FreeHand` GitHub releases. The application stores its update channel explicitly;
+The official feed is `microsoft/Firmhand` GitHub releases. The application stores its update channel explicitly;
 plain numeric preview versions are not treated as stable automatically. Release discovery uses only public metadata
 and never needs the user's GitHub or model credentials. After selecting a newer version, the native updater is pinned
 to that release's metadata and assets. SHA-512 validation and native macOS signature verification remain enabled.

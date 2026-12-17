@@ -11,13 +11,13 @@ import urllib.request
 import pytest
 
 from fakes import FakeAuth, signed_in_store
-from freehand.runtime import auth
+from firmhand.runtime import auth
 
 
 @pytest.fixture()
 def fake_auth(monkeypatch):
     srv = FakeAuth()
-    monkeypatch.setenv("FREEHAND_AUTH_BASE", srv.url)
+    monkeypatch.setenv("FIRMHAND_AUTH_BASE", srv.url)
     yield srv
     srv.close()
 
@@ -47,7 +47,7 @@ def test_first_sign_in_registers_and_stores_credentials_privately(fake_auth, iso
 
     assert first and acct["client_id"] == "oaiapp_test" and acct["email"] == "dev@example.com"
     assert acct["plan_usage"] is True and store.has_login()
-    assert seen["client_id"] == "dynamic_agent_client" and seen["agent_name_hint"] == "Freehand"
+    assert seen["client_id"] == "dynamic_agent_client" and seen["agent_name_hint"] == "Firmhand"
     assert seen["ext_agent_host_id"].startswith("urn:uuid:") and seen["ext_agent_host_id"] == store.host_id()
     assert seen["scope"].split() == ["openid", "profile", "email", "offline_access", "resource.invoke",
                                      "chatgpt.tokens.use.direct"]
@@ -108,7 +108,7 @@ def test_nonce_mismatch_is_rejected(fake_auth, monkeypatch):
 
 def test_grant_without_plan_scope_disables_plan_usage(monkeypatch):
     srv = FakeAuth(scope="openid profile email offline_access")
-    monkeypatch.setenv("FREEHAND_AUTH_BASE", srv.url)
+    monkeypatch.setenv("FIRMHAND_AUTH_BASE", srv.url)
     try:
         acct, _ = auth.login(auth.Store(), port=0, open_browser=browser(srv), notify=lambda s: None)
     finally:
@@ -155,7 +155,7 @@ def test_list_models_shows_only_listed_plan_models_and_reads_api_key_lists(fake_
 
 
 def test_a_chatgpt_sign_in_is_never_sent_to_another_address_or_over_a_named_key(monkeypatch):
-    from freehand.runtime import agent as agent_mod
+    from firmhand.runtime import agent as agent_mod
     monkeypatch.setattr(auth.Store, "has_login", lambda self: True)
     monkeypatch.setenv("FAKEKEY", "k")
     resp = {"provider": "openai-responses", "auth": "auto"}
@@ -170,12 +170,12 @@ def test_a_chatgpt_sign_in_is_never_sent_to_another_address_or_over_a_named_key(
 
 def test_the_home_is_private_to_its_owner_even_if_an_older_version_left_it_open(tmp_path, monkeypatch):
     fresh = tmp_path / "fresh"
-    monkeypatch.setenv("FREEHAND_HOME", str(fresh))
+    monkeypatch.setenv("FIRMHAND_HOME", str(fresh))
     assert auth.home() == fresh
     assert stat.S_IMODE(fresh.stat().st_mode) == 0o700
     old = tmp_path / "old"
     old.mkdir(mode=0o755)
     old.chmod(0o755)
-    monkeypatch.setenv("FREEHAND_HOME", str(old))
+    monkeypatch.setenv("FIRMHAND_HOME", str(old))
     auth.home()
     assert stat.S_IMODE(old.stat().st_mode) == 0o700

@@ -237,7 +237,7 @@ def test_failed_reasoning_does_not_return_after_reloading_history(runner):
 
 
 def test_retry_settings_validate_and_apply_to_new_sessions_only(tmp_path):
-    from freehand import session
+    from firmhand import session
     from test_server import Client
 
     client = Client(tmp_path / "project")

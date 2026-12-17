@@ -3,7 +3,7 @@
 // know where a dropped file is. Everything else goes through the same local API the browser uses.
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
-contextBridge.exposeInMainWorld("freehandDesktop", {
+contextBridge.exposeInMainWorld("firmhandDesktop", {
   platform: process.platform,
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   setShortcuts: (keys) => ipcRenderer.invoke("set-shortcuts", keys),

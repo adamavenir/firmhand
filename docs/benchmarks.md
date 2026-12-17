@@ -1,14 +1,14 @@
 # Benchmark runs (Harbor)
 
-The runtime in `src/freehand/runtime/` is standard-library Python that runs on 3.9, so it can be copied into a task
-container as it is. `freehand.integrations.harbor:FreehandAgent` is the Harbor adapter.
+The runtime in `src/firmhand/runtime/` is standard-library Python that runs on 3.9, so it can be copied into a task
+container as it is. `firmhand.integrations.harbor:FirmhandAgent` is the Harbor adapter.
 
-Harbor is not a dependency of Freehand; install it next to Freehand in the environment that runs the benchmark
+Harbor is not a dependency of Firmhand; install it next to Firmhand in the environment that runs the benchmark
 (it needs Python 3.12 or later):
 
 ```bash
 pip install git+https://github.com/microsoft/FreeHand harbor
-harbor run -p tasks/<task> -a freehand.integrations.harbor:FreehandAgent -m gpt-6-astra \
+harbor run -p tasks/<task> -a firmhand.integrations.harbor:FirmhandAgent -m gpt-6-astra \
   --ak reasoning_effort=high --ak api_base=http://<proxy>/v1
 ```
 

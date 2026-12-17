@@ -9,7 +9,7 @@ import pytest
 
 from fake_providers import FakeAnthropic, FakeChat, text, tool_use
 from fakes import FakeResponses, call, expected_prompt, load_runtime, make_session, say, transcript
-from freehand.runtime import progress, providers
+from firmhand.runtime import progress, providers
 
 
 class Clock:

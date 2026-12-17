@@ -3,54 +3,54 @@
 ## Commands
 
 ```bash
-freehand login            # Continue with ChatGPT: requests count toward your ChatGPT plan (Plus or Pro)
-freehand login anthropic  # or save an API key instead (also: login openai); it is asked for, never an argument
-freehand status           # which credentials are there
+firmhand login            # Continue with ChatGPT: requests count toward your ChatGPT plan (Plus or Pro)
+firmhand login anthropic  # or save an API key instead (also: login openai); it is asked for, never an argument
+firmhand status           # which credentials are there
 cd your/project
-freehand                  # interactive session in this directory
-freehand -c               # continue the last session here (--resume to pick one)
-freehand -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
-freehand -p "..." --json  # headless with one JSON event per line on stdout
-freehand -c -p "and now the tests"   # headless: the next message of the last session here (--resume ID for another)
-git diff | freehand -p -  # headless: the task is read from standard input
-freehand check            # a few small live requests that confirm the sign-in works end to end
-freehand --provider anthropic        # Claude through the Anthropic API (ANTHROPIC_API_KEY)
-freehand --provider openai-chat --api-base https://openrouter.ai/api/v1 --model <id> --api-key-env OPENROUTER_API_KEY
-freehand models           # the models you can use (--provider for another provider's, --sync to refresh catalog)
-freehand skills           # the skills a session here is told about
-freehand acp              # ACP v1 over stdio for editors and other clients (see acp.md)
-freehand web              # the same sessions in a browser window (see below)
-freehand mcp              # MCP servers: list, add (--persistent for long-lived stdio), remove (see below)
-freehand sessions         # list (--all), `sessions export <id> [-o page.html]`, `sessions rm <id>`
-freehand stats            # token use over the last 7 days, next to Codex and Claude Code from their local logs
-freehand doctor           # offline environment and security self-check (no API calls)
-freehand gc               # reclaim disk space under ~/.freehand (--days 30, --dry-run)
-freehand update           # upgrade with whichever tool installed Freehand
+firmhand                  # interactive session in this directory
+firmhand -c               # continue the last session here (--resume to pick one)
+firmhand -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
+firmhand -p "..." --json  # headless with one JSON event per line on stdout
+firmhand -c -p "and now the tests"   # headless: the next message of the last session here (--resume ID for another)
+git diff | firmhand -p -  # headless: the task is read from standard input
+firmhand check            # a few small live requests that confirm the sign-in works end to end
+firmhand --provider anthropic        # Claude through the Anthropic API (ANTHROPIC_API_KEY)
+firmhand --provider openai-chat --api-base https://openrouter.ai/api/v1 --model <id> --api-key-env OPENROUTER_API_KEY
+firmhand models           # the models you can use (--provider for another provider's, --sync to refresh catalog)
+firmhand skills           # the skills a session here is told about
+firmhand acp              # ACP v1 over stdio for editors and other clients (see acp.md)
+firmhand web              # the same sessions in a browser window (see below)
+firmhand mcp              # MCP servers: list, add (--persistent for long-lived stdio), remove (see below)
+firmhand sessions         # list (--all), `sessions export <id> [-o page.html]`, `sessions rm <id>`
+firmhand stats            # token use over the last 7 days, next to Codex and Claude Code from their local logs
+firmhand doctor           # offline environment and security self-check (no API calls)
+firmhand gc               # reclaim disk space under ~/.firmhand (--days 30, --dry-run)
+firmhand update           # upgrade with whichever tool installed Firmhand
 ```
 
 Without a ChatGPT sign-in, the OpenAI API key is used: `OPENAI_API_KEY`, or the one saved with
-`freehand login openai`. With nothing to sign in with, an interactive session opens on the choices (continue with
+`firmhand login openai`. With nothing to sign in with, an interactive session opens on the choices (continue with
 ChatGPT, paste an OpenAI or an Anthropic API key, or how to set up a gateway or a local server) and sends nothing
-until one is there; a pasted key is typed unseen and kept in `~/.freehand/auth.json` only. `/login` brings the same
+until one is there; a pasted key is typed unseen and kept in `~/.firmhand/auth.json` only. `/login` brings the same
 list back at any time.
 
 ## Providers
 
 | Provider | Flag | Credentials |
 |---|---|---|
-| OpenAI Responses (default) | none | `freehand login` (ChatGPT plan), `freehand login openai` or `OPENAI_API_KEY` |
-| Anthropic Messages | `--provider anthropic` | `freehand login anthropic` or `ANTHROPIC_API_KEY` |
-| OpenAI-compatible Chat Completions | `--provider openai-chat --api-base <url> --api-key-env <VAR>` | the variable you name, or `freehand login --key-env <VAR>` |
+| OpenAI Responses (default) | none | `firmhand login` (ChatGPT plan), `firmhand login openai` or `OPENAI_API_KEY` |
+| Anthropic Messages | `--provider anthropic` | `firmhand login anthropic` or `ANTHROPIC_API_KEY` |
+| OpenAI-compatible Chat Completions | `--provider openai-chat --api-base <url> --api-key-env <VAR>` | the variable you name, or `firmhand login --key-env <VAR>` |
 
 Claude subscriptions cannot be used; Claude models need an API key.
 
-Choose a frontier model, such as GPT-6-astra, Claude Opus 5.5 or Gemini 4 Carbon. Freehand leaves the decisions to the
+Choose a frontier model, such as GPT-6-astra, Claude Opus 5.5 or Gemini 4 Carbon. Firmhand leaves the decisions to the
 model; with lower-tier models (GPT-6 Sol, Claude Sonnet 5.5, DeepSeek V4.1 Flash) the paper found each model's
 first-party harness scoring higher.
 
-`"provider": "anthropic"` in `~/.freehand/config.json` makes a provider the default, and so does
-`freehand login anthropic --default`. The first credential you add decides it by itself. A saved key is kept in
-`~/.freehand/auth.json`, which only your account can read; a key in the environment is passed on to commands.
+`"provider": "anthropic"` in `~/.firmhand/config.json` makes a provider the default, and so does
+`firmhand login anthropic --default`. The first credential you add decides it by itself. A saved key is kept in
+`~/.firmhand/auth.json`, which only your account can read; a key in the environment is passed on to commands.
 Every setting is in [config.md](config.md).
 
 ## In a session
@@ -91,7 +91,7 @@ sharing.
 |---|---|
 | `/model`, `/effort`, `/thinking`, `/theme`, `/resume` | arrow-key pickers; `/model` also takes a name it does not list |
 | `/theme auto` | follow terminal appearance where supported; run again to recheck the background |
-| `/resume` keys | Ctrl-A every folder's sessions, Ctrl-R rename, Ctrl-D delete (to `~/.freehand/trash`) |
+| `/resume` keys | Ctrl-A every folder's sessions, Ctrl-R rename, Ctrl-D delete (to `~/.firmhand/trash`) |
 | `/init`, `/review` | ask the model to write an AGENTS.md for this repository, or to review the uncommitted changes |
 | `/context` | open the model's editable transcript in `$EDITOR` |
 | `/skills` | the skills this folder's sessions are told about |
@@ -109,21 +109,21 @@ sharing.
 | `/logout` | remove the ChatGPT sign-in or a saved key; asks which when there are several |
 | `/help`, `/quit` (or `/exit`) | commands by group and the keys; leave |
 
-With `auto`, supported terminals notify Freehand when their appearance changes. Other terminals are detected at
+With `auto`, supported terminals notify Firmhand when their appearance changes. Other terminals are detected at
 startup; run `/theme auto` again to request a fresh background reading. Explicit `light` and `dark` selections stay
 fixed. If the terminal does not answer a fresh query, the current palette stays in use.
 
-A word after `/` that is no command is not sent to the model: Freehand says so and offers the closest one.
+A word after `/` that is no command is not sent to the model: Firmhand says so and offers the closest one.
 
 A turn longer than 30 seconds rings the terminal bell when it ends; set `"notify": "system"` (macOS notification) or
-`"off"` in `~/.freehand/config.json`.
+`"off"` in `~/.firmhand/config.json`.
 
 ## What the model is given
 
 The first message of a session carries the environment (cwd, OS, shell, date, git root), your own
-`~/.freehand/AGENTS.md` if you keep one, every `AGENTS.md` from the repository root down to the current directory
+`~/.firmhand/AGENTS.md` if you keep one, every `AGENTS.md` from the repository root down to the current directory
 (`CLAUDE.md` where a directory has no `AGENTS.md`), and one line per skill. The system prompt is
-[`src/freehand/prompt.md`](../src/freehand/prompt.md): seven lines.
+[`src/firmhand/prompt.md`](../src/firmhand/prompt.md): seven lines.
 
 ## Skills
 
@@ -138,33 +138,33 @@ description: Cut a release: bump the version, tag, build, publish.
 1. ...
 ```
 
-Freehand looks in `~/.freehand/skills/`, and in a folder you trust also in `.agents/skills/` and
-`.freehand/skills/` of the repository and of the current directory. The model is told each skill's name,
+Firmhand looks in `~/.firmhand/skills/`, and in a folder you trust also in `.agents/skills/` and
+`.firmhand/skills/` of the repository and of the current directory. The model is told each skill's name,
 description and path, and reads the file itself when a task matches; nothing of a skill is in the context until
-then. `freehand skills` (or `/skills`) lists what a session is told about. Without skills the first message is what
+then. `firmhand skills` (or `/skills`) lists what a session is told about. Without skills the first message is what
 it was. `/NAME` (a skill's name) asks the model to use that skill.
 
 ### Your own commands
 
-A Markdown file in `~/.freehand/commands/` (and, in a folder you trust, in `.freehand/commands/` of the repository)
+A Markdown file in `~/.firmhand/commands/` (and, in a folder you trust, in `.firmhand/commands/` of the repository)
 is a command named after it, in the terminal and the browser: `/fix-issue 42` sends the text of `fix-issue.md`,
 with `42` put in at `$ARGUMENTS` (or after the text). A `description:` between `---` lines at the top is shown in
-the `/` menu. It sends a message as you would type it; Freehand's own commands keep their names.
+the `/` menu. It sends a message as you would type it; Firmhand's own commands keep their names.
 
 ## MCP servers
 
-Freehand gives the model one tool, bash, and MCP does not change that: a server is reached with a command.
+Firmhand gives the model one tool, bash, and MCP does not change that: a server is reached with a command.
 
 ```bash
-freehand mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/notes   # a server started as a process
-freehand mcp add docs --url https://example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'   # one over HTTP
-freehand mcp                      # list them; `freehand mcp remove NAME` removes one
-freehand mcp tools files          # a server's tools, one line each
-freehand mcp tools files read_file   # one tool with its description and input schema
-freehand mcp call files read_file '{"path": "todo.md"}'
+firmhand mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/notes   # a server started as a process
+firmhand mcp add docs --url https://example.com/mcp --header 'Authorization=Bearer ${DOCS_TOKEN}'   # one over HTTP
+firmhand mcp                      # list them; `firmhand mcp remove NAME` removes one
+firmhand mcp tools files          # a server's tools, one line each
+firmhand mcp tools files read_file   # one tool with its description and input schema
+firmhand mcp call files read_file '{"path": "todo.md"}'
 ```
 
-Servers are kept under `mcp_servers` in `~/.freehand/config.json`. `${NAME}` in `--env` and `--header` values is
+Servers are kept under `mcp_servers` in `~/.firmhand/config.json`. `${NAME}` in `--env` and `--header` values is
 read from the environment at each call, so a token does not have to be in the file.
 
 A session whose first message is sent while servers are set up is told their names and the `tools` and `call`
@@ -177,21 +177,21 @@ this client asks a server for; a server's own requests (sampling, roots, elicita
 ## In a browser, and the desktop app
 
 ```bash
-freehand web              # opens http://127.0.0.1:<port>/ in your browser; Ctrl-C stops it
-freehand web --no-open --port 8123
+firmhand web              # opens http://127.0.0.1:<port>/ in your browser; Ctrl-C stops it
+firmhand web --no-open --port 8123
 ```
 
-These are the same sessions as in the terminal: one started here continues there with `freehand --resume`, and the
+These are the same sessions as in the terminal: one started here continues there with `firmhand --resume`, and the
 other way round. The page is its own interface, not the terminal's redrawn.
 See also the [interface controls guide](web-ui.md) for previews, code wrapping and panel shortcuts:
 
 - **Conversations.** Use `+` beside **Conversations** to start without a project, or choose **No project** from
-  **Work in** on the welcome page. The desktop app starts here when it has no saved selection; `freehand web` still
+  **Work in** on the welcome page. The desktop app starts here when it has no saved selection; `firmhand web` still
   starts in the folder you launched it from. No directory is created until you start a session. Each new session gets
-  `~/.freehand/workspaces/<session-id>/` as its working directory (`$FREEHAND_HOME/workspaces/` with a custom home).
+  `~/.firmhand/workspaces/<session-id>/` as its working directory (`$FIRMHAND_HOME/workspaces/` with a custom home).
   Its files persist across restarts. These sessions appear directly in **Conversations**, separate from
   **Projects**. The session menu's **Copy working directory** gives you the path. Forks share that directory, just as
-  project sessions share a folder; deleting a conversation or running `freehand gc` does not delete these files.
+  project sessions share a folder; deleting a conversation or running `firmhand gc` does not delete these files.
   Remove a workspace yourself when you no longer need it. Commands still run with your permissions, not in a sandbox.
 - **Files in replies.** Click a local Markdown link (`[review](output/review.pdf)`) to open a document in its
   default application. Use the `⋯` next to it, or right-click it, for **Show in Finder** (macOS), **Open in Preview**
@@ -201,7 +201,7 @@ See also the [interface controls guide](web-ui.md) for previews, code wrapping a
   Paths with spaces can use angle brackets (`[review](<output/review draft.pdf>)`) or URL encoding (`%20`).
   Files must be in the working directory, the session directory, or a system temporary directory. Missing files
   show an error. Scripts, executables and unknown file types can be revealed or downloaded, not launched from a
-  reply. Downloads are limited to 100 MB. Native actions run on the machine hosting Freehand, even in a browser.
+  reply. Downloads are limited to 100 MB. Native actions run on the machine hosting Firmhand, even in a browser.
 - **The conversation.** Your messages, the model's replies as Markdown, and between them the model's work: what
   it thought, as quieter text (`show_thinking` makes that one line each to open, or hides it), and each run of
   commands as one line ("Ran 6 commands · 1 failed") that opens to the commands and their output as it comes.
@@ -254,7 +254,7 @@ See also the [interface controls guide](web-ui.md) for previews, code wrapping a
 - **Sessions.** Search (the magnifier, across Conversations and Projects; it finds projects by name too), rename
   (F2, or Enter on the title), pin to the top, archive (off the list; the Conversations or project menu lists them,
   and search still finds them),
-  export as a web page or Markdown, delete (the session moves to `~/.freehand/trash/`; nothing is erased). A
+  export as a web page or Markdown, delete (the session moves to `~/.firmhand/trash/`; nothing is erased). A
   session the terminal or another window is working on shows the work as it happens; what you send meanwhile waits
   in the input. With notifications on, a session that finishes in the background says so, and the tab's title
   starts with ● while one works.
@@ -275,7 +275,7 @@ after ten minutes with nothing running and no window open.
 
 ## Headless runs
 
-`freehand -p TASK` works on one task and prints the model's summary on stdout; what it does on the way goes to
+`firmhand -p TASK` works on one task and prints the model's summary on stdout; what it does on the way goes to
 stderr. The exit status is 0 when the run ended normally, 1 on an error or a reached usage limit, 2 when it could
 not start (no credentials, no task) and 130 when interrupted.
 
@@ -285,7 +285,7 @@ not start (no credentials, no task) and 130 when interrupted.
 - Nobody is asked whether to trust the folder, so a folder you have not trusted runs without its `AGENTS.md` and
   project skills, and stderr says so when it has them.
 - A task or message that is a slash command of the kind that is a message (your own, a trusted project's, a
-  skill, `/init`, `/review`) is sent as the text it stands for, as in the terminal. Freehand's own commands
+  skill, `/init`, `/review`) is sent as the text it stands for, as in the terminal. Firmhand's own commands
   (`/model`, `/undo`, ...) are interactive only.
 
 With `--json`, stdout carries one JSON object per line instead:
@@ -307,14 +307,14 @@ change it, so ignore what you do not know.
 
 ## Trust and permissions
 
-Freehand has no sandbox and does not ask before a command runs. Every command the model runs, and every MCP server it
+Firmhand has no sandbox and does not ask before a command runs. Every command the model runs, and every MCP server it
 calls, does whatever your account can do: read and write any of your files, use the network, push with your git
-credentials. That is by design: you draw the boundary around Freehand, not inside it. For a repository or a task
-you do not trust, run Freehand in a container or a VM ([container.md](container.md) has a ready setup).
+credentials. That is by design: you draw the boundary around Firmhand, not inside it. For a repository or a task
+you do not trust, run Firmhand in a container or a VM ([container.md](container.md) has a ready setup).
 
 The first interactive start in a folder asks whether you trust it; the answer is kept per repository under `projects`
-in `~/.freehand/config.json`. Trust decides one thing: whether the folder's `AGENTS.md` (or `CLAUDE.md`) and its
-project skills (`.agents/skills/`, `.freehand/skills/`) go into the first message of a session. A folder you have
+in `~/.firmhand/config.json`. Trust decides one thing: whether the folder's `AGENTS.md` (or `CLAUDE.md`) and its
+project skills (`.agents/skills/`, `.firmhand/skills/`) go into the first message of a session. A folder you have
 not trusted cannot add instructions to the model that way. It does not limit what commands can do.
 
 What still keeps a mistake small:
@@ -332,7 +332,7 @@ See the [security model](security.md).
 ## Undo
 
 Before each of your messages the files are snapshotted into a private repository for the folder, shared by its
-sessions, in `~/.freehand/snapshots/` (in a git repository it reads the project's own objects instead of copying
+sessions, in `~/.firmhand/snapshots/` (in a git repository it reads the project's own objects instead of copying
 them, and never writes to your repository, index or branches); `/undo` restores them, one turn at a time. Files your `.gitignore` excludes are not
 snapshotted, nor are files over 1 MB (data, media, archives) or folders that can be made again (`node_modules`,
 `.venv`, `venv`, `__pycache__`, tool caches); a file left out once stays out for the session. The snapshot is taken
@@ -343,22 +343,22 @@ is off when the working directory is your home directory.
 
 | Path | Contents |
 |---|---|
-| `~/.freehand/auth.json` | credentials (mode 0600): the ChatGPT sign-in and saved API keys |
-| `~/.freehand/config.json` | your settings: every key is in [config.md](config.md) |
-| `~/.freehand/AGENTS.md` | your own instructions for every session |
-| `~/.freehand/skills/` | your skills |
-| `~/.freehand/sessions/` | one directory per session: transcript, journal, call trace, its list of snapshots |
-| `~/.freehand/snapshots/` | one repository per folder worked in, holding the snapshots of all its sessions |
-| `~/.freehand/models.json` | cached model list and context windows |
+| `~/.firmhand/auth.json` | credentials (mode 0600): the ChatGPT sign-in and saved API keys |
+| `~/.firmhand/config.json` | your settings: every key is in [config.md](config.md) |
+| `~/.firmhand/AGENTS.md` | your own instructions for every session |
+| `~/.firmhand/skills/` | your skills |
+| `~/.firmhand/sessions/` | one directory per session: transcript, journal, call trace, its list of snapshots |
+| `~/.firmhand/snapshots/` | one repository per folder worked in, holding the snapshots of all its sessions |
+| `~/.firmhand/models.json` | cached model list and context windows |
 
 ## Long commands and the prompt cache
 
-While a command runs, Freehand can refresh the Anthropic prompt cache rather than pay to rewrite the conversation
+While a command runs, Firmhand can refresh the Anthropic prompt cache rather than pay to rewrite the conversation
 when its five-minute lifetime ends. By default it repeats the last cached request every 240 seconds from request
 start, with `max_tokens: 0`. It never generates a reply or sends refreshes while waiting for you.
 
 Each refresh is a paid request. Reported usage counts toward the session total and is logged as `cache_keepalive`
-in `log/journal.jsonl`. Freehand skips refreshes when prices are unknown or the cache has already expired, and
+in `log/journal.jsonl`. Firmhand skips refreshes when prices are unknown or the cache has already expired, and
 stops refreshing that request on a miss or error. It also stops if the next read would use up the savings or exceed
 `max_cost_usd`. Set `cache_keepalive_s` to `0` or `null` to turn it off, or `cache_keepalive_max` to limit refreshes
 per command.
@@ -366,7 +366,7 @@ per command.
 ## Prices
 
 The cost shown to you and to the model comes from a built-in table of list prices
-(`PRICING` in [`runtime/agent.py`](../src/freehand/runtime/agent.py), with the date each block was read). Providers
+(`PRICING` in [`runtime/agent.py`](../src/firmhand/runtime/agent.py), with the date each block was read). Providers
 change prices; when the table is out of date, set `pricing_per_token` in a session's `config.json`. A model the table
 does not know shows no cost rather than a wrong one. With a ChatGPT sign-in the figure is what the tokens would cost
 at API prices, not what you are charged.
@@ -385,11 +385,11 @@ then goes with the command's output, as before. `"mid_turn_steering": false` in 
 ### Local images in an edited transcript
 
 An explicit image attachment in a user message can point to a local image, for example a `file:///tmp/shot.png`
-URL or a path relative to the session's working directory. Freehand reads only regular PNG, JPEG, GIF or WebP
+URL or a path relative to the session's working directory. Firmhand reads only regular PNG, JPEG, GIF or WebP
 files under the working directory, the session's `images` folder or the system temporary directories. The limit
 is 20 MB or a smaller configured `image_max_bytes`. Plain text paths and tool arguments do not attach files.
 
-When Freehand takes up a local attachment, the image is copied to `image-blobs/` in that session. The transcript
+When Firmhand takes up a local attachment, the image is copied to `image-blobs/` in that session. The transcript
 keeps a short content reference. Each request sends the saved image, even if the original file later changes or
 is deleted. Add the path again to show a newer screenshot. If a local file cannot be used, a text note replaces
 only that attachment. Keep `image-blobs/` with the transcript when moving a session; forks copy it automatically.

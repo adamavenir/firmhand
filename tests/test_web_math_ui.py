@@ -114,7 +114,7 @@ def test_math_and_code_themes_and_horizontal_overflow_stay_local(page):
 
 def test_math_in_document_preview_is_not_translated_as_ui_chrome(page):
     page.eval(r"$('dock').innerHTML = '<div class=\"say\">' + markdown('$\\text{Settings}$') + '</div>'")
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     page.wait_for("$('dock').querySelector('mtext')?.textContent === 'Settings'")
     assert page.eval("$('dock').querySelector('annotation').textContent") == r"\text{Settings}"
 

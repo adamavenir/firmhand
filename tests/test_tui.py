@@ -11,7 +11,7 @@ from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
 from fakes import FakeResponses, call, say
-from freehand import export, inputs, session, style, tui, ui
+from firmhand import export, inputs, session, style, tui, ui
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 STYLE = style.pt_style(style.PALETTES["dark"])
@@ -92,7 +92,7 @@ def test_replay_keeps_long_replies_and_pasted_context_tags(tmp_path):
     import json
     long_reply = "很长的回答。" * 400                                         # far past the old 3000-character cut
     pasted = "这啥\n{\"input\": \"<context>x</context>\\n\\n本机有个项目\"}"
-    from freehand.runtime.agent import Agent
+    from firmhand.runtime.agent import Agent
     srv = FakeResponses([[say(long_reply)], [say("ok")]])
     try:
         session.save_setting("api_base", srv.url)

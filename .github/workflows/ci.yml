@@ -43,7 +43,7 @@ jobs:
       - run: uv sync --locked --extra dev --python 3.10
       - run: uv run --no-sync pyflakes src tests .github/scripts
       - name: Check JS syntax
-        run: for file in desktop/*.js src/freehand/web/*.js; do node --check "$file"; done
+        run: for file in desktop/*.js src/firmhand/web/*.js; do node --check "$file"; done
       - name: Validate workflow syntax and expressions
         working-directory: ${{ runner.temp }}
         run: |
@@ -121,8 +121,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-lmodern
       - name: Browser interactions and journeys
         env:
-          FREEHAND_UI_ARTIFACTS: test-results/failures
-          FREEHAND_UI_SCREENSHOTS: test-results/screenshots
+          FIRMHAND_UI_ARTIFACTS: test-results/failures
+          FIRMHAND_UI_SCREENSHOTS: test-results/screenshots
         run: >-
           uv run --no-sync pytest -q --suite=browser --require-browser --shard=${{ matrix.shard }}/3
           --durations=20 --junitxml=test-results/browser.xml -o faulthandler_timeout=120
@@ -145,7 +145,7 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: |
           uv run --no-project --python 3.9 python -I -c "
-          import sys; sys.path.insert(0, 'src/freehand/runtime')
+          import sys; sys.path.insert(0, 'src/firmhand/runtime')
           import agent, providers, auth, shellenv, wsclient, calltrace
           print('runtime imports on', sys.version.split()[0])"
 
@@ -156,8 +156,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: FREEHAND_INSTALL_SPEC="$PWD" sh install.sh
-      - run: ~/.local/bin/freehand --version
+      - run: FIRMHAND_INSTALL_SPEC="$PWD" sh install.sh
+      - run: ~/.local/bin/firmhand --version
 
   desktop-dependencies:
     needs: [scope, quality]

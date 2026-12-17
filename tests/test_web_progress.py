@@ -5,7 +5,7 @@ import json
 
 import browser_ui as ui
 import test_web_timeline as timeline
-from freehand import session
+from firmhand import session
 
 page = timeline.page
 SWITCH = "#dialog .progress-setting .switch"
@@ -86,7 +86,7 @@ def test_failed_save_leaves_the_switch_as_it_was(page):
 
 def test_chinese_label_and_mobile_layout(page):
     page.set_viewport(390, 844)
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     settings(page)
     page.wait_for("document.querySelector('.progress-setting').textContent.includes('进度汇报')")
     assert "默认开启" in page.eval("document.querySelector('.progress-setting').textContent")
@@ -107,16 +107,16 @@ def older_service(page):
 
 def test_old_service_explains_restart_instead_of_showing_an_unsupported_switch(page):
     older_service(page)
-    page.eval("freehandLanguage('zh'); void openSettings('defaults')")
+    page.eval("firmhandLanguage('zh'); void openSettings('defaults')")
     page.wait_for("document.querySelector('.progress-setting')?.textContent.includes('重启本地服务')")
     assert page.eval(f"document.querySelector('{SWITCH}')") is None
     assert page.eval("progressWrites") == []
-    assert "freehand web" in page.eval("document.querySelector('.progress-setting').textContent")
+    assert "firmhand web" in page.eval("document.querySelector('.progress-setting').textContent")
 
 
 def test_desktop_restart_is_explicit_and_failure_stays_visible_above_settings(page):
     older_service(page)
-    page.eval("window.progressRestarts = 0; window.freehandDesktop = {restartService: async () => { "
+    page.eval("window.progressRestarts = 0; window.firmhandDesktop = {restartService: async () => { "
               "progressRestarts++; throw new Error('test restart failed'); }}; void openSettings('defaults')")
     page.wait_for("Boolean(document.querySelector('.progress-setting button'))")
     ui.click(page, ".progress-setting button")

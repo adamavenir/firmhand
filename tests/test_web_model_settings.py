@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from freehand import session, ui
-from freehand.runtime import auth
+from firmhand import session, ui
+from firmhand.runtime import auth
 import test_web_e2e as e2e
 import test_workbench as wb
 from test_web_workbench import start
@@ -239,8 +239,8 @@ def test_model_discovery_failure_keeps_custom_input_and_mobile_layout_fits(clien
     assert chrome_page.eval("(() => {const input = document.querySelector('[aria-label=\"Default model\"]'); "
                             "return input.getBoundingClientRect().top >= input.closest('.card')"
                             ".querySelector('.what').getBoundingClientRect().bottom;})()")
-    if os.environ.get("FREEHAND_MODEL_SCREENSHOTS"):
-        folder = Path(os.environ["FREEHAND_MODEL_SCREENSHOTS"])
+    if os.environ.get("FIRMHAND_MODEL_SCREENSHOTS"):
+        folder = Path(os.environ["FIRMHAND_MODEL_SCREENSHOTS"])
         folder.mkdir(parents=True, exist_ok=True)
         for width, height, size in [(390, 844, "mobile"), (1440, 1000, "desktop")]:
             chrome_page.set_viewport(width, height)
@@ -320,14 +320,14 @@ def test_model_configuration_has_chinese_labels_without_translating_model_ids(cl
     session.save_setting("model", "my-model-id")
     sid = wb.create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}),language:'zh'})")
+    chrome_page.eval("keep('firmhand.appearance', {...recall('firmhand.appearance',{}),language:'zh'})")
     start(chrome_page, client, sid)
     chrome_page.eval("void openSettings('account', 'advanced')")
     chrome_page.wait_for("Boolean(document.querySelector('[data-section=models] [aria-label=默认模型]'))")
     chrome_page.wait_for("document.querySelector('.svc-current')?.textContent.includes('需要密钥')")
     assert chrome_page.eval("document.querySelector('[aria-label=默认模型]').value") == "my-model-id"
     chrome_page.wait_for("document.querySelector('.page-head p').textContent === "
-                         "'新会话使用的模型，以及 Freehand 如何连接它。已打开的会话保持不变。'")
+                         "'新会话使用的模型，以及 Firmhand 如何连接它。已打开的会话保持不变。'")
     # the page's words are put into Chinese as it draws, a moment after it is there
     chrome_page.wait_for("document.querySelector('[data-section=models] summary').textContent === '接口与认证'")
     chrome_page.wait_for("Boolean(document.querySelector('[data-section=models] [aria-label=认证方式]'))")
@@ -455,8 +455,8 @@ def test_model_override_editor_roundtrips_and_removal_restores_connection_limits
     chrome_page.eval("document.querySelectorAll('[data-section=models] details').forEach(n => n.open = true)")
     assert chrome_page.eval("document.querySelector('.settings-page').scrollWidth "
                             "<= document.querySelector('.settings-page').clientWidth")
-    if os.environ.get("FREEHAND_MODEL_SCREENSHOTS"):
-        folder = Path(os.environ["FREEHAND_MODEL_SCREENSHOTS"])
+    if os.environ.get("FIRMHAND_MODEL_SCREENSHOTS"):
+        folder = Path(os.environ["FIRMHAND_MODEL_SCREENSHOTS"])
         folder.mkdir(parents=True, exist_ok=True)
         chrome_page.eval("document.querySelector('.connection-model-row').scrollIntoView({block:'center'})")
         image = chrome_page.call("Page.captureScreenshot", {"format": "png"})

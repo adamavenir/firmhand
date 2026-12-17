@@ -1,6 +1,6 @@
 name: Nightly Live Provider Smoke
 
-# Runs tiny `freehand check` requests against real provider APIs only for keys configured as repository secrets.
+# Runs tiny `firmhand check` requests against real provider APIs only for keys configured as repository secrets.
 # Never blocks PR CI; catches upstream SSE/protocol drift within 24 hours.
 on:
   schedule:
@@ -44,4 +44,4 @@ jobs:
             echo "Skipping ${{ matrix.service }}: secret $TARGET_ENV not configured."
             exit 0
           fi
-          uv run --no-sync freehand check ${{ matrix.service }} --effort low
+          uv run --no-sync firmhand check ${{ matrix.service }} --effort low

@@ -1,6 +1,6 @@
 """A skill marked `disable-model-invocation: true` stays available to the person but is not put in the model's
 context, the same way Claude Code and Pi treat that frontmatter field."""
-from freehand import session, usercommands
+from firmhand import session, usercommands
 
 
 def _skill(root, name, front):

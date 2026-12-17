@@ -6,7 +6,7 @@ import re
 import pytest
 
 from fakes import FakeResponses, say
-from freehand import session
+from firmhand import session
 from pty_driver import Pty, environment
 
 
@@ -74,7 +74,7 @@ def test_small_terminal_setup_reaches_every_choice_and_shows_how_to_cancel(tmp_p
     session.save_setting("theme", "dark")
     term = Pty([], tmp_path, environment(tmp_path, isolated_home), cols=40, rows=12)
     try:
-        term.wait_for("Set up Freehand")
+        term.wait_for("Set up Firmhand")
         term.wait_for("esc cancel")
         term.send("\x1b[B" * 3)
         term.wait_for("❯ Another service")
@@ -86,8 +86,8 @@ def test_small_terminal_setup_reaches_every_choice_and_shows_how_to_cancel(tmp_p
         term.close()
 
 
-def test_a_task_after_freehand_is_the_first_message(tmp_path, isolated_home):
-    # `freehand "fix the test"`, as `claude "..."` starts: the session opens and the message is sent at once.
+def test_a_task_after_firmhand_is_the_first_message(tmp_path, isolated_home):
+    # `firmhand "fix the test"`, as `claude "..."` starts: the session opens and the message is sent at once.
     work = tmp_path / "work"
     work.mkdir()
     srv = FakeResponses([[say("on it")]])
@@ -117,5 +117,5 @@ def test_a_task_after_freehand_is_the_first_message(tmp_path, isolated_home):
     (["-p", "task"], ["-p", "task"], None),
 ])
 def test_the_first_word_that_is_no_command_is_the_message(argv, rest, first):
-    from freehand import cli
+    from firmhand import cli
     assert cli.first_message(argv, {"sessions", "login", "web"}) == (rest, first)

@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Freehand does not work as documented
+description: Something in Firmhand does not work as documented
 labels: [bug]
 body:
   - type: markdown
@@ -19,15 +19,15 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. freehand --provider anthropic
+        1. firmhand --provider anthropic
         2. ...
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Freehand version
-      description: Output of `freehand --version`
+      label: Firmhand version
+      description: Output of `firmhand --version`
     validations:
       required: true
   - type: input

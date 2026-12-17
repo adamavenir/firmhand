@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 import pytest
 
-from freehand import control, server, session, workbench
+from firmhand import control, server, session, workbench
 from browser_ui import click, review_screenshots
 from repl_driver import wait_until
 from test_gitflow import repo
@@ -228,7 +228,7 @@ def test_worktree_markdown_preview_and_context_actions(project, tmp_path, chrome
     page = chrome_page
     if desktop:
         page.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
-            window.freehandDesktop = {platform: 'darwin', lastFolder: async () => null,
+            window.firmhandDesktop = {platform: 'darwin', lastFolder: async () => null,
                 rememberFolder: () => {}, onCommand: () => {}, attention: () => {}};
         """})
     page.call("Emulation.setDeviceMetricsOverride", {

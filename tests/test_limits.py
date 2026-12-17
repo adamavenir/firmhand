@@ -7,7 +7,7 @@ import sys
 import pytest
 
 import test_workbench
-from freehand import limits
+from firmhand import limits
 
 client = test_workbench.client          # the fixture, under its own name here
 get = test_workbench.get
@@ -108,8 +108,8 @@ def test_install_runs_the_fixed_npm_command_only_when_confirmed(client, tmp_path
 
 
 def test_the_sidebar_names_the_service_in_use(monkeypatch, tmp_path):
-    from freehand import ui
-    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path))
+    from firmhand import ui
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path))
     assert ui.service_text({"provider": "anthropic"}) == "Anthropic API"
     for cfg in ({"provider": "anthropic", "api_base": "http://127.0.0.1:4000"},     # one gateway, three APIs
                 {"provider": "openai-responses", "api_base": "http://127.0.0.1:4000/v1"},
@@ -123,7 +123,7 @@ def test_the_sidebar_names_the_service_in_use(monkeypatch, tmp_path):
 
 
 def test_usage_rows_say_which_service_and_whether_a_plan_paid(client):
-    from freehand import ui
+    from firmhand import ui
     from test_no_project import record
     sid = test_workbench.create(client, True)
     c = client.hub.controller(sid)

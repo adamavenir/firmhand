@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from freehand import ui
+from firmhand import ui
 import test_connections as connections
 import test_model_discovery as discovery
 import test_web_e2e as e2e
@@ -64,7 +64,7 @@ def test_recent_and_favorites_follow_the_conversations_connection(client, chrome
         activate(client, page, a)  # a default change must not change this session's list or endpoint
     else:
         page.eval("newConversation()")
-    page.eval("keep('freehand.recentModels', [...recall('freehand.recentModels', []), 'shared'])")
+    page.eval("keep('firmhand.recentModels', [...recall('firmhand.recentModels', []), 'shared'])")
     assert picker(page) == ["shared", *DEEPSEEK]
     choose(page, DEEPSEEK[1])
     page.eval("ensureSession()")
@@ -124,7 +124,7 @@ def test_lists_kept_before_show_on_each_connection_until_it_has_its_own(client, 
     a, b = services(client, monkeypatch)
     sid_a = wb.create(client)
     start(page, client, sid_a)
-    page.eval("keep('freehand.favoriteModels', ['shared']); keep('freehand.recentModels', ['shared'])")
+    page.eval("keep('firmhand.favoriteModels', ['shared']); keep('firmhand.recentModels', ['shared'])")
     assert picker(page) == ["shared", CLAUDE]
     assert page.eval(HEADINGS) == ["Favorites", "All models"]
     activate(client, page, b)
@@ -137,7 +137,7 @@ def test_lists_kept_before_show_on_each_connection_until_it_has_its_own(client, 
     page.eval(f"openSession({json.dumps(sid_a)})")
     assert picker(page) == ["shared", CLAUDE]
     assert page.eval(HEADINGS) == ["Favorites", "All models"]
-    assert page.eval("recall('freehand.favoriteModels', [])") == ["shared"]     # the old list is left as it was
+    assert page.eval("recall('firmhand.favoriteModels', [])") == ["shared"]     # the old list is left as it was
 
 
 def test_pending_new_model_does_not_follow_a_default_connection_change(client, chrome_page, monkeypatch):
@@ -164,8 +164,8 @@ def test_old_discovery_cannot_fill_or_finish_a_new_request_even_after_switching_
     sid_a = wb.create(client)
     start(page, client, sid_a)
     picker(page)
-    page.eval(f"keep('freehand.recentModels', [{json.dumps(CLAUDE)}]); "
-              f"keep('freehand.favoriteModels', [{json.dumps(CLAUDE)}]); "
+    page.eval(f"keep('firmhand.recentModels', [{json.dumps(CLAUDE)}]); "
+              f"keep('firmhand.favoriteModels', [{json.dumps(CLAUDE)}]); "
               "closeMenus(); window.realApi = api; window.modelRequests = []; "
               "api = (url, body) => /\\/models(?:\\?|$)/.test(url) "
               "? new Promise((resolve, reject) => modelRequests.push({url, resolve, reject})) : realApi(url, body); "
@@ -210,8 +210,8 @@ def test_unavailable_discovery_keeps_manual_input_without_advertising_global_his
     monkeypatch.setattr(ui, "models_now", unavailable)
     sid = wb.create(client)
     start(page, client, sid)
-    page.eval(f"keep('freehand.recentModels', [{json.dumps(CLAUDE)}]); "
-              f"keep('freehand.favoriteModels', [{json.dumps(CLAUDE)}])")
+    page.eval(f"keep('firmhand.recentModels', [{json.dumps(CLAUDE)}]); "
+              f"keep('firmhand.favoriteModels', [{json.dumps(CLAUDE)}])")
     expected = {"error": [], "empty": [DEEPSEEK[0]], "listed": DEEPSEEK}
     assert picker(page) == expected[discovery]
     page.eval(f"document.querySelector('.models input').value = {json.dumps(CLAUDE)}; "

@@ -8,7 +8,7 @@ import json
 import threading
 import time
 
-from freehand import ui
+from firmhand import ui
 import test_connections as connections
 import test_web_e2e as e2e
 import test_web_model_picker as mp
@@ -389,7 +389,7 @@ def test_settings_changes_show_up_when_the_panel_is_opened_again(client, chrome_
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     # A's saved key variable (mutate gives custom connections their own), so its group lists models once not default
-    monkeypatch.setenv(f"FREEHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
+    monkeypatch.setenv(f"FIRMHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
     start(page, client, wb.create(client))
     new_page(page)
     open_picker(page, 3)
@@ -480,7 +480,7 @@ def test_the_grouped_panel_in_chinese_shows_no_untranslated_chrome(client, chrom
     new_page(page)
     open_picker(page, 4)
     page.wait_for("document.querySelectorAll('.model-groups button').length === 8")
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     page.wait_for("[...document.querySelectorAll('.model-groups p')].some((p) => "
                   "p.textContent.includes('设置 → 模型'))")
     assert page.eval("document.querySelector('.pop.models input').placeholder") == "搜索模型、连接或来源"
@@ -618,7 +618,7 @@ def click_at(page, x, y):
 def test_a_late_group_answer_does_not_move_rows_under_the_pointer(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
-    monkeypatch.setenv(f"FREEHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
+    monkeypatch.setenv(f"FIRMHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
     gate = gate_models(monkeypatch, B_BASE)
     try:
         start(page, client, wb.create(client))
@@ -648,7 +648,7 @@ def test_a_late_group_answer_does_not_move_rows_under_the_pointer(client, chrome
 def test_short_windows_keep_the_panel_off_the_chip(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
-    monkeypatch.setenv(f"FREEHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
+    monkeypatch.setenv(f"FIRMHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
     lists = ui.models_now
     many = [f"a-model-{k}" for k in range(40)]
     monkeypatch.setattr(ui, "models_now", lambda cfg: many if cfg["api_base"] == A_BASE else list(lists(cfg)))

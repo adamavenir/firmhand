@@ -5,7 +5,7 @@ import json
 
 import browser_ui as ui
 import test_web_timeline as timeline
-from freehand import session as sessions
+from firmhand import session as sessions
 
 page = timeline.page
 
@@ -154,9 +154,9 @@ def test_back_to_latest_travels_and_keeps_following(page, tmp_path):
 
 
 def test_making_a_connection_the_default_moves_its_badge_and_says_so(page, monkeypatch):
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
-    from freehand import connections
-    from freehand.runtime import auth, providers
+    monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
+    from firmhand import connections
+    from firmhand.runtime import auth, providers
     for env in ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"):
         auth.Store().set_api_key(env, "sk-x")
     chat = {"provider": providers.CHAT}
@@ -181,7 +181,7 @@ def test_making_a_connection_the_default_moves_its_badge_and_says_so(page, monke
 
 
 def test_chinese_covers_the_settings_pages_and_the_pickers(page):
-    page.eval("freehandLanguage('zh')")
+    page.eval("firmhandLanguage('zh')")
     assert page.eval("document.documentElement.lang") == "zh-CN"
     ui.click(page, "#settings")
     page.wait_for("Boolean(document.querySelector('#dialog .page-head'))")

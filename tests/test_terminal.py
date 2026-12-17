@@ -24,8 +24,8 @@ from rich.text import Text
 from fakes import FakeResponses, call, say
 from repl_driver import Driver, wait_until
 from test_mcp import STDIO_SERVER
-from freehand import brand, meter, session, style, tui, ui
-from freehand.runtime import auth, providers
+from firmhand import brand, meter, session, style, tui, ui
+from firmhand.runtime import auth, providers
 
 DARK, LIGHT = style.PALETTES["dark"], style.PALETTES["light"]
 GROUND = {"dark": "#0B0B0C", "light": "#F5F5F2"}                  # the logo kit's ink and paper
@@ -112,7 +112,7 @@ def test_the_welcome_is_the_logos_f_the_name_and_the_slogan(tmp_path, monkeypatc
     lines = buf.getvalue().splitlines()
     assert len(lines) == len(brand.MARK) and all(get_cwidth(line) <= 80 for line in lines)
     assert all(mark in line for mark, line in zip(brand.MARK, lines))            # the f, a row each
-    assert "Freehand  v" in lines[1] and lines[2].endswith("Give the model a freehand!")
+    assert "Firmhand  v" in lines[1] and lines[2].endswith("Give the model a firmhand!")
     assert "gpt-6.1-sol" in lines[4] and "sandbox" not in lines[4] and lines[5].strip()
     assert all(len(a) == len(b) and all((x == " ") == (y == " ") for x, y in zip(a, b))
                for a, b in zip(brand.MARK, brand.ALONG))                         # a place on the stroke for each cell
@@ -127,7 +127,7 @@ def test_the_welcome_is_the_logos_f_the_name_and_the_slogan(tmp_path, monkeypatc
     app.print_banner(Console(file=narrow, force_terminal=False, width=30))
     words = "\n".join(t.plain for t in brand.banner(DARK, "1.0", [Text("about")], drawn=False))
     for text in (narrow.getvalue(), words):                                      # no room, or no braille: the words
-        assert "Freehand" in text and "Give the model a freehand!" in text
+        assert "Firmhand" in text and "Give the model a firmhand!" in text
         assert not any(ch in text for row in brand.MARK for ch in row if ch != " ")
 
 
@@ -363,7 +363,7 @@ def test_a_first_start_without_credentials_offers_the_ways_to_sign_in_and_takes_
     work.mkdir()
     first = session.create(work, interactive=True)
     drv = Session(first, work)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\r")                                    # Paste an Anthropic API key
     drv.asked("Anthropic API key")
     drv.send("sk-ant-never-shown\r")
@@ -387,7 +387,7 @@ def test_a_first_start_can_pick_a_service_like_deepseek_and_the_session_uses_it(
     work = tmp_path / "work"
     work.mkdir()
     drv = Session(session.create(work, interactive=True), work)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\x1b[B\r")                              # another service
     drv.asked("Which service?")
     drv.send("deepseek\r")
@@ -407,7 +407,7 @@ def test_a_first_start_can_pick_aimlapi_and_the_session_uses_it(tmp_path, isolat
     work = tmp_path / "work"
     work.mkdir()
     drv = Session(session.create(work, interactive=True), work)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\x1b[B\r")                              # another service
     drv.asked("Which service?")
     drv.send("ai/ml api\r")
@@ -428,7 +428,7 @@ def test_a_first_start_can_pick_amazon_bedrock_and_name_its_region(tmp_path, iso
     work = tmp_path / "work"
     work.mkdir()
     drv = Session(session.create(work, interactive=True), work)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\x1b[B\r")                              # another service
     drv.asked("Which service?")
     drv.send("amazon bedrock\r")
@@ -451,7 +451,7 @@ def test_a_first_start_can_pick_azure_openai_and_name_its_resource_and_deploymen
     work = tmp_path / "work"
     work.mkdir()
     drv = Session(session.create(work, interactive=True), work)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\x1b[B\r")                              # another service
     drv.asked("Which service?")
     drv.send("azure openai\r")
@@ -477,11 +477,11 @@ def test_a_first_start_can_pick_vertex_ai_and_only_its_project_is_asked_for(tmp_
     monkeypatch.setenv("CLOUDSDK_CONFIG", str(gcloud))
     for name in ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GCLOUD_PROJECT"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("freehand.runtime.auth.google_installed", lambda: True)
+    monkeypatch.setattr("firmhand.runtime.auth.google_installed", lambda: True)
     work = tmp_path / "work"
     work.mkdir()
     drv = Session(session.create(work, interactive=True), work)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\x1b[B\r")                              # another service
     drv.asked("Which service?")
     drv.send("google vertex\r")
@@ -509,7 +509,7 @@ def test_the_chatgpt_link_stands_alone_on_its_lines_and_ssh_says_how_to_come_bac
     monkeypatch.setenv("SSH_CONNECTION", "10.0.0.2 50000 10.0.0.3 22")
     copied = []
     drv = Session(session.create(tmp_path, interactive=True), tmp_path)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\r")                                                # Continue with ChatGPT
     said(drv, "Sign-in failed")
     lines = drv.out.splitlines()
@@ -524,19 +524,19 @@ def test_the_chatgpt_link_stands_alone_on_its_lines_and_ssh_says_how_to_come_bac
 def test_login_lists_the_ways_and_esc_leaves_everything_as_it_was(tmp_path, isolated_home, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     drv = Session(session.create(tmp_path, interactive=True), tmp_path)
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b")                                              # not now
     drv.back()
     said(drv, "Nothing to sign requests with yet: /login brings the choices back.")
     drv.send("/login\r")
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\x1b[B\x1b[B\r")                              # another service: a gateway or a local server
     drv.asked("Which service?")
     drv.send("gateway\r")
     drv.back()
     said(drv, "docs/gateway.md")
     drv.send("/login\r")
-    drv.asked("Set up Freehand")
+    drv.asked("Set up Firmhand")
     drv.send("\x1b[B\r")                                          # an OpenAI key, then no key after all
     drv.asked("OpenAI API key")
     drv.send("\x1b")
@@ -637,7 +637,7 @@ def test_mcp_lists_the_servers_and_the_tools_of_the_one_picked(tmp_path, monkeyp
     drv = Session(session.create(tmp_path, interactive=True), tmp_path)
     drv.back()
     drv.send("/mcp\r")
-    said(drv, "No MCP servers. Add one from a shell: `freehand mcp add NAME")
+    said(drv, "No MCP servers. Add one from a shell: `firmhand mcp add NAME")
     session.save_setting("mcp_servers", {"files": {"command": sys.executable, "args": [str(script)]},
                                          "gone": {"command": str(tmp_path / "no-such-server")}})
     drv.send("/mcp\r")

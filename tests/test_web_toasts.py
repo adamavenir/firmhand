@@ -84,7 +84,7 @@ def test_hover_and_keyboard_focus_pause_notifications(page):
 
 def test_long_notification_fits_mobile_and_is_visible_above_settings(page):
     page.set_viewport(390, 844)
-    page.eval("freehandLanguage('zh'); void openSettings('defaults')")
+    page.eval("firmhandLanguage('zh'); void openSettings('defaults')")
     page.wait_for("Boolean(document.querySelector('.progress-setting'))")
     page.eval("toast('保存失败：本地服务暂时不可用，请稍后重试。设置没有更改。'.repeat(3), ['重试', () => {}])")
     above_modal(page)

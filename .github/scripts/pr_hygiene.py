@@ -7,11 +7,11 @@ import re
 import urllib.request
 from pathlib import PurePosixPath
 
-MARKER = "<!-- freehand-pr-hygiene -->"
-VISUAL_FILES = {"src/freehand/tui.py", "src/freehand/ui.py", "src/freehand/export.py"}
-VISUAL_PREFIXES = ("src/freehand/web/", "desktop/")
+MARKER = "<!-- firmhand-pr-hygiene -->"
+VISUAL_FILES = {"src/firmhand/tui.py", "src/firmhand/ui.py", "src/firmhand/export.py"}
+VISUAL_PREFIXES = ("src/firmhand/web/", "desktop/")
 VISUAL_DOC_SUFFIXES = {".md", ".txt", ".json"}
-CORE_FILES = {"src/freehand/prompt.md", "src/freehand/integrations/harbor.py"}
+CORE_FILES = {"src/firmhand/prompt.md", "src/firmhand/integrations/harbor.py"}
 VISUAL_EVIDENCE_RE = re.compile(
     r"!\[|<img\b|user-attachments/assets/|\.(?:png|jpe?g|gif|webp|mp4|mov|webm)\b|```",
     re.IGNORECASE,
@@ -27,7 +27,7 @@ def is_visual_file(path: str) -> bool:
 
 
 def is_core_file(path: str) -> bool:
-    return path in CORE_FILES or path.startswith("src/freehand/runtime/")
+    return path in CORE_FILES or path.startswith("src/firmhand/runtime/")
 
 
 def has_visual_evidence(body: str) -> bool:
@@ -80,7 +80,7 @@ def github_api(url: str, token: str, method: str = "GET", payload: dict | None =
         headers={
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
-            "User-Agent": "freehand-pr-hygiene",
+            "User-Agent": "firmhand-pr-hygiene",
             "X-GitHub-Api-Version": "2022-11-28",
             **({"Content-Type": "application/json"} if data is not None else {}),
         },

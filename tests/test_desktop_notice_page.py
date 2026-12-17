@@ -8,7 +8,7 @@ import test_web_e2e as e2e
 
 NOTICE = (Path(__file__).parent.parent / "desktop" / "notice.html").resolve()
 BRIDGE = """window.__calls = [];
-window.freehandNotice = {
+window.firmhandNotice = {
   onNotice: (fn) => { window.__notice = fn; }, onClear: (fn) => { window.__clear = fn; },
   resize: (h) => __calls.push(["resize", h]), pointer: (over) => __calls.push(["pointer", over]),
   open: (id) => __calls.push(["open", id]) };"""

@@ -4,7 +4,7 @@ import io
 import pytest
 from rich.console import Console
 
-from freehand import ui
+from firmhand import ui
 from test_server import project as project_fixture
 from test_snapshot_repositories import contents
 from test_snapshot_repository_api import nested_turn

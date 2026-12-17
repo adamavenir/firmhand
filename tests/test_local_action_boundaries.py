@@ -1,4 +1,4 @@
-"""Opening, refreshing, pushing, cleaning up and undoing touch only what Freehand owns and run only what the person
+"""Opening, refreshing, pushing, cleaning up and undoing touch only what Firmhand owns and run only what the person
 chose: a repository's own config, a project's files and links in a folder cannot widen any of them."""
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from freehand import gitflow, safepath, workbench
-from freehand.runtime import pylaunch
-from freehand.snapshots import SnapshotError, Snapshots
-from freehand.workbench import WorkbenchError
+from firmhand import gitflow, safepath, workbench
+from firmhand.runtime import pylaunch
+from firmhand.snapshots import SnapshotError, Snapshots
+from firmhand.workbench import WorkbenchError
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -41,20 +41,20 @@ def marker_script(path: Path, marker: Path) -> Path:
 
 def test_helper_command_does_not_import_a_project_module_of_the_same_name(tmp_path):
     project = tmp_path / "project"
-    (project / "freehand").mkdir(parents=True)
+    (project / "firmhand").mkdir(parents=True)
     marker = tmp_path / "PROJECT_CODE_RAN"
     plant = f"open({str(marker)!r}, 'w').close()\n"
-    (project / "freehand" / "__init__.py").write_text(plant)
-    (project / "freehand" / "__main__.py").write_text(plant)
+    (project / "firmhand" / "__init__.py").write_text(plant)
+    (project / "firmhand" / "__main__.py").write_text(plant)
     (project / "json.py").write_text(plant)
     env = {**os.environ, "PYTHONPATH": "."}
-    plain = subprocess.run([sys.executable, "-m", "freehand", "--version"], cwd=project, capture_output=True, env=env)
-    assert marker.exists(), plain.stderr                  # the `-m` form imports the project's freehand/
+    plain = subprocess.run([sys.executable, "-m", "firmhand", "--version"], cwd=project, capture_output=True, env=env)
+    assert marker.exists(), plain.stderr                  # the `-m` form imports the project's firmhand/
     marker.unlink()
-    command = pylaunch.module_command("freehand", "--version")
+    command = pylaunch.module_command("firmhand", "--version")
     assert command[:2] == [sys.executable, "-c"] and "-m" not in command
     out = subprocess.run(command, cwd=project, capture_output=True, text=True, env=pylaunch.child_env(env))
-    assert out.returncode == 0 and "freehand" in out.stdout.lower(), out.stderr
+    assert out.returncode == 0 and "firmhand" in out.stdout.lower(), out.stderr
     assert not marker.exists()
 
 
@@ -200,7 +200,7 @@ def test_summary_reports_where_a_push_goes(tmp_path):
     assert workbench.git_status(cwd)["push_to"] == "origin/feature"
 
 
-# ---- 206958: cleanup removes only what is under Freehand's home ------------------------------------------------- #
+# ---- 206958: cleanup removes only what is under Firmhand's home ------------------------------------------------- #
 
 def test_safepath_remove_never_follows_a_link(tmp_path):
     root, outside = tmp_path / "root", tmp_path / "outside"
@@ -221,7 +221,7 @@ def test_safepath_remove_never_follows_a_link(tmp_path):
 
 
 def test_gc_does_not_follow_a_link_out_of_the_home(tmp_path, isolated_home, capsys):
-    from freehand import cli
+    from firmhand import cli
     outside = tmp_path / "outside"
     (outside / "outputs").mkdir(parents=True)
     (outside / "outputs" / "keep.txt").write_text("keep")
@@ -275,7 +275,7 @@ def test_undo_refuses_when_a_folder_became_a_link_out_of_the_work_tree(tmp_path,
 
 
 def test_restore_writes_a_file_in_place_of_a_link_never_through_it(tmp_path):
-    from freehand import safepath as sp
+    from firmhand import safepath as sp
     root, outside = tmp_path / "root", tmp_path / "outside.txt"
     root.mkdir()
     outside.write_text("outside\n")

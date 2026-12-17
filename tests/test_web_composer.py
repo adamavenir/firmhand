@@ -7,7 +7,7 @@ import pytest
 
 import browser_ui as ui
 import test_web_timeline as timeline
-from freehand import session
+from firmhand import session
 
 page = timeline.page
 
@@ -155,14 +155,14 @@ def test_the_pen_reads_outlines_itself_as_the_browser_measures_them(page):
           const p = document.createElementNS(ns, 'path');
           p.setAttribute('d', d);
           svg.append(p);
-          const pts = freehandOutline(d, .5), L = p.getTotalLength();
+          const pts = firmhandOutline(d, .5), L = p.getTotalLength();
           return Math.max(...pts.map((q, i) => {
             const r = p.getPointAtLength(i * L / pts.length);
             return Math.hypot(r.x - q[0], r.y - q[1]);
           }));
         }));
         const start = performance.now();
-        outlines.forEach(d => freehandOutline(d, .35));
+        outlines.forEach(d => firmhandOutline(d, .35));
         svg.remove();
         return {worst, ms: performance.now() - start, count: outlines.length};
       })""")
@@ -241,7 +241,7 @@ def test_composer_sends_explicit_intent_and_keeps_old_backend_steering(page, mod
 
 @pytest.fixture()
 def queued_session(page, tmp_path, monkeypatch):
-    from freehand.control import Controller
+    from firmhand.control import Controller
 
     session.set_trust(tmp_path, True)
     controllers = []

@@ -8,7 +8,7 @@ import pytest
 from prompt_toolkit.document import Document
 
 from fakes import FakeResponses, say
-from freehand import inputs, session
+from firmhand import inputs, session
 from repl_driver import Driver, wait_until
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32

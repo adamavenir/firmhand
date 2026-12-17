@@ -18,7 +18,7 @@ import pytest
 from fake_providers import FakeAnthropic, FakeChat, text
 from fake_ws import GUID, FakeResponsesWS, _frame, _read_frame
 from fakes import FakeResponses, load_runtime, make_session, say, transcript
-from freehand.runtime import providers
+from firmhand.runtime import providers
 
 PING = b'event: ping\ndata: {"type": "ping"}\n\n'
 COMMENT = b": keep-alive\n\n"

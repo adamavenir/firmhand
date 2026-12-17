@@ -31,7 +31,7 @@ def glob_report():
 
 
 def lock(*paths):
-    return {'packages': {'': {'name': 'freehand-desktop'}, **{path: {'version': v} for path, v in paths}}}
+    return {'packages': {'': {'name': 'firmhand-desktop'}, **{path: {'version': v} for path, v in paths}}}
 
 
 def test_reviewed_glob_7_passes_through_its_dependents():

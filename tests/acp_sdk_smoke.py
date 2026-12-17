@@ -1,7 +1,7 @@
 """Independent ACP 0.8.1 SDK check; run with `uv run --with agent-client-protocol==0.8.1 python tests/acp_sdk_smoke.py`.
 
-This is deliberately outside pytest collection: the SDK is not a Freehand production or test-suite dependency.
-All model requests are sent to the offline fixture in a temporary FREEHAND_HOME.
+This is deliberately outside pytest collection: the SDK is not a Firmhand production or test-suite dependency.
+All model requests are sent to the offline fixture in a temporary FIRMHAND_HOME.
 """
 from __future__ import annotations
 
@@ -33,8 +33,8 @@ class DemoClient(Client):
 
 
 async def check(root: Path):
-    from freehand import session
-    os.environ["FREEHAND_HOME"] = str(root / "home")
+    from firmhand import session
+    os.environ["FIRMHAND_HOME"] = str(root / "home")
     work = root / "work"
     work.mkdir()
     srv = FakeResponses([[say("SDK connected")],
@@ -42,10 +42,10 @@ async def check(root: Path):
                          [say("SDK resumed")]])
     session.write_settings({"api_base": srv.url, "model": "offline", "auth": "none", "session_titles": "off"})
     env = {k: v for k, v in os.environ.items()
-           if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
+           if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FIRMHAND_SESSION"))}
     client = DemoClient()
     try:
-        async with spawn_agent_process(client, sys.executable, "-m", "freehand", "acp", env=env) as (agent, _):
+        async with spawn_agent_process(client, sys.executable, "-m", "firmhand", "acp", env=env) as (agent, _):
             hello = await agent.initialize(protocol_version=PROTOCOL_VERSION)
             assert hello.protocol_version == 1 and hello.agent_capabilities.load_session
             opened = await agent.new_session(cwd=str(work), mcp_servers=[])
@@ -58,7 +58,7 @@ async def check(root: Path):
             assert (await asyncio.wait_for(pending, 5)).stop_reason == "cancelled"
             assert not (work / "should-not-exist").exists()
         client = DemoClient()
-        async with spawn_agent_process(client, sys.executable, "-m", "freehand", "acp", env=env) as (agent, _):
+        async with spawn_agent_process(client, sys.executable, "-m", "firmhand", "acp", env=env) as (agent, _):
             await agent.initialize(protocol_version=PROTOCOL_VERSION)
             await agent.load_session(cwd=str(work), session_id=sid, mcp_servers=[])
             await asyncio.wait_for(client.replayed.wait(), 5)
@@ -70,5 +70,5 @@ async def check(root: Path):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="freehand-acp-sdk-") as temp:
+    with tempfile.TemporaryDirectory(prefix="firmhand-acp-sdk-") as temp:
         asyncio.run(asyncio.wait_for(check(Path(temp)), 30))

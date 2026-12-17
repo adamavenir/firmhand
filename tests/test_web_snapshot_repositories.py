@@ -20,7 +20,7 @@ def open_changes(page):
 
 
 def set_language(page, language):
-    page.eval(f"freehandLanguage({json.dumps(language)})")
+    page.eval(f"firmhandLanguage({json.dumps(language)})")
 
 
 @pytest.mark.parametrize("language", ["en", "zh"])

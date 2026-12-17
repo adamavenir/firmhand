@@ -23,8 +23,8 @@ from rich.console import Console
 from rich.text import Text
 
 from fakes import FakeResponses, call, say
-from freehand import inputs, session, style, tui, ui
-from freehand.runtime import agent as runtime
+from firmhand import inputs, session, style, tui, ui
+from firmhand.runtime import agent as runtime
 from repl_driver import Driver, wait_until
 
 DARK = style.PALETTES["dark"]
@@ -243,9 +243,9 @@ def test_a_refused_key_is_fixed_with_login_in_the_terminal(tmp_path):
     a = runtime.Agent(session.create(tmp_path, interactive=True))
     a.start()
     err = runtime.ModelError(401, json.dumps({"error": {"message": "bad key"}}))
-    assert "`freehand login`" in a.failure_text(err)
+    assert "`firmhand login`" in a.failure_text(err)
     a.login_hint = "/login"
-    assert "/login" in a.failure_text(err) and "freehand login" not in a.failure_text(err)
+    assert "/login" in a.failure_text(err) and "firmhand login" not in a.failure_text(err)
 
 
 # ---- 5. a resumed session -------------------------------------------------------------------------------------------
@@ -333,7 +333,7 @@ def test_new_starts_on_a_clean_page_and_keeps_this_processes_model_and_effort(tm
         cfg = drv.app.agent.cfg
         assert cfg["reasoning_effort"] == "low" and cfg["model"] == "fake-small"
         after = drv.out.split("› /new", 1)[1]
-        assert "─" * 50 in after and "Freehand" in after                         # a rule, then the welcome
+        assert "─" * 50 in after and "Firmhand" in after                         # a rule, then the welcome
         drv.quit()
     finally:
         srv.close()
@@ -405,7 +405,7 @@ def test_esc_leaves_the_key_question_at_once():
 def test_status_names_the_key_in_use_the_way_the_credentials_list_does(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("GATEWAY_KEY", raising=False)
-    from freehand.runtime import auth
+    from firmhand.runtime import auth
     auth.Store().set_api_key("GATEWAY_KEY", "sk-gw-test")
     auth.Store().set_api_key("ANTHROPIC_API_KEY", "sk-ant-test")
     d = session.create(tmp_path, interactive=True, overrides={
@@ -766,14 +766,14 @@ def test_resume_lists_this_folder_then_every_folder_and_renames_and_deletes(tmp_
 
 
 def test_commands_of_your_own_are_in_the_menu_and_send_their_text(tmp_path):
-    from freehand.runtime import auth
+    from firmhand.runtime import auth
     (auth.home() / "commands").mkdir(parents=True)
     (auth.home() / "commands" / "explain.md").write_text("---\ndescription: explain a file\n---\n"
                                                          "Explain $ARGUMENTS to me simply.\n")
     srv, drv = started(tmp_path, [[say("ok")], [say("reviewed")]])
     try:
         menu = drv.app.menu_commands()
-        assert list(menu)[:len(ui.COMMANDS)] == list(ui.COMMANDS)           # Freehand's own first
+        assert list(menu)[:len(ui.COMMANDS)] == list(ui.COMMANDS)           # Firmhand's own first
         assert menu["/explain"] == "explain a file" and "/review" in menu and "/init" in menu
         drv.turn("/explain main.py")
         assert "Explain main.py to me simply." in json.dumps(srv.requests[0]["input"])

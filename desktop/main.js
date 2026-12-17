@@ -1,10 +1,10 @@
-// Freehand's desktop app: a window around `freehand web`.
+// Firmhand's desktop app: a window around `firmhand web`.
 //
 // The shell has no agent logic. It asks the bundled (or development) CLI for the browser interface's server running
-// in the background (`freehand web --background`, which starts one when there is none), and shows its page. The
+// in the background (`firmhand web --background`, which starts one when there is none), and shows its page. The
 // server outlives the app: quitting it, or closing its window, leaves running turns running, and opening it again
 // shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
-// ~/.freehand.
+// ~/.firmhand.
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeImage, nativeTheme, screen } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -14,8 +14,8 @@ const path = require("node:path");
 const ICON = path.join(__dirname, "build", "icon.png");
 // macOS draws an icon as it is given, so the Dock's has the margin every Mac icon has; the full one would look large
 const DOCK_ICON = path.join(__dirname, "build", "icon-mac.png");
-const DEVELOPMENT = !app.isPackaged || Boolean(require("./package.json").freehandDevelopment);
-const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, report, quit: for checking a build
+const DEVELOPMENT = !app.isPackaged || Boolean(require("./package.json").firmhandDevelopment);
+const SMOKE = process.env.FIRMHAND_DESKTOP_SMOKE === "1";   // load the page, report, quit: for checking a build
 const recovery = require("./recovery");
 const { createNotices } = require("./notice");
 const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
@@ -26,22 +26,22 @@ let address = null;                                   // the page's address, tok
 let allowedOrigin = null;                             // updated whenever keepServer starts a server on a new port
 
 // An app started from the Finder or a launcher does not get the shell's PATH, so the usual install locations are
-// looked at too. FREEHAND_BIN names the command outright.
-function findFreehand() {
-  if (process.env.FREEHAND_BIN) return process.env.FREEHAND_BIN;
+// looked at too. FIRMHAND_BIN names the command outright.
+function findFirmhand() {
+  if (process.env.FIRMHAND_BIN) return process.env.FIRMHAND_BIN;
   if (!app.isPackaged) {
     const local = path.join(__dirname, "..", ".venv", process.platform === "win32" ? "Scripts" : "bin",
-      process.platform === "win32" ? "freehand.exe" : "freehand");
+      process.platform === "win32" ? "firmhand.exe" : "firmhand");
     try { fs.accessSync(local, fs.constants.X_OK); return local; } catch { /* use the installed CLI */ }
   }
-  const bundled = path.join(process.resourcesPath || __dirname, "freehand", "freehand");
+  const bundled = path.join(process.resourcesPath || __dirname, "firmhand", "firmhand");
   try { fs.accessSync(bundled, fs.constants.X_OK); return bundled; } catch { /* development checkout */ }
   const chosen = readState().cli;
   if (chosen) { try { fs.accessSync(chosen, fs.constants.X_OK); return chosen; } catch { /* moved */ } }
   const dirs = [...(process.env.PATH || "").split(path.delimiter), path.join(os.homedir(), ".local", "bin"),
                 "/opt/homebrew/bin", "/usr/local/bin"];
   for (const dir of dirs) {
-    const candidate = path.join(dir, "freehand");
+    const candidate = path.join(dir, "firmhand");
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
@@ -106,7 +106,7 @@ function startServer(bin) {
           throw new Error("The CLI returned an invalid local service address.");
         resolve({ url: url.href, stale: server.stale === true });
       } catch {
-        reject(new Error(err.trim() || `freehand web --background exited with status ${code}`));
+        reject(new Error(err.trim() || `firmhand web --background exited with status ${code}`));
       }
     });
   });
@@ -214,7 +214,7 @@ function createWindow(url) {
     width: bounds.width || 1280, height: bounds.height || 860, x: bounds.x, y: bounds.y, minWidth: 420,
     // shown once the page has drawn its first frame, never as an empty window first; until then, and while it is
     // resized, the window is the colour of the system's appearance
-    minHeight: 480, show: false, title: "Freehand", icon: ICON,
+    minHeight: 480, show: false, title: "Firmhand", icon: ICON,
     backgroundColor: nativeTheme?.shouldUseDarkColors ? "#0f0f11" : "#ffffff",
     // on macOS the page draws its own top edge and the window's buttons sit in the sidebar
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
@@ -223,7 +223,7 @@ function createWindow(url) {
   });
   if (!app.isPackaged) {
     require("./development").install(win.webContents.session,
-      path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
+      path.join(__dirname, "..", "src", "firmhand", "web"), () => allowedOrigin);
   }
   win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
   win.on("focus", () => {
@@ -232,7 +232,7 @@ function createWindow(url) {
     if (app.dock) app.dock.setBadge("");
     win.flashFrame(false);
   });
-  // The window shows Freehand's own page and nothing else: links the model writes open in the browser.
+  // The window shows Firmhand's own page and nothing else: links the model writes open in the browser.
   win.webContents.setWindowOpenHandler(({ url: target }) => {
     if (/^https?:\/\//.test(target)) shell.openExternal(target);
     return { action: "deny" };
@@ -252,13 +252,13 @@ function createWindow(url) {
         "? resolve() : setTimeout(check, 100); check();})");
       const report = await win.webContents.executeJavaScript(
         "({title: document.title, page: Boolean(document.getElementById('app')), " +
-        "bridge: typeof window.freehandDesktop?.pickFolder, about: document.getElementById('about')?.textContent, " +
+        "bridge: typeof window.firmhandDesktop?.pickFolder, about: document.getElementById('about')?.textContent, " +
         "headerButtons: document.querySelectorAll('.head-tools > button').length, " +
         "workspaceOverview: Boolean(document.querySelector('.workspace-menu.icon')), " +
         "ready: typeof view !== 'undefined' && Boolean(view.overview), " +
         "signedIn: !location.search.includes('token=')})");
-      if (process.env.FREEHAND_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
-        fs.writeFileSync(process.env.FREEHAND_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
+      if (process.env.FIRMHAND_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
+        fs.writeFileSync(process.env.FIRMHAND_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
       }
       console.log(JSON.stringify(report));
       app.exit(report.page && report.ready && report.bridge === "function" ? 0 : 1);
@@ -296,7 +296,7 @@ ipcMain.on("focus", (event) => {                     // a notification of the pa
   win.show();
   win.focus();
 });
-// A turn ended out of sight, with notifications on: Freehand's own card (notice.js), which needs no signature.
+// A turn ended out of sight, with notifications on: Firmhand's own card (notice.js), which needs no signature.
 const notices = createNotices({ BrowserWindow, screen, platform: process.platform, onOpen(id) {
   if (!win) return;
   if (win.isMinimized()) win.restore();
@@ -307,7 +307,7 @@ const notices = createNotices({ BrowserWindow, screen, platform: process.platfor
 ipcMain.on("notify", (event, title, body, id, look) => {
   if (!trusted(event) || !win || win.isFocused()) return;
   look = look && typeof look === "object" ? look : {};
-  void notices.show({ title: String(title || "Freehand").slice(0, 200), body: String(body || "").slice(0, 500),
+  void notices.show({ title: String(title || "Firmhand").slice(0, 200), body: String(body || "").slice(0, 500),
                       id: String(id || ""), ok: Boolean(look.ok), dark: Boolean(look.dark),
                       lang: String(look.lang || "en").slice(0, 16) });
 });
@@ -322,7 +322,7 @@ ipcMain.on("attention", (event) => {                 // a turn ended while the p
 
 // A check of a build is an app of its own: with the app's folder it would find the open app's lock and quit at once,
 // reporting nothing, as if it had passed (and bring the open app's window forward).
-if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freehand-smoke-")));
+if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "firmhand-smoke-")));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -366,7 +366,7 @@ async function restartService(stop = true, bin = serviceBin) {
     const hash = win ? new URL(win.webContents.getURL()).hash : readState().session || "";
     if (win) await win.webContents.executeJavaScript(
       "keepDraft(); saveDrafts(); document.body.inert = true; notice('Reconnecting to the local service…'); " +
-      "window.freehandStorage?.flush()");
+      "window.firmhandStorage?.flush()");
     if (stop && address) {
       await callService("/api/shutdown", {});
       await new Promise((resolve) => setTimeout(resolve, 750));
@@ -390,7 +390,7 @@ async function restartService(stop = true, bin = serviceBin) {
 async function launchWithRecovery() {
   let error = "";
   while (true) {
-    serviceBin = findFreehand();
+    serviceBin = findFirmhand();
     if (serviceBin) {
       try {
         const server = await startServer(serviceBin);
@@ -402,17 +402,17 @@ async function launchWithRecovery() {
         if (!DEVELOPMENT && !SMOKE) setTimeout(() => checkUpdates(), 15000);
         return;
       } catch (failure) { error = failure.message; }
-    } else error = "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI for development.";
-    const answer = await dialog.showMessageBox({ type: "error", title: "Freehand recovery",
+    } else error = "The bundled CLI is missing. Reinstall Firmhand, or choose an existing CLI for development.";
+    const answer = await dialog.showMessageBox({ type: "error", title: "Firmhand recovery",
       message: "The local service could not start",
       detail: error + "\n\nConversations and credentials were not removed.",
       buttons: ["Retry", "Choose CLI…", "Open data folder", "Installation help", "Quit"], defaultId: 0, cancelId: 4 });
     if (answer.response === 4) { app.quit(); return; }
     if (answer.response === 1) {
-      const chosen = await dialog.showOpenDialog({ title: "Choose the freehand executable", properties: ["openFile"] });
+      const chosen = await dialog.showOpenDialog({ title: "Choose the firmhand executable", properties: ["openFile"] });
       if (!chosen.canceled && chosen.filePaths[0]) remember({ cli: chosen.filePaths[0] });
     }
-    if (answer.response === 2) await shell.openPath(process.env.FREEHAND_HOME || path.join(os.homedir(), ".freehand"));
+    if (answer.response === 2) await shell.openPath(process.env.FIRMHAND_HOME || path.join(os.homedir(), ".firmhand"));
     if (answer.response === 3) await dialog.showMessageBox({ type: "info", message: "Development installation",
       detail: "Released builds include the CLI. For a source checkout, install it with:\n\n" + INSTALL });
   }
@@ -460,14 +460,14 @@ async function checkUpdates() {
     }
     const { createUpdates, prepareMacInstall } = require("./updates");
     installedUpdates = createUpdates({ currentVersion: app.getVersion(),
-      channel: metadata.freehandUpdateChannel, macSigned: metadata.freehandMacSigned === true,
+      channel: metadata.firmhandUpdateChannel, macSigned: metadata.firmhandMacSigned === true,
       platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, packageType,
       getUpdater: () => require("electron-updater").autoUpdater,
       showDialog: (options) => dialog.showMessageBox(win, options), openExternal: (url) => shell.openExternal(url),
       callService, prepareInstall: () => prepareMacInstall(require("electron").autoUpdater),
       recoverService: () => restartService(false), saveDrafts: async () => {
         if (!win || win.isDestroyed()) throw new Error("No window to save");
-        await win.webContents.executeJavaScript("keepDraft(); saveDrafts(); window.freehandStorage?.flush()");
+        await win.webContents.executeJavaScript("keepDraft(); saveDrafts(); window.firmhandStorage?.flush()");
       },
     });
   }

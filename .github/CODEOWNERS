@@ -1,7 +1,7 @@
 # Model-facing and benchmark-sensitive runtime core
-/src/freehand/prompt.md @ClarenceStark
-/src/freehand/runtime/ @ClarenceStark
-/src/freehand/integrations/harbor.py @ClarenceStark
+/src/firmhand/prompt.md @ClarenceStark
+/src/firmhand/runtime/ @ClarenceStark
+/src/firmhand/integrations/harbor.py @ClarenceStark
 
 # CI, release pipelines, installers, and packaging supply chain
 /.github/ @ClarenceStark

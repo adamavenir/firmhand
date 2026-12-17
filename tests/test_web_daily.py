@@ -6,8 +6,8 @@ import json
 import pytest
 
 from browser_ui import click, key, review_screenshots
-from freehand import inputs
-from freehand.control import ControlError
+from firmhand import inputs
+from firmhand.control import ControlError
 import test_web_e2e as e2e
 import test_workbench as wb
 from test_no_project import record
@@ -126,11 +126,11 @@ def test_hiding_a_loading_terminal_keeps_it_hidden_and_preserves_focus(daily, st
 
 def test_repeated_terminal_open_does_not_create_multiple_shells(daily):
     terminal_requests(daily)
-    daily.eval("freehandPanels.terminal.show(); freehandPanels.terminal.show(); void freehandPanels.terminal.show()")
+    daily.eval("firmhandPanels.terminal.show(); firmhandPanels.terminal.show(); void firmhandPanels.terminal.show()")
     assert daily.eval("held.filter(r => !r.body).length") == 1
     daily.eval("held[0].resolve({items: []})")
     daily.wait_for("held.some(r => r.body?.action === 'start')")
-    daily.eval("void freehandPanels.terminal.show()")
+    daily.eval("void firmhandPanels.terminal.show()")
     assert daily.eval("held.filter(r => r.body?.action === 'start').length") == 1
     assert daily.eval("held.filter(r => !r.body).length") == 1
 
@@ -178,7 +178,7 @@ def test_hidden_sidebar_is_not_keyboard_reachable_and_escape_closes_the_top_laye
 
 def test_native_shortcuts_respect_the_same_modal_boundary_as_page_keys(client, chrome_page):
     chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {"source":
-        "window.freehandDesktop = {platform: 'linux', onCommand: fn => window.nativeCommand = fn};"})
+        "window.firmhandDesktop = {platform: 'linux', onCommand: fn => window.nativeCommand = fn};"})
     sid = wb.create(client)
     start(chrome_page, client, sid)
     key(chrome_page, ",", 2)
@@ -278,10 +278,10 @@ def test_settings_does_not_disable_the_files_panel_and_can_be_reopened(daily, cl
     folder = client.hub.cwd / "daily-folder"
     folder.mkdir()
     (folder / "daily.txt").write_text("File panel still works after Settings")
-    daily.eval("freehandPanels.openPanel('files')")
+    daily.eval("firmhandPanels.openPanel('files')")
     daily.wait_for("Boolean(document.querySelector('.file-name'))")
     for _ in range(2 if after_settings == "reopen" else 1):
-        daily.eval("void freehandWorkbench.open('appearance')")
+        daily.eval("void firmhandWorkbench.open('appearance')")
         daily.wait_for("dialog.open && Boolean(dialog.querySelector('.workbench select'))", timeout=3)
         click(daily, "[aria-label='Close settings']")
     click(daily, ".file-name")
@@ -298,11 +298,11 @@ def test_daily_round_trip_preserves_each_draft_and_attachment(client, chrome_pag
     page = chrome_page
     start(page, client, first)
     page.set_viewport(width, 800)
-    page.eval(f"keep('freehand.appearance', {{language:{json.dumps(language)}}}); freehandStorage.flush()")
+    page.eval(f"keep('firmhand.appearance', {{language:{json.dumps(language)}}}); firmhandStorage.flush()")
     page.eval("window.dailyReloadMarker = true")
     page.call("Page.reload")
     page.wait_for("!window.dailyReloadMarker && document.readyState === 'complete' && typeof view !== 'undefined'")
-    page.wait_for(f"view.session === {json.dumps(first)} && Boolean(view.state) && Boolean(window.freehandPanels)")
+    page.wait_for(f"view.session === {json.dumps(first)} && Boolean(view.state) && Boolean(window.firmhandPanels)")
     page.eval(f"applyTheme({json.dumps(theme)})")
     click(page, "#input")
     page.call("Input.insertText", {"text": "Alpha draft 草稿"})
@@ -347,7 +347,7 @@ def test_daily_round_trip_preserves_each_draft_and_attachment(client, chrome_pag
     assert page.eval("document.querySelector('.termdock').hidden && document.activeElement === input")
     switch(second, "Daily Beta")
     assert page.eval("input.value") == "Beta draft"
-    page.eval("keepDraft(); saveDrafts(); freehandStorage.flush()")
+    page.eval("keepDraft(); saveDrafts(); firmhandStorage.flush()")
     page.eval("window.dailyReloadMarker = true")
     page.call("Page.reload")
     page.wait_for("!window.dailyReloadMarker && document.readyState === 'complete' && typeof view !== 'undefined'")

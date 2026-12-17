@@ -121,7 +121,7 @@ def main():
     if sys.argv[1:] == ['chrome']:
         binary = prepare_chrome(os.environ['CHROME_BINARY'], os.environ['RUNNER_OS'], os.environ['RUNNER_TEMP'])
         with open(os.environ['GITHUB_ENV'], 'a') as output:
-            output.write(f'FREEHAND_CHROME={binary}\n')
+            output.write(f'FIRMHAND_CHROME={binary}\n')
         print(f'Test browser: {binary}')
         return 0
     if sys.argv[1:] == ['scope']:

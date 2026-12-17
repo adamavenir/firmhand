@@ -13,14 +13,14 @@ const { merge, publish, settings } = require("../desktop/scripts/release-updates
 const version = "0.2.0";
 const options = { version, channel: "preview", macSigned: false, commit: "a".repeat(40) };
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "freehand-updates-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "firmhand-updates-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const input = path.join(root, "input"), output = path.join(root, "output");
   const groups = [
-    ["Freehand-macos-15", "latest-mac.yml", ["Freehand-0.2.0-arm64-mac.zip", "Freehand-0.2.0-arm64.dmg"]],
-    ["Freehand-macos-15-intel", "latest-mac.yml", ["Freehand-0.2.0-mac.zip", "Freehand-0.2.0.dmg"]],
-    ["Freehand-ubuntu-24.04", "latest-linux.yml",
-      ["Freehand-0.2.0.AppImage", "freehand-desktop_0.2.0_amd64.deb", "freehand-desktop-0.2.0.x86_64.rpm"]],
+    ["Firmhand-macos-15", "latest-mac.yml", ["Firmhand-0.2.0-arm64-mac.zip", "Firmhand-0.2.0-arm64.dmg"]],
+    ["Firmhand-macos-15-intel", "latest-mac.yml", ["Firmhand-0.2.0-mac.zip", "Firmhand-0.2.0.dmg"]],
+    ["Firmhand-ubuntu-24.04", "latest-linux.yml",
+      ["Firmhand-0.2.0.AppImage", "firmhand-desktop_0.2.0_amd64.deb", "firmhand-desktop-0.2.0.x86_64.rpm"]],
   ];
   for (const [directory, manifest, names] of groups) {
     const dir = path.join(input, directory);
@@ -33,7 +33,7 @@ function fixture(t) {
     });
     fs.writeFileSync(path.join(dir, manifest), yaml.dump({ version, files, releaseDate: "2026-12-03T00:00:00.000Z" }));
   }
-  return { input, output, manifest: path.join(input, "Freehand-macos-15/latest-mac.yml") };
+  return { input, output, manifest: path.join(input, "Firmhand-macos-15/latest-mac.yml") };
 }
 
 test("merged manifests select the correct Mac zip and Linux package in the real updater", async (t) => {
@@ -41,10 +41,10 @@ test("merged manifests select the correct Mac zip and Linux package in the real 
   await merge(f.input, f.output, options);
   const base = new URL("https://github.com/microsoft/FreeHand/releases/download/v0.2.0/");
   const info = parseUpdateInfo(fs.readFileSync(path.join(f.output, "latest-mac.yml"), "utf8"));
-  assert.equal(info.freehandMacSigned, false);
-  assert.equal(info.freehandUpdateChannel, "preview");
+  assert.equal(info.firmhandMacSigned, false);
+  assert.equal(info.firmhandUpdateChannel, "preview");
   assert.equal(info.files.length, 4);
-  assert.equal(info.path, "Freehand-0.2.0-mac.zip");
+  assert.equal(info.path, "Firmhand-0.2.0-mac.zip");
   const files = resolveFiles(info, base);
   for (const [arm, suffix] of [[true, "-arm64-mac.zip"], [false, "0.2.0-mac.zip"]]) {
     const selected = findFile(MacUpdater.filterFilesForArch(files, arm), "zip", ["dmg", "pkg"]);
@@ -75,15 +75,15 @@ for (const corruption of ["version", "sha512", "size", "missing-arch", "missing-
     if (corruption === "url") info.files[0].url = "https://example.invalid/asset.zip";
     if (corruption === "minimumSystemVersion") info.minimumSystemVersion = "99.0.0";
     fs.writeFileSync(f.manifest, yaml.dump(info));
-    if (corruption === "missing-arch") fs.rmSync(path.join(f.input, "Freehand-macos-15-intel"), { recursive: true });
+    if (corruption === "missing-arch") fs.rmSync(path.join(f.input, "Firmhand-macos-15-intel"), { recursive: true });
     if (corruption === "missing-deb") {
-      fs.unlinkSync(path.join(f.input, "Freehand-ubuntu-24.04/freehand-desktop_0.2.0_amd64.deb"));
+      fs.unlinkSync(path.join(f.input, "Firmhand-ubuntu-24.04/firmhand-desktop_0.2.0_amd64.deb"));
     }
     if (corruption === "missing-rpm") {
-      fs.unlinkSync(path.join(f.input, "Freehand-ubuntu-24.04/freehand-desktop-0.2.0.x86_64.rpm"));
+      fs.unlinkSync(path.join(f.input, "Firmhand-ubuntu-24.04/firmhand-desktop-0.2.0.x86_64.rpm"));
     }
     if (corruption === "missing-blockmap") {
-      fs.unlinkSync(path.join(f.input, "Freehand-macos-15/Freehand-0.2.0-arm64-mac.zip.blockmap"));
+      fs.unlinkSync(path.join(f.input, "Firmhand-macos-15/Firmhand-0.2.0-arm64-mac.zip.blockmap"));
     }
     await assert.rejects(merge(f.input, f.output, options));
     assert.equal(fs.existsSync(f.output), false);
@@ -97,7 +97,7 @@ test("stable releases require signed builds and stable SemVer", async (t) => {
   assert.throws(() => settings(version, "preview", "true"));
   const f = fixture(t);
   await merge(f.input, f.output, { ...options, channel: "stable", macSigned: true });
-  assert.equal(yaml.load(fs.readFileSync(path.join(f.output, "latest-mac.yml"), "utf8")).freehandMacSigned, true);
+  assert.equal(yaml.load(fs.readFileSync(path.join(f.output, "latest-mac.yml"), "utf8")).firmhandMacSigned, true);
 });
 
 function github(releases = [], ref = null, annotated = null) {
@@ -120,7 +120,7 @@ test("publishing creates exactly one preview draft for the selected commit", asy
   assert.ok(args.includes("--draft")); assert.ok(args.includes("--prerelease"));
   assert.ok(args.includes(options.commit)); assert.ok(!args.includes("--clobber"));
   assert.equal(args.filter((arg) => arg.endsWith("latest-mac.yml")).length, 1);
-  assert.equal(args.filter((arg) => arg.endsWith("freehand-desktop-0.2.0.x86_64.rpm")).length, 1);
+  assert.equal(args.filter((arg) => arg.endsWith("firmhand-desktop-0.2.0.x86_64.rpm")).length, 1);
 });
 
 for (const draft of [true, false]) {

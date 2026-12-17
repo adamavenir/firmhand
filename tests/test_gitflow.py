@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from freehand import gitflow, session
+from firmhand import gitflow, session
 from repl_driver import wait_until
 from test_server import Client
 from test_workbench import create, get, git, post
@@ -178,7 +178,7 @@ def test_one_file_is_put_back_and_the_rest_stay(client):
 
 
 def test_an_unreadable_checkpoint_is_explained_not_dumped(client, monkeypatch):
-    from freehand.snapshots import SnapshotError, Snapshots
+    from firmhand.snapshots import SnapshotError, Snapshots
     sid = create(client)
     c = client.hub.controller(sid)
     c.snaps.checkpoint("turn")
@@ -192,7 +192,7 @@ def test_an_unreadable_checkpoint_is_explained_not_dumped(client, monkeypatch):
 
 
 def test_push_rejects_leading_dash_branch_name(client):
-    from freehand.workbench import WorkbenchError
+    from firmhand.workbench import WorkbenchError
     cwd = client.hub.cwd
     repo(cwd)
     evil = cwd / "evil.sh"

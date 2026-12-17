@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from freehand import mcp
+from firmhand import mcp
 
 
 def test_unicode_home_uses_the_short_socket_fallback(monkeypatch):
@@ -17,7 +17,7 @@ def test_unicode_home_uses_the_short_socket_fallback(monkeypatch):
 
 
 def test_short_ascii_home_keeps_its_private_socket_directory(monkeypatch):
-    monkeypatch.setattr(mcp.auth, "home", lambda: Path("/home/test/.freehand"))
+    monkeypatch.setattr(mcp.auth, "home", lambda: Path("/home/test/.firmhand"))
     monkeypatch.setattr(Path, "mkdir", lambda *args, **kwargs: None)
     path = mcp._socket_path("server", {"command": "fake"})
-    assert path.parent == Path("/home/test/.freehand/mcp")
+    assert path.parent == Path("/home/test/.firmhand/mcp")
