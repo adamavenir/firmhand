@@ -9,7 +9,7 @@ import time
 import pytest
 
 from fake_providers import FakeAnthropic, text, tool_use
-from fakes import FakeResponses, call, load_runtime, make_session, meta, say, transcript
+from fakes import FakeResponses, call, load_runtime, make_session, meta, say, transcript, shell_script
 
 PRICES = {"input": 1e-5, "cached_input": 1e-6, "cache_write": 1.25e-5, "output": 5e-5}
 
@@ -40,7 +40,8 @@ def same_but_for_the_reply(body):
 
 
 def test_a_long_command_keeps_the_cache_warm_with_the_last_request_and_no_reply(tmp_path, monkeypatch):
-    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="sleep 1.4; echo ready")], [text("done")]])
+    source = shell_script("sleep 1.4; echo ready")
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("mlld", 1, source=source)], [text("done")]])
     assert len(srv.requests) == 2 and len(srv.keepalives) >= 2            # the script was not consumed by keep-alives
     for ping in srv.keepalives:
         # tools, thinking, effort and messages exactly as cached: any difference would write the context again
@@ -58,15 +59,16 @@ def test_a_long_command_keeps_the_cache_warm_with_the_last_request_and_no_reply(
 
 
 def test_no_keepalive_for_a_short_command_or_when_turned_off(tmp_path, monkeypatch):
-    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="echo quick")], [text("done")]])
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("mlld", 1, source="run cmd { echo quick }")], [text("done")]])
     assert srv.keepalives == [] and "cache_keepalives" not in meta(h)
-    srv, h = run(tmp_path / "off", monkeypatch, [[tool_use("bash", 1, command="sleep 0.8")], [text("done")]],
+    srv, h = run(tmp_path / "off", monkeypatch, [[tool_use("mlld", 1, source="run cmd { sleep 0.8 }")], [text("done")]],
                  cache_keepalive_s=0)
     assert srv.keepalives == []
 
 
 def test_a_prompt_too_short_to_be_cached_is_not_refreshed_and_not_counted_as_a_miss(tmp_path, monkeypatch):
-    srv = FakeAnthropic([[tool_use("bash", 1, command="sleep 0.8")], [tool_use("bash", 2, command="sleep 0.8")],
+    srv = FakeAnthropic([[tool_use("mlld", 1, source="run cmd { sleep 0.8 }")],
+                         [tool_use("mlld", 2, source="run cmd { sleep 0.8 }")],
                          [text("done")]],
                         usage={"input_tokens": 900, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0})
 
@@ -74,7 +76,7 @@ def test_a_prompt_too_short_to_be_cached_is_not_refreshed_and_not_counted_as_a_m
 
     def grown(_body):                         # the second request is long enough: from here on there is a cache
         srv.usage = {"input_tokens": 100, "cache_creation_input_tokens": 4000, "cache_read_input_tokens": 0}
-        return [tool_use("bash", 2, command="sleep 0.8")]
+        return [tool_use("mlld", 2, source="run cmd { sleep 0.8 }")]
     srv.script[1] = grown
     try:
         h = claude(tmp_path, srv.url, monkeypatch)
@@ -87,7 +89,7 @@ def test_a_prompt_too_short_to_be_cached_is_not_refreshed_and_not_counted_as_a_m
 
 
 def test_a_provider_without_explicit_cache_lifetimes_is_left_alone(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="sleep 0.8")], [say("done")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { sleep 0.8 }")], [say("done")]])
     try:
         h = make_session(tmp_path, srv.url + "/v1", cache_keepalive_s=0.2)
         assert load_runtime(h).Agent(h).run() == 0
@@ -97,7 +99,7 @@ def test_a_provider_without_explicit_cache_lifetimes_is_left_alone(tmp_path):
 
 
 def test_refusal_disables_refresh_without_generating_a_token(tmp_path, monkeypatch):
-    srv = FakeAnthropic([[tool_use("bash", n, command="sleep 0.7")] for n in (1, 2)] + [[text("done")]])
+    srv = FakeAnthropic([[tool_use("mlld", n, source="run cmd { sleep 0.7 }")] for n in (1, 2)] + [[text("done")]])
     srv.refuse_empty = True
     try:
         h = claude(tmp_path, srv.url, monkeypatch)
@@ -111,7 +113,7 @@ def test_refusal_disables_refresh_without_generating_a_token(tmp_path, monkeypat
 
 @pytest.mark.parametrize("read", [0, 510])
 def test_a_miss_or_partial_rewrite_stops_refreshing(tmp_path, monkeypatch, read):
-    srv = FakeAnthropic([[tool_use("bash", 1, command="sleep 1.6")], [text("done")]])
+    srv = FakeAnthropic([[tool_use("mlld", 1, source="run cmd { sleep 1.6 }")], [text("done")]])
     srv.keepalive_usage = {"input_tokens": 0, "cache_creation_input_tokens": 1000 - read,
                            "cache_read_input_tokens": read}
     try:
@@ -127,14 +129,14 @@ def test_a_miss_or_partial_rewrite_stops_refreshing(tmp_path, monkeypatch, read)
 def test_stop_when_another_read_would_cost_more_than_the_savings(tmp_path, monkeypatch):
     # 900 cached tokens save $0.0018 on a write. One refresh costs $0.001045; a second would lose money.
     prices = {**PRICES, "cache_write": 3e-6}
-    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="sleep 1.1")], [text("done")]],
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("mlld", 1, source="run cmd { sleep 1.1 }")], [text("done")]],
                  pricing_per_token=prices)
     assert len(srv.keepalives) == 1
     assert meta(h)["cache_keepalive_cost_usd"] == pytest.approx(0.001045)
 
 
 def test_a_failed_keepalive_never_fails_the_command(tmp_path, monkeypatch):
-    srv = FakeAnthropic([[tool_use("bash", 1, command="sleep 1.2; echo fine")], [text("done")]])
+    srv = FakeAnthropic([[tool_use("mlld", 1, source=shell_script("sleep 1.2; echo fine"))], [text("done")]])
     srv.keepalive_error = (529, {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})
     try:
         h = claude(tmp_path, srv.url, monkeypatch)
@@ -148,7 +150,8 @@ def test_a_failed_keepalive_never_fails_the_command(tmp_path, monkeypatch):
 
 
 def test_the_timeout_still_kills_a_command_that_is_being_kept_warm(tmp_path, monkeypatch):
-    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="sleep 30", timeout_s=1)], [text("done")]],
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("mlld", 1, source="run cmd { sleep 30 }", timeout_s=1)],
+                         [text("done")]],
                  cache_keepalive_max=1)
     assert "[killed after 1s timeout]" in json.dumps(transcript(h))
     assert len(srv.keepalives) == 1                              # cache_keepalive_max
@@ -156,7 +159,7 @@ def test_the_timeout_still_kills_a_command_that_is_being_kept_warm(tmp_path, mon
 
 @pytest.mark.parametrize("age, expected", [(239.9, 1), (301, 0)])
 def test_default_interval_counts_generation_time(tmp_path, monkeypatch, age, expected):
-    srv = FakeAnthropic([[tool_use("bash", 1, command="sleep 0.6")], [text("done")]])
+    srv = FakeAnthropic([[tool_use("mlld", 1, source="run cmd { sleep 0.6 }")], [text("done")]])
     try:
         monkeypatch.setenv("FH_ANTHROPIC_KEY", "sk-ant-test")
         h = make_session(tmp_path, srv.url, provider="anthropic", api_key_env="FH_ANTHROPIC_KEY",
@@ -178,12 +181,12 @@ def test_default_interval_counts_generation_time(tmp_path, monkeypatch, age, exp
 @pytest.mark.parametrize("cfg", [{"model": "unknown-model", "pricing_per_token": None},
                                  {"max_cost_usd": 0.004}, {"max_cost_usd": 0.005}, {"cache_keepalive_max": 0}])
 def test_no_refresh_when_price_unknown_or_limit_reached(tmp_path, monkeypatch, cfg):
-    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="sleep 0.7")], [text("done")]], **cfg)
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("mlld", 1, source="run cmd { sleep 0.7 }")], [text("done")]], **cfg)
     assert not srv.keepalives
 
 
 def test_stop_refreshing_as_soon_as_cost_limit_reached(tmp_path, monkeypatch):
-    srv, h = run(tmp_path, monkeypatch, [[tool_use("bash", 1, command="sleep 1.2")]], max_cost_usd=0.00552)
+    srv, h = run(tmp_path, monkeypatch, [[tool_use("mlld", 1, source="run cmd { sleep 1.2 }")]], max_cost_usd=0.00552)
     assert len(srv.keepalives) == 1
     assert meta(h)["status"] == "stopped_max_cost"
 
@@ -191,7 +194,7 @@ def test_stop_refreshing_as_soon_as_cost_limit_reached(tmp_path, monkeypatch):
 @pytest.mark.parametrize("end", ["timeout", "cancel", "exit"])
 def test_stalled_refresh_does_not_hold_up_command(tmp_path, monkeypatch, end):
     cmd = "sleep 0.7" if end == "exit" else "sleep 1.5; echo late"
-    srv = FakeAnthropic([[tool_use("bash", 1, command=cmd, timeout_s=1)], [text("done")]])
+    srv = FakeAnthropic([[tool_use("mlld", 1, source=shell_script(cmd), timeout_s=1)], [text("done")]])
     h = claude(tmp_path, srv.url, monkeypatch, cache_keepalive_s=0.15)
     mod = load_runtime(h)
     agent = mod.Agent(h)

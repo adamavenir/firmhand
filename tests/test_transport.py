@@ -17,7 +17,7 @@ def finish_response(k=0):
 
 
 def test_requests_stream_and_share_one_prompt_cache_key(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="true")], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { true }")], [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url)
         assert load_runtime(h).Agent(h).run() == 0

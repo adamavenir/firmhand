@@ -441,8 +441,8 @@ class Controller:
         elif kind == "tool_start":
             self._turn_tools += 1
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})
-            if data["name"] == "mlld":
-                self.follow_output()
+            if data["name"] == "mlld" and data.get("output"):
+                self.follow_output(data["output"], data["args"]["source"])
         elif kind == "tool_end":
             if self.tail:
                 self.tail.set()
@@ -471,47 +471,27 @@ class Controller:
             self._said = ""
             self.emit({"type": kind, **data})
 
-    def follow_output(self) -> None:
-        """While a command runs, pass on what it prints. The runtime writes a command's output to a file of its own
-        as it comes; that file is read here, so the runtime does not have to know anybody is watching."""
-        out_dir = self.agent.out_dir
-        try:
-            before = set(os.listdir(out_dir))
-        except OSError:
-            return
+    def follow_output(self, path: str, source: str) -> None:
+        """Tail the runtime's output file, skipping the entire (possibly multiline) script header."""
         stop = self.tail = threading.Event()
 
         def read() -> None:
-            path, sent, skipped = None, 0, False
+            offset = len(f"$ {source}\n".encode())
+            sent = 0
             decoder = codecs.getincrementaldecoder("utf-8")("replace")
-            while sent < OUTPUT_MAX:
-                done = stop.wait(TAIL_EVERY_S)
-                if path is None:
-                    try:
-                        new = sorted(set(os.listdir(out_dir)) - before)
-                    except OSError:
-                        new = []
-                    path = out_dir / new[-1] if new else None
-                if path is not None:
-                    try:
-                        with open(path, "rb") as f:
-                            f.seek(decoder_pos[0])
-                            raw = f.read(OUTPUT_MAX * 4)
-                    except OSError:
-                        raw = b""
-                    decoder_pos[0] += len(raw)
-                    text = decoder.decode(raw)
-                    if not skipped and "\n" in text:       # the file's first line is the command itself
-                        text, skipped = text.split("\n", 1)[1], True
-                    elif not skipped:
-                        text = ""
-                    if text and not done:
-                        sent += len(text)
-                        self.emit({"type": "tool_output", "delta": text})
-                if done:
-                    return
+            while sent < OUTPUT_MAX and not stop.wait(TAIL_EVERY_S):
+                try:
+                    with open(path, "rb") as f:
+                        f.seek(offset)
+                        raw = f.read(OUTPUT_MAX * 4)
+                except OSError:
+                    continue
+                offset += len(raw)
+                text = decoder.decode(raw)
+                if text and not stop.is_set():
+                    sent += len(text)
+                    self.emit({"type": "tool_output", "delta": text})
 
-        decoder_pos = [0]
         threading.Thread(target=read, name="firmhand-tail", daemon=True).start()
 
     # ---- turns ---------------------------------------------------------------------------------------------------- #

@@ -1,6 +1,9 @@
 import argparse
 import hashlib
 import os
+import shutil
+import sys
+from pathlib import Path
 import warnings
 
 import pytest
@@ -20,6 +23,7 @@ def pytest_addoption(parser):
     parser.addoption("--suite", choices=("all", "core", "browser"), default="all",
                      help="Run all tests, non-browser tests, or real-browser tests")
     parser.addoption("--shard", type=shard, help="Run one deterministic shard, e.g. 1/3")
+    parser.addoption("--real-mlld", action="store_true", help="Run the tool fixtures with the installed mlld")
     parser.addoption("--require-browser", action="store_true", help="Fail instead of skipping missing browser tests")
 
 
@@ -93,3 +97,27 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setattr("firmhand.ui.WARM", False)
     monkeypatch.setattr("firmhand.ui._models_seen", {})
     return home
+
+
+@pytest.fixture(scope="session")
+def installed_mlld():
+    return shutil.which("mlld")
+
+
+@pytest.fixture(scope="session")
+def mlld_bin_dir(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("live-server")
+    server = folder / "mlld"
+    server.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("fake_mlld.py").read_text())
+    server.chmod(0o755)
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def offline_mlld(request, monkeypatch, mlld_bin_dir, installed_mlld):
+    # Subprocess tests (e.g. the container runner and ACP) need the same executable as in-process agents.
+    if request.config.getoption("--real-mlld"):
+        if not installed_mlld:
+            pytest.fail("--real-mlld requires mlld on PATH")
+    else:
+        monkeypatch.setenv("PATH", str(mlld_bin_dir) + os.pathsep + os.environ["PATH"])

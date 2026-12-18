@@ -9,7 +9,7 @@ import time
 from rich.console import Console
 from rich.text import Text
 
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 from firmhand import session, tui, ui
 from firmhand.inputs import FileIndex
 from repl_driver import Driver, wait_until
@@ -139,7 +139,7 @@ def test_esc_esc_clears_the_input_and_up_brings_it_back(tmp_path):
 
 
 def test_messages_a_stop_left_unsent_go_back_into_the_input_before_what_is_typed(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 30")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 30"))]])
     try:
         session.save_setting("api_base", srv.url)
         drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
@@ -164,7 +164,7 @@ def test_messages_a_stop_left_unsent_go_back_into_the_input_before_what_is_typed
 
 
 def test_up_on_an_empty_input_takes_back_a_queued_message_before_the_model_reads_it(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 3")], [say("done")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 3"))], [say("done")]])
     try:
         session.save_setting("api_base", srv.url)
         drv = Driver(session.create(tmp_path, interactive=True), tmp_path)

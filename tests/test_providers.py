@@ -20,7 +20,8 @@ def anthropic_session(tmp_path, url, monkeypatch, **cfg):
 
 # ---- Anthropic ---------------------------------------------------------------------------------------------------- #
 def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim(tmp_path, monkeypatch):
-    srv = FakeAnthropic([[thinking("Check the file first.", "sig-abc"), tool_use("bash", 1, command="echo hi")],
+    srv = FakeAnthropic([[thinking("Check the file first.", "sig-abc"),
+                          tool_use("mlld", 1, source="run cmd { echo hi }")],
                          [text("printed hi")]])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch)
@@ -37,17 +38,19 @@ def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim
     assert "To view an image, add it as an image block to " in body["system"]
     assert body["thinking"] == {"type": "adaptive"} and "fallbacks" not in body and "tool_choice" not in body
     assert body["output_config"] == {"effort": "high"} and body["cache_control"] == {"type": "ephemeral"}
-    assert [t["name"] for t in body["tools"]] == ["bash"]
-    bash = body["tools"][0]
-    assert bash["name"] == "bash" and bash["eager_input_streaming"] is True and "command" in bash["input_schema"]["properties"]
+    assert [t["name"] for t in body["tools"]] == ["mlld"]
+    mlld = body["tools"][0]
+    assert mlld["name"] == "mlld" and mlld["eager_input_streaming"] is True
+    assert "source" in mlld["input_schema"]["properties"]
 
     second = srv.requests[1]["messages"]
     assistant = second[1]
     assert assistant["role"] == "assistant"
     assert assistant["content"][0] == {"type": "thinking", "thinking": "Check the file first.", "signature": "sig-abc"}
-    assert assistant["content"][1]["type"] == "tool_use" and assistant["content"][1]["input"] == {"command": "echo hi"}
+    assert assistant["content"][1]["type"] == "tool_use"
+    assert assistant["content"][1]["input"] == {"source": "run cmd { echo hi }"}
     result = second[2]["content"][0]
-    assert result["type"] == "tool_result" and result["tool_use_id"] == "toolu_bash_1" and "hi" in result["content"]
+    assert result["type"] == "tool_result" and result["tool_use_id"] == "toolu_mlld_1" and "hi" in result["content"]
     assert second[3]["role"] == "system" and second[3]["content"].startswith("[harness] turn 1")   # Opus 5.5 takes it
     # a prompt-cache breakpoint where the first request ended; the transcript itself stays unmarked
     assert second[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
@@ -64,7 +67,8 @@ def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim
     "reasoning_effort does not support xhigh with this model",
 ])
 def test_rejected_effort_preserves_the_selection_and_earlier_thinking(tmp_path, monkeypatch, message):
-    srv = FakeAnthropic([[thinking("Keep this reasoning.", "valid-sig"), tool_use("bash", 1, command="true")],
+    srv = FakeAnthropic([[thinking("Keep this reasoning.", "valid-sig"),
+                          tool_use("mlld", 1, source="run cmd { true }")],
                          ("error", 400, {"error": {"type": "invalid_request_error", "message": message}})])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch, reasoning_effort="xhigh")
@@ -87,7 +91,8 @@ def test_a_rejected_thinking_signature_is_stripped_and_the_turn_retried(tmp_path
                                    "messages.1.content.0: Invalid `signature` in `thinking` block."}})
         return [text("recovered")]
 
-    srv = FakeAnthropic([[thinking("t", "bad"), tool_use("bash", 1, command="true")], reject_thinking, reject_thinking])
+    srv = FakeAnthropic([[thinking("t", "bad"), tool_use("mlld", 1, source="run cmd { true }")],
+                         reject_thinking, reject_thinking])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch)
         assert load_runtime(h).Agent(h).run() == 0
@@ -114,7 +119,7 @@ def test_overloaded_and_rate_limited_calls_are_retried(tmp_path, monkeypatch):
 
 
 def test_a_tool_call_cut_off_by_max_tokens_is_not_run(tmp_path, monkeypatch):
-    srv = FakeAnthropic([([tool_use("bash", 1, command="touch should-not-exist")], "max_tokens"),
+    srv = FakeAnthropic([([tool_use("mlld", 1, source="run cmd { touch should-not-exist }")], "max_tokens"),
                          [text("ok")]])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch)
@@ -140,8 +145,9 @@ def test_a_refusal_ends_the_interactive_turn_with_an_explanation(tmp_path, monke
 
 def test_a_refusal_stops_the_run_and_nothing_from_it_is_kept_or_run(tmp_path, monkeypatch):
     """No retry and no other model, whatever the model and the classifier's category."""
-    cyber = ([tool_use("bash", 1, command="touch refused")], "refusal", {"type": "refusal", "category": "cyber"})
-    srv = FakeAnthropic([[tool_use("bash", 0, command="true")], cyber, [text("never asked")]])
+    cyber = ([tool_use("mlld", 1, source="run cmd { touch refused }")], "refusal",
+             {"type": "refusal", "category": "cyber"})
+    srv = FakeAnthropic([[tool_use("mlld", 0, source="run cmd { true }")], cyber, [text("never asked")]])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch, model="my-gateway-claude-opus-5-5")
         assert load_runtime(h).Agent(h).run() == 0
@@ -166,10 +172,11 @@ def test_anthropic_transcript_helpers():
     msg = p.user([{"type": "input_text", "text": "look"}, {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}])
     assert msg == {"role": "user", "content": [{"type": "text", "text": "look"},
                                                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]}
-    items = [msg, {"role": "assistant", "content": [thinking("x", "s"), tool_use("bash", 1, command="a"), tool_use("bash", 2, command="b")]},
-             p.tool_result("toolu_bash_1", "ok"),
+    calls = [tool_use("mlld", 1, source="run cmd { a }"), tool_use("mlld", 2, source="run cmd { b }")]
+    items = [msg, {"role": "assistant", "content": [thinking("x", "s"), *calls]},
+             p.tool_result("toolu_mlld_1", "ok"),
              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": [msg["content"][1]]}]}]
-    assert p.open_calls(items) == ["toolu_bash_2"]
+    assert p.open_calls(items) == ["toolu_mlld_2"]
     assert p.strip_images(items) == 2 and '"type": "image"' not in json.dumps(items)
     assert p.strip_reasoning(items) == 1 and all(b["type"] != "thinking" for b in items[1]["content"])
     def agent(model, items=()):
@@ -194,11 +201,13 @@ def test_anthropic_transcript_helpers():
     o.items.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
     assert providers.Anthropic().params(o)["messages"][3]["role"] == "system"
     # a tool call left without a result gets an error result right after its assistant message
-    calls = [{"role": "user", "content": "go"}, {"role": "assistant", "content": [tool_use("bash", 1, command="a")]},
+    calls = [{"role": "user", "content": "go"},
+              {"role": "assistant", "content": [tool_use("mlld", 1, source="run cmd { a }")]},
              {"role": "system", "content": "status"}]
     assert p.pair_calls(calls, "none") == 1 and p.pair_calls(calls, "none") == 0
-    assert calls[2] == {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash_1", "content": "none",
-                                                      "is_error": True}]}
+    assert calls[2] == {"role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": "toolu_mlld_1", "content": "none",
+                                     "is_error": True}]}
     # cache breakpoints: where earlier requests ended, never on the last message or a thinking block
     msgs = [{"role": "user", "content": [{"type": "text", "text": "a"}]},
             {"role": "assistant", "content": [thinking("t", "s")]},
@@ -233,7 +242,8 @@ def result_ids(message):
 
 def test_anthropic_parallel_tool_results_go_out_in_one_message(tmp_path, monkeypatch):
     # #298: one user message per result is fine for Anthropic, which joins them; a compatible endpoint answers 400.
-    srv = FakeAnthropic([[tool_use("bash", 1, command="echo one"), tool_use("bash", 2, command="echo two")],
+    srv = FakeAnthropic([[tool_use("mlld", 1, source="run cmd { echo one }"),
+                          tool_use("mlld", 2, source="run cmd { echo two }")],
                          strict_pairing([text("both ran")])])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch, model="deepseek-v4-pro", status_line=False)
@@ -243,18 +253,19 @@ def test_anthropic_parallel_tool_results_go_out_in_one_message(tmp_path, monkeyp
     assert len(srv.requests) == 2 and meta(h)["finish_summary"] == "both ran"
     sent = srv.requests[1]["messages"]
     at = next(i for i, m in enumerate(sent) if m["role"] == "assistant")
-    assert result_ids(sent[at + 1]) == ["toolu_bash_1", "toolu_bash_2"]
+    assert result_ids(sent[at + 1]) == ["toolu_mlld_1", "toolu_mlld_2"]
     # The transcript keeps its shape: one message per result.
     assert [result_ids(m) for m in transcript(h) if m["role"] == "user" and result_ids(m)] == [
-        ["toolu_bash_1"], ["toolu_bash_2"]]
+        ["toolu_mlld_1"], ["toolu_mlld_2"]]
 
 
 def test_anthropic_session_stuck_on_split_tool_results_continues(tmp_path, monkeypatch):
     # A transcript written before the fix: the session was refused on every request and could not go on.
     srv = FakeAnthropic([strict_pairing([text("back")])])
-    stuck = [{"role": "assistant", "content": [tool_use("bash", 1, command="a"), tool_use("bash", 2, command="b")]},
-             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash_1", "content": "a"}]},
-             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash_2", "content": "b"}]},
+    stuck = [{"role": "assistant", "content": [tool_use("mlld", 1, source="run cmd { a }"),
+                                               tool_use("mlld", 2, source="run cmd { b }")]},
+             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_mlld_1", "content": "a"}]},
+             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_mlld_2", "content": "b"}]},
              {"role": "user", "content": [text("go on")]}]
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch, model="deepseek-v4-pro", status_line=False)
@@ -272,8 +283,9 @@ def test_anthropic_session_stuck_on_split_tool_results_continues(tmp_path, monke
 def test_anthropic_result_added_after_a_crash_joins_the_ones_already_there(tmp_path, monkeypatch):
     # The process stopped between two parallel calls: the repaired result must not sit in a message of its own.
     srv = FakeAnthropic([strict_pairing([text("resumed")])])
-    crashed = [{"role": "assistant", "content": [tool_use("bash", 1, command="a"), tool_use("bash", 2, command="b")]},
-               {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash_1", "content": "a"}]}]
+    crashed = [{"role": "assistant", "content": [tool_use("mlld", 1, source="run cmd { a }"),
+                                                 tool_use("mlld", 2, source="run cmd { b }")]},
+               {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_mlld_1", "content": "a"}]}]
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch, model="deepseek-v4-pro", status_line=False)
         agent = load_runtime(h).Agent(h)
@@ -287,14 +299,14 @@ def test_anthropic_result_added_after_a_crash_joins_the_ones_already_there(tmp_p
     assert len(srv.requests) == 1 and meta(h)["finish_summary"] == "resumed"
     sent = srv.requests[0]["messages"]
     at = next(i for i, m in enumerate(sent) if m["role"] == "assistant")
-    assert sorted(result_ids(sent[at + 1])) == ["toolu_bash_1", "toolu_bash_2"]
+    assert sorted(result_ids(sent[at + 1])) == ["toolu_mlld_1", "toolu_mlld_2"]
 
 
 def test_anthropic_joins_only_messages_made_of_tool_results():
-    result = lambda n: {"type": "tool_result", "tool_use_id": f"toolu_bash_{n}", "content": str(n)}  # noqa: E731
+    result = lambda n: {"type": "tool_result", "tool_use_id": f"toolu_mlld_{n}", "content": str(n)}  # noqa: E731
     items = [{"role": "user", "content": [text("task")]},
              {"role": "user", "content": [text("more")]},
-             {"role": "assistant", "content": [tool_use("bash", n, command="x") for n in (1, 2, 3)]},
+             {"role": "assistant", "content": [tool_use("mlld", n, source="run cmd { x }") for n in (1, 2, 3)]},
              {"role": "user", "content": [result(1)]},
              {"role": "user", "content": [result(2)]},
              {"role": "user", "content": [result(3), text("a note the model wrote next to its result")]},
@@ -329,7 +341,8 @@ def chat_session(tmp_path, url, **cfg):
 
 
 def test_chat_loop_streams_tool_calls_and_keeps_reasoning_out_of_requests(tmp_path):
-    srv = FakeChat([{"reasoning": "let me look", "content": "Checking.", "tool_calls": [("bash", {"command": "echo hi"})]},
+    srv = FakeChat([{"reasoning": "let me look",
+                     "content": "Checking.", "tool_calls": [("mlld", {"source": "run cmd { echo hi }"})]},
                     {"content": "said hi"}])
     try:
         h = chat_session(tmp_path, srv.url)
@@ -339,12 +352,13 @@ def test_chat_loop_streams_tool_calls_and_keeps_reasoning_out_of_requests(tmp_pa
     assert srv.paths[0] == "/v1/chat/completions"
     first = srv.requests[0]
     assert first["messages"][0]["role"] == "system" and first["stream_options"] == {"include_usage": True}
-    assert first["tools"][0] == {"type": "function", "function": {"name": "bash", "description": first["tools"][0]["function"]["description"],
-                                                                  "parameters": first["tools"][0]["function"]["parameters"]}}
+    tool = first["tools"][0]["function"]
+    assert first["tools"][0] == {"type": "function", "function": {
+        "name": "mlld", "description": tool["description"], "parameters": tool["parameters"]}}
     second = srv.requests[1]["messages"]
     assistant = second[2]
     assert assistant["role"] == "assistant" and assistant["content"] == "Checking." and "reasoning_content" not in assistant
-    assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"command": "echo hi"}
+    assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == {"source": "run cmd { echo hi }"}
     assert second[3]["role"] == "tool" and second[3]["tool_call_id"] == assistant["tool_calls"][0]["id"] and "hi" in second[3]["content"]
     stored = [i for i in transcript(h) if i.get("role") == "assistant"][0]
     assert stored["reasoning_content"] == "let me look"           # kept in the transcript, not sent back by default
@@ -458,7 +472,7 @@ def test_deepseek_interleaved_thinking_sends_reasoning_content_and_fills_missing
         if any("reasoning_content" not in m or m["content"] is None for m in assistants):
             return ("error", 400, {"error": {"message": "Missing `reasoning_content` field in assistant message"}})
         assert assistants[0]["reasoning_content"] == "step 1"
-        return {"tool_calls": [("bash", {"command": "echo two"})]}   # no reasoning emitted on this hop
+        return {"tool_calls": [("mlld", {"source": "run cmd { echo two }"})]}   # no reasoning emitted on this hop
 
     def third_turn(body):
         assistants = [m for m in body["messages"] if m["role"] == "assistant"]
@@ -467,7 +481,7 @@ def test_deepseek_interleaved_thinking_sends_reasoning_content_and_fills_missing
         assert assistants[1]["reasoning_content"] == "" and assistants[1]["content"] == ""
         return {"content": "all done"}
 
-    srv = FakeChat([{"reasoning": "step 1", "tool_calls": [("bash", {"command": "echo one"})]},
+    srv = FakeChat([{"reasoning": "step 1", "tool_calls": [("mlld", {"source": "run cmd { echo one }"})]},
                     second_turn, third_turn])
     try:
         h = chat_session(tmp_path, srv.url, model="deepseek-reasoner", reasoning_effort="high")
@@ -489,7 +503,7 @@ def test_gemini_thought_signature_on_tool_calls_is_preserved_across_turns(tmp_pa
             return ("error", 400, {"error": {"message": "Function call is missing a thought_signature"}})
         return {"content": "gemini ok"}
 
-    srv = FakeChat([{"tool_calls": [("bash", {"command": "echo gem"}, sig)]}, verify_signature])
+    srv = FakeChat([{"tool_calls": [("mlld", {"source": "run cmd { echo gem }"}, sig)]}, verify_signature])
     try:
         h = chat_session(tmp_path, srv.url, model="gemini-2.5-pro", reasoning_effort="high")
         assert load_runtime(h).Agent(h).run() == 0
@@ -504,7 +518,7 @@ def test_openrouter_reasoning_details_and_mistral_quirks_and_stream_options_fall
     def first_rejects_stream_options(body):
         if "stream_options" in body:
             return ("error", 400, {"error": {"message": "Unknown parameter: stream_options"}})
-        return {"reasoning_details": details, "tool_calls": [("bash", {"command": "echo ok"})]}
+        return {"reasoning_details": details, "tool_calls": [("mlld", {"source": "run cmd { echo ok }"})]}
 
     def second_checks_mistral_and_details(body):
         assert "stream_options" not in body
@@ -649,7 +663,7 @@ def test_model_switches_a_live_session_from_gpt_to_claude_and_back(tmp_path, mon
     from fakes import FakeResponses, call, say
     from repl_driver import Driver, wait_until
     monkeypatch.setenv("GW_KEY", "k")
-    gpt = FakeResponses([[call("bash", 1, command="echo hi")], [say("GPT here.")], [say("GPT again.")]])
+    gpt = FakeResponses([[call("mlld", 1, source="run cmd { echo hi }")], [say("GPT here.")], [say("GPT again.")]])
     claude = FakeAnthropic([[text("Claude here.")]])
     try:
         session.save_setting("gateway", {"api_base": gpt.url + "/v1", "api_key_env": "GW_KEY",
@@ -672,13 +686,13 @@ def test_model_switches_a_live_session_from_gpt_to_claude_and_back(tmp_path, mon
     assert body["model"] == "claude-opus-5-5" and "add it as an image block to" in body["system"]
     msgs = body["messages"]
     tool_use = [b for m in msgs if m["role"] == "assistant" for b in m["content"] if b.get("type") == "tool_use"]
-    assert tool_use and tool_use[0]["id"] == "call_bash_1"
+    assert tool_use and tool_use[0]["id"] == "call_mlld_1"
     sent = json.dumps(msgs)
     assert '"tool_result"' in sent and "was converted to the Anthropic Messages API format" in sent
     assert "encrypted_content" not in sent and "reasoning" != msgs[0].get("type")
     back = gpt.requests[-1]
     assert "add it as an input_image part to" in back["instructions"]
-    assert any(i.get("type") == "function_call" and i["call_id"] == "call_bash_1" for i in back["input"])
+    assert any(i.get("type") == "function_call" and i["call_id"] == "call_mlld_1" for i in back["input"])
     assert "Claude here." in json.dumps(back["input"]) and "converted to the OpenAI Responses API format" in json.dumps(back["input"])
     assert json.loads((d / "config.json").read_text())["provider"] == "openai-responses"
     assert session.load_settings()["model"] == "gpt-6-astra" and "Claude here." in drv.out

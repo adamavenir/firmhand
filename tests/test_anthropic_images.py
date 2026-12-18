@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from fake_providers import FakeAnthropic, text, thinking, tool_use
-from fakes import load_runtime, make_session, meta, transcript
+from fakes import load_runtime, make_session, meta, transcript, shell_script
 from firmhand.runtime import providers
 
 
@@ -23,8 +23,8 @@ MISSING_SOURCE = "Failed to deserialize the JSON body into the target type: mess
 
 def messages(block, nested=False):
     if nested:
-        return [{"role": "assistant", "content": [tool_use("bash", 99, command="true")]},
-                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bash_99",
+        return [{"role": "assistant", "content": [tool_use("mlld", 99, source="run cmd { true }")]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_mlld_99",
                                                "content": [text("Keep this result."), block]}]}]
     return [{"role": "user", "content": [text("Keep this message."), block]}]
 
@@ -154,7 +154,7 @@ def test_strict_gateway_accepts_snapshots_without_embedding_bytes_in_history(
                for b in blocks(body["messages"])):
             return "error", 422, {"error": {"message": MISSING_SOURCE}}
         return [text("accepted")]
-    srv = FakeAnthropic(([[tool_use("bash", 1, command=edit)]] if edited else []) + [strict])
+    srv = FakeAnthropic(([[tool_use("mlld", 1, source=shell_script(edit))]] if edited else []) + [strict])
     try:
         monkeypatch.setenv("FH_ANTHROPIC_KEY", "test-key")
         h = make_session(tmp_path, srv.url, provider="anthropic", model="claude-opus-5-5",

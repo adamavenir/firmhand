@@ -14,7 +14,7 @@ import pytest
 from firmhand import cli, connections, copilot_bridge, session, ui
 from firmhand.runtime import auth, copilot, providers
 from firmhand.runtime.agent import Agent
-from fakes import make_session, meta, transcript
+from fakes import make_session, meta, transcript, shell_script
 
 
 @pytest.fixture(autouse=True)
@@ -269,16 +269,16 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
     asyncio.run(run())
 
 
-def test_provider_real_firmhand_loop_executes_bash_and_sees_edited_transcript(tmp_path, monkeypatch):
+def test_provider_real_firmhand_loop_executes_mlld_and_sees_edited_transcript(tmp_path, monkeypatch):
     sent = []
     class Bridge:
         def request(self, operation, data, **kwargs):
             sent.append(copy.deepcopy(data))
-            assert operation == "call" and data["tools"][0]["name"] == "bash"
+            assert operation == "call" and data["tools"][0]["name"] == "mlld"
             if len(sent) == 1:
+                args = {"source": shell_script("echo done > result.txt"), "description": "Write result"}
                 output = {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "type": "function",
-                    "function": {"name": "bash", "arguments": json.dumps({"command": "echo done > result.txt",
-                                                                          "description": "Write result"})}}]}
+                    "function": {"name": "mlld", "arguments": json.dumps(args)}}]}
             else:
                 assert any(i.get("role") == "tool" and "exit 0" in i["content"] for i in data["items"])
                 output = {"role": "assistant", "content": "done"}
@@ -700,8 +700,8 @@ def test_copilot_status_includes_new_tool_output_without_billing_it(tmp_path, mo
             output = {"role": "assistant", "content": "ok"}
             if len(seen) == 1:
                 output = {"role": "assistant", "content": "", "tool_calls": [
-                    {"id": "one", "type": "function", "function": {"name": "bash",
-                     "arguments": json.dumps({"command": "printf '%04000d' 1"})}}]}
+                    {"id": "one", "type": "function", "function": {"name": "mlld",
+                     "arguments": json.dumps({"source": "run cmd { printf '%04000d' 1 }"})}}]}
             return {"output": output, "usage": {"input_tokens": 30}, "status": "completed",
                     "_provider_context_window": 200000, "_provider_context_tokens": 150000}
 

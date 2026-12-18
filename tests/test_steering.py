@@ -43,7 +43,7 @@ def test_a_message_sent_while_the_model_writes_steers_the_running_response(tmp_p
 
 
 def test_a_message_steered_at_a_tool_call_waits_for_the_next_call(tmp_path):
-    srv = FakeResponsesWS([{"output": [call("bash", 1, command="echo hi")], "hold": True, "continue": None},
+    srv = FakeResponsesWS([{"output": [call("mlld", 1, source="run cmd { echo hi }")], "hold": True, "continue": None},
                            [say("Done, and noted.")]])
     try:
         h, agent = steerable_agent(tmp_path, srv.url)

@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from browser_ui import review_screenshots
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 from firmhand import server, session
 from firmhand.runtime import providers, wsclient
 
@@ -259,7 +259,7 @@ def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
         tmp_path, isolated_home, chrome_page, monkeypatch):
     monkeypatch.setattr("firmhand.ui._fetch_models", lambda cfg: [])
     srv = FakeResponses([
-        [call("bash", 1, command="echo e2e-ok > ran.txt")],
+        [call("mlld", 1, source=shell_script("echo e2e-ok > ran.txt"))],
         [say("Here is **bold** and [link https://a.test](https://b.test).")],
     ])
     httpd, hub = server.make_server(tmp_path, 0)
@@ -656,7 +656,7 @@ def test_web_e2e_stress_session_scroll_ime_and_responsive_layout(tmp_path, isola
 
 
 def test_web_e2e_a_command_stopped_by_the_person_reads_stopped_not_failed(tmp_path, isolated_home, chrome_page):
-    srv = FakeResponses([[call("bash", 1, command="sleep 30")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { sleep 30 }")]])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -821,7 +821,7 @@ def test_web_e2e_up_and_down_go_through_sent_messages_and_back_to_the_draft(tmp_
 
 def test_web_e2e_unsent_and_rewound_messages_come_back_without_replacing_the_input(tmp_path, isolated_home,
                                                                                   chrome_page):
-    srv = FakeResponses([[call("bash", 1, command="sleep 30")], [say("done")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { sleep 30 }")], [say("done")]])
     httpd = _serve_page(tmp_path, srv, chrome_page)
     value = "document.getElementById('input').value"
     try:
@@ -853,7 +853,7 @@ def test_web_e2e_unsent_and_rewound_messages_come_back_without_replacing_the_inp
 
 
 def test_web_e2e_a_queued_message_is_taken_back_before_the_model_reads_it(tmp_path, isolated_home, chrome_page):
-    srv = FakeResponses([[call("bash", 1, command="sleep 6")], [say("done")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { sleep 6 }")], [say("done")]])
     httpd = _serve_page(tmp_path, srv, chrome_page)
     try:
         _type(chrome_page, "wait a while")
@@ -939,7 +939,8 @@ def test_web_e2e_a_failed_turn_is_tried_again_with_the_same_message(tmp_path, is
 
 def test_web_e2e_find_in_the_conversation_opens_folded_work_and_the_sidebar_searches_conversations(
         tmp_path, isolated_home, chrome_page):
-    srv = FakeResponses([[call("bash", 1, command="echo needle-in-output")], [say("All done, nothing else.")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo needle-in-output }")],
+                         [say("All done, nothing else.")]])
     httpd = _serve_page(tmp_path, srv, chrome_page)
     try:
         _type(chrome_page, "find the haystack")
@@ -990,7 +991,7 @@ def test_web_e2e_find_in_the_conversation_opens_folded_work_and_the_sidebar_sear
 
 
 def test_web_e2e_the_composer_does_not_lose_or_misread_what_the_person_does(tmp_path, isolated_home, chrome_page):
-    srv = FakeResponses([[say("first")], [call("bash", 1, command="sleep 4")], [say("slept")],
+    srv = FakeResponses([[say("first")], [call("mlld", 1, source="run cmd { sleep 4 }")], [say("slept")],
                          [say("a path, read")]])
     project = tmp_path / "project"
     project.mkdir()                                  # snapshots must not include the test's Firmhand home
@@ -1055,7 +1056,7 @@ def test_web_e2e_the_composer_does_not_lose_or_misread_what_the_person_does(tmp_
 
 
 def test_web_e2e_two_tabs_on_one_session_stay_in_step(tmp_path, isolated_home, chrome_page):
-    srv = FakeResponses([[say("first")], [call("bash", 1, command="sleep 3")], [say("slept")]])
+    srv = FakeResponses([[say("first")], [call("mlld", 1, source="run cmd { sleep 3 }")], [say("slept")]])
     httpd = _serve_page(tmp_path, srv, chrome_page)
     hub = httpd.RequestHandlerClass.hub
     busy = "Boolean(view.state && view.state.busy)"

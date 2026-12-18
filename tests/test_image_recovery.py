@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from fakes import call, load_runtime, make_session, meta, say, send_sse, stream_events, transcript
+from fakes import call, load_runtime, make_session, meta, say, send_sse, stream_events, transcript, shell_script
 
 
 NORMALIZATION_ERROR = (
@@ -61,9 +61,9 @@ def test_streamed_image_rejection_allows_the_agent_to_fix_the_input(tmp_path, ev
             if parts:
                 output = [say("recovered")]
             elif len(requests) == 1:
-                output = [call("bash", 1, command=append_image(bad_url))]
+                output = [call("mlld", 1, source=shell_script(append_image(bad_url)))]
             else:
-                output = [call("bash", 2, command=append_image(good_url))]
+                output = [call("mlld", 2, source=shell_script(append_image(good_url)))]
             send_sse(self, stream_events({"id": "r", "status": "completed", "output": output,
                                          "usage": {"input_tokens": 10, "output_tokens": 1}}))
 

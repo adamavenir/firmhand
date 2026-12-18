@@ -82,8 +82,8 @@ def test_pre_and_post_bash_hooks_block_and_record(tmp_path):
         "post_bash": [f"{sys.executable} {post_script}"],
     })
     srv = FakeResponses([
-        [call("bash", 1, command="echo forbidden")],
-        [call("bash", 2, command="echo allowed")],
+        [call("mlld", 1, source="run cmd { echo forbidden }")],
+        [call("mlld", 2, source="run cmd { echo allowed }")],
         [say("done")],
     ])
     try:
@@ -97,7 +97,7 @@ def test_pre_and_post_bash_hooks_block_and_record(tmp_path):
     assert "blocked by hook: blocked by policy" in outs[0]
     assert outs[1].startswith("allowed\n[exit 0")
     records = [json.loads(line) for line in log_file.read_text().splitlines()]
-    assert any(r["event"] == "post_bash" and r["command"] == "echo allowed" for r in records)
+    assert any(r["event"] == "post_bash" and r["command"] == "run cmd { echo allowed }" for r in records)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="background processes behave differently under cmd.exe")
@@ -260,13 +260,13 @@ def test_server_rejects_negative_and_non_numeric_content_length(tmp_path):
         httpd.server_close()
 
 
-def test_tool_bash_validates_timeout_bounds(tmp_path):
+def test_tool_mlld_validates_timeout_bounds(tmp_path):
     h = make_session(tmp_path, "http://127.0.0.1:1")
     agent = runtime.Agent(h)
     agent.start()
-    assert "between 1 and 86400" in agent.tool_bash({"command": "echo hi", "timeout_s": 0}, 1)
-    assert "between 1 and 86400" in agent.tool_bash({"command": "echo hi", "timeout_s": -5}, 2)
-    assert "between 1 and 86400" in agent.tool_bash({"command": "echo hi", "timeout_s": 999999}, 3)
+    assert "between 1 and 86400" in agent.tool_mlld({"source": "run cmd { echo hi }", "timeout_s": 0}, 1)
+    assert "between 1 and 86400" in agent.tool_mlld({"source": "run cmd { echo hi }", "timeout_s": -5}, 2)
+    assert "between 1 and 86400" in agent.tool_mlld({"source": "run cmd { echo hi }", "timeout_s": 999999}, 3)
 
 
 # ---- 5. Doctor, GC, Catalog sync, Stats, Snapshots, MCP sanitization & persistent daemon --------------------------- #

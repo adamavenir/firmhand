@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler
 
-from fakes import load_runtime, make_session, say, send_json, send_sse, stream_events
+from fakes import load_runtime, make_session, say, send_json, send_sse, stream_events, shell_script
 from firmhand.runtime import calltrace
 from test_runtime import serve
 
@@ -32,8 +32,8 @@ def test_requests_are_rebuilt_exactly_failures_kept_and_edits_name_what_they_cut
                 return send_json(self, 503, {"error": {"message": "overloaded, try again"}})
             if k in (2, 3):                                    # look around, then cut the transcript to its first item
                 cmd = "echo hello" if k == 2 else edit + str(h / "transcript.json")
-                out = [{"type": "function_call", "id": f"fc{k}", "call_id": f"c{k}", "name": "bash",
-                        "arguments": json.dumps({"command": cmd})}]
+                out = [{"type": "function_call", "id": f"fc{k}", "call_id": f"c{k}", "name": "mlld",
+                        "arguments": json.dumps({"source": shell_script(cmd)})}]
             else:
                 out = [say("done " + "很长" * 3000)]
             send_sse(self, stream_events(reply(k, out)))
@@ -68,7 +68,7 @@ def test_the_trace_command_lists_rebuilds_and_verifies(tmp_path, monkeypatch, ca
     from firmhand import cli, session
     from firmhand.runtime.agent import Agent
     from fakes import FakeResponses, call
-    srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo hi }")], [say("ok")]])
     try:
         session.save_setting("api_base", srv.url)
         d = session.create(tmp_path, interactive=True)

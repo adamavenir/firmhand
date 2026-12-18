@@ -641,7 +641,7 @@ class Renderer:
                 f.seek(max(st.st_size - 16384, 0))
                 text = f.read().decode("utf-8", "replace")
             if st.st_size <= 16384 and self.tool:                  # the file starts with the "$ command" line
-                prefix = f"$ {self.tool[1].get('command', '')}\n"
+                prefix = f"$ {self.tool[1].get('source', '')}\n"
                 text = text[len(prefix):] if text.startswith(prefix) else text
             lines = [line.rsplit("\r", 1)[-1] for line in text.replace("\r\n", "\n").rstrip("\n").split("\n")]
             self._tail = (key, [line for line in lines if line.strip()] if text.strip() else [])
@@ -654,7 +654,7 @@ class Renderer:
             text = Path(path).read_text(encoding="utf-8", errors="replace") if path else ""
         except OSError:
             return ""
-        return text.split("\n", 1)[1] if text.startswith("$ ") and "\n" in text else text
+        return text.removeprefix(f"$ {self.tool[1].get('source', '')}\n") if self.tool else text
 
     def set_theme(self, name: str) -> None:
         if getattr(self, "theme", None) == name:

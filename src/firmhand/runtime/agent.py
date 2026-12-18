@@ -1572,14 +1572,13 @@ class Agent:
                 f.flush()
 
             with self._cancel_lock:
+                self._check_cancel()
                 self._proc = live.ensure()
-                cancelled = self._cancel.is_set()
-            if cancelled:
-                live.kill()
             try:
                 # filePath names a file in the workdir so relative paths resolve from there; it need not exist.
                 # Its name also names the run's tape folder, which may not start with a dot.
-                res = live.run(cmd, str(Path(cwd) / "firmhand-script.mld"), timeout, write)
+                res = live.run(cmd, str(Path(cwd) / "firmhand-script.mld"), timeout, write,
+                               on_wait=self._cache_keepalive())
             except KeyboardInterrupt:          # the person interrupted: the server's own session never sees Ctrl-C
                 live.kill()
                 raise
@@ -1645,43 +1644,41 @@ class Agent:
             self._live_key = key
         return self._live
 
-    def _wait_command(self, p: subprocess.Popen, timeout: int) -> int:
-        deadline = time.monotonic() + timeout
+    def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
         interval = self.cfg.get("cache_keepalive_s")
         if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
-            return p.wait(timeout=timeout)
+            return None
         rates = self._rates(self.meta["last_context_tokens"])
         read = float(rates.get("cached_input") or 0)
         write = float(rates.get("cache_write", rates.get("input")) or 0)
         if not 0 < read < write:
-            return p.wait(timeout=timeout)
+            return None
         # A refresh is only useful while its cost is less than the write it can save.
         cap = self.cfg.get("cache_keepalive_max")
         stop_at = self.meta["cost_usd"] + self._last_cache_tokens * (write - read)
         budget = self.cfg.get("max_cost_usd")
-        for _ in range(cap if isinstance(cap, int) else 200):
-            due = max(0.0, self._cache_t0 + interval - time.monotonic())
-            if not self._last_wire or due >= deadline - time.monotonic():
-                break
-            try:
-                return p.wait(timeout=due)
-            except subprocess.TimeoutExpired:
-                pass
+        remaining = cap if isinstance(cap, int) else 200
+
+        def tick(done: threading.Event, deadline: float) -> None:
+            nonlocal remaining
+            if not self._last_wire or remaining <= 0 or self._cancel.is_set():
+                return
+            age = time.monotonic() - self._cache_t0
+            if age < interval or age >= 300:  # already expired: refreshing would buy another write
+                return
             after = self.meta["cost_usd"] + self._last_cache_tokens * read
             if after >= stop_at or (budget and after > float(budget)):
-                break
-            if time.monotonic() - self._cache_t0 >= 300:  # already expired: refreshing would buy another write
-                break
-            if self._cancel.is_set() or p.poll() is not None or time.monotonic() >= deadline:
-                break
+                return
+            remaining -= 1
             try:
-                self._refresh_cache(p, deadline)
+                self._refresh_cache(done, deadline)
             except Exception as exc:  # noqa: BLE001 -- even failure to start the worker must not abandon the process
                 self._last_wire = None
                 self.log(f"prompt cache keep-alive failed ({exc.__class__.__name__})")
-        return p.wait(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _refresh_cache(self, p: subprocess.Popen, deadline: float) -> None:
+        return tick
+
+    def _refresh_cache(self, done: threading.Event, deadline: float) -> None:
         # Only the command's owner updates the session. A stalled request must never delay killing the process.
         wire, refresh = self._last_wire, self.provider.keepalive
         usage, status = None, None
@@ -1702,7 +1699,7 @@ class Agent:
             try:
                 while worker.is_alive():
                     left = deadline - time.monotonic()
-                    if left <= 0 or self._cancel.is_set() or p.poll() is not None:
+                    if left <= 0 or self._cancel.is_set() or done.is_set():
                         self._last_wire = None
                         return
                     worker.join(min(left, 0.05))

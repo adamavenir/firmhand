@@ -16,7 +16,7 @@ from rich.console import Console
 from fakes import FakeResponses, call, say, transcript
 from repl_driver import wait_until
 from firmhand import server, session, ui
-from firmhand.runtime.agent import Agent, SessionBusy
+from firmhand.runtime.agent import Agent, Cancelled, SessionBusy
 
 
 def journal(d):
@@ -47,7 +47,7 @@ def stop_at_the_first_command(kind, data):
 
 
 def test_submit_tidies_a_stopped_turn_before_it_lets_the_lock_go(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo one")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo one }")]])
     try:
         session.save_setting("api_base", srv.url)
         d = session.create(tmp_path, interactive=True)
@@ -68,7 +68,8 @@ def test_submit_tidies_a_stopped_turn_before_it_lets_the_lock_go(tmp_path):
 
 
 def test_a_turn_stopped_in_the_browser_cannot_replace_one_started_in_another_window(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo begun; sleep 30")], [say("the other window's answer")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo begun }\nrun cmd { sleep 30 }")],
+                         [say("the other window's answer")]])
     seen, taken = [], []
     try:
         session.save_setting("api_base", srv.url)
@@ -142,7 +143,7 @@ def test_output_is_not_shared_into_a_turn_another_window_is_running(tmp_path):
 
 
 def test_a_message_run_without_the_interface_is_tidied_once_under_the_lock(tmp_path, monkeypatch):
-    srv = FakeResponses([[say("first")], [call("bash", 1, command="echo one")]])
+    srv = FakeResponses([[say("first")], [call("mlld", 1, source="run cmd { echo one }")]])
     try:
         session.save_setting("api_base", srv.url)
         d = session.create(tmp_path, interactive=True)
@@ -167,7 +168,7 @@ def test_a_message_run_without_the_interface_is_tidied_once_under_the_lock(tmp_p
 
 
 def test_only_one_of_two_windows_gets_to_run_a_turn_at_a_time(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="sleep 30")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { sleep 30 }")]])
     try:
         session.save_setting("api_base", srv.url)
         d = session.create(tmp_path, interactive=True)
@@ -202,3 +203,12 @@ def test_a_turn_stopped_before_it_began_keeps_what_another_window_did(tmp_path):
     finally:
         srv.close()
     assert said_by_the_person(d) == ["hello from the other window"] and len(srv.requests) == 1
+
+
+def test_cancel_before_server_registration_never_runs_the_script(tmp_path):
+    agent = Agent(session.create(tmp_path, interactive=True))
+    agent.start()
+    agent.cancel()
+    with pytest.raises(Cancelled):
+        agent.tool_mlld({"source": "run cmd { touch should-not-exist }"}, 1)
+    assert not (tmp_path / "should-not-exist").exists()

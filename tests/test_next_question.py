@@ -8,7 +8,7 @@ import pytest
 
 import test_server as api
 from fake_providers import FakeAnthropic, FakeChat, text, tool_use
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 from repl_driver import wait_until
 from firmhand import session, suggestions
 from firmhand.runtime.agent import Agent
@@ -26,9 +26,10 @@ def finished(manager):
 def test_one_tool_free_request_uses_public_text_and_never_executes_tools(tmp_path, monkeypatch, provider, tools):
     command = f"touch {tmp_path / 'MUST_NOT_EXIST'}"
     question = "Can you add a regression test?"
-    script = {"openai-responses": [[call("bash", 1, command=command)] if tools else [say(question)]],
-              "openai-chat": [{"tool_calls": [("bash", {"command": command})]} if tools else {"content": question}],
-              "anthropic": [[tool_use("bash", 1, command=command)] if tools else [text(question)]]}[provider]
+    source = shell_script(command)
+    script = {"openai-responses": [[call("mlld", 1, source=source)] if tools else [say(question)]],
+              "openai-chat": [{"tool_calls": [("mlld", {"source": source})]} if tools else {"content": question}],
+              "anthropic": [[tool_use("mlld", 1, source=source)] if tools else [text(question)]]}[provider]
     srv = {"openai-responses": FakeResponses, "openai-chat": FakeChat, "anthropic": FakeAnthropic}[provider](script)
     monkeypatch.setattr(Agent, "credentials", lambda self, force_refresh=False: ("test-key", "api_key"))
     published = []

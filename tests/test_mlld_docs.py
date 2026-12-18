@@ -43,8 +43,7 @@ def run_intro(tmp_path, **cfg):
 @pytest.mark.parametrize("configured", [True, False])
 def test_intro_uses_the_live_binary_even_on_a_different_script_path(tmp_path, monkeypatch, configured):
     server = shutil.which("mlld")
-    if not server:
-        pytest.skip("mlld not installed")
+    assert server
     folder = tmp_path / "custom tools"
     folder.mkdir()
     binary = folder / "mlld"
@@ -71,8 +70,7 @@ def test_missing_or_incompatible_mlld_reports_the_problem(tmp_path, monkeypatch)
 
 def test_failed_lookup_reports_the_executables_diagnostic(tmp_path):
     server = shutil.which("mlld")
-    if not server:
-        pytest.skip("mlld not installed")
+    assert server
     binary = tmp_path / "mlld"
     binary.write_text('#!/bin/sh\nif [ "$1" = howto ]; then echo "help unavailable" >&2; exit 1; fi\n'
                       f'exec {shlex.quote(server)} "$@"\n')
@@ -80,10 +78,10 @@ def test_failed_lookup_reports_the_executables_diagnostic(tmp_path):
     assert "help unavailable" in run_intro(tmp_path, mlld_bin=str(binary))
 
 
-def test_installed_intro_matches_the_cli(tmp_path):
-    binary = shutil.which("mlld")
+def test_installed_intro_matches_the_cli(tmp_path, installed_mlld):
+    binary = installed_mlld
     if not binary:
         pytest.skip("mlld not installed")
     expected = subprocess.check_output([binary, "howto", "intro"], text=True, cwd=tmp_path, timeout=20).strip()
-    out = run_intro(tmp_path)
+    out = run_intro(tmp_path, mlld_bin=binary, tool_output_max_chars=len(expected) + 1024)
     assert expected and out.startswith(expected) and "[exit 0" in out

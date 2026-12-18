@@ -1,8 +1,8 @@
-"""Offline tests for the runtime: a fake Responses API scripts the model; bash, files and the loop are real.
+"""Offline tests for the runtime: fake Responses and live-server APIs; shell commands, files and the loop are real.
 
 The loop, the editable context, the runner and the tools:
 API key header, /v1 base URL, the templated transcript path and per-model pricing, and the model-facing harness
-(two tools, images through the transcript, tool errors returned, tool calls without a result repaired).
+(one tool, images through the transcript, tool errors returned, tool calls without a result repaired).
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 
 import firmhand
 from fakes import (FakeResponses, call, developer_texts, expected_prompt, load_runtime, make_session, meta, run_runner,
-                   say, send_sse, transcript)
+                   say, send_sse, shell_script, transcript)
 
 
 def serve(handler_cls):
@@ -45,9 +45,10 @@ def test_truncate_middle_keeps_head_and_tail(tmp_path):
     assert mod.truncate_middle("short", 50, None) == "short"
 
 
-def test_loop_runs_bash_then_finishes_and_carries_reasoning(tmp_path):
+def test_loop_runs_mlld_then_finishes_and_carries_reasoning(tmp_path):
     srv = FakeResponses([
-        [say("Let me create the file."), call("bash", 1, command="echo hello > hello.txt && cat hello.txt && ls")],
+        [say("Let me create the file."),
+         call("mlld", 1, source=shell_script("echo hello > hello.txt && cat hello.txt && ls"))],
         [say("hello.txt written")],
     ])
     try:
@@ -80,7 +81,7 @@ def test_loop_runs_bash_then_finishes_and_carries_reasoning(tmp_path):
 
 
 def test_max_turns_limits_each_headless_run_after_resume(tmp_path):
-    srv = FakeResponses([[call("bash", k, command="true")] for k in range(1, 5)] + [[say("done")]])
+    srv = FakeResponses([[call("mlld", k, source="run cmd { true }")] for k in range(1, 5)] + [[say("done")]])
     try:
         h = make_session(tmp_path, srv.url, max_turns=2)
         mod = load_runtime(h)
@@ -102,7 +103,7 @@ def test_max_turns_limits_each_headless_run_after_resume(tmp_path):
 
 
 def test_max_turns_resets_for_each_submission_without_restarting(tmp_path):
-    srv = FakeResponses([[call("bash", k, command="true")] for k in range(1, 5)] + [[say("done")]])
+    srv = FakeResponses([[call("mlld", k, source="run cmd { true }")] for k in range(1, 5)] + [[say("done")]])
     try:
         h = make_session(tmp_path, srv.url, max_turns=2)
         agent = load_runtime(h).Agent(h)
@@ -152,7 +153,7 @@ def test_gateway_model_names_get_the_builtin_price(tmp_path):
 
 
 def test_accounts_pin_the_gateway_deployment_but_keep_the_configured_name(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo hi }")], [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url, model="gw-gpt-6-astra", pricing_per_token=None,
                          accounts={"gw-": "team-a"})
@@ -188,7 +189,7 @@ def test_api_key_is_sent_only_from_the_configured_variable(tmp_path, monkeypatch
 
 
 def test_unknown_model_shows_no_cost_and_known_model_uses_builtin_price(tmp_path):
-    script = [[call("bash", 1, command="true")], [say("ok")]]
+    script = [[call("mlld", 1, source="run cmd { true }")], [say("ok")]]
     srv = FakeResponses(script)
     try:
         h = make_session(tmp_path, srv.url, pricing_per_token=None)       # model "fake": no built-in price
@@ -230,11 +231,11 @@ def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_pa
             "with (h / 'src' / 'agent.py').open('a') as f: f.write('\\ndef broken(:\\n')",
             "PY",
         ])
-        return [call("bash", 3, command=command)]
+        return [call("mlld", 3, source=shell_script(command))]
 
     srv = FakeResponses([
-        [call("bash", 1, command="echo hello > hello.txt && cat hello.txt")],
-        [call("bash", 2, command="echo dispensable-stage-two-detail && test -s hello.txt")],
+        [call("mlld", 1, source=shell_script("echo hello > hello.txt && cat hello.txt"))],
+        [call("mlld", 2, source=shell_script("echo dispensable-stage-two-detail && test -s hello.txt"))],
         compact_and_try_self_edit,
         [say("hello.txt verified")],
     ])
@@ -251,8 +252,8 @@ def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_pa
     sent = srv.requests[3]["input"]
     assert sent[:len(prefix)] == prefix
     assert sent[len(prefix)]["content"][0]["text"] == "Stage two complete; hello.txt verified."
-    assert not any(i.get("call_id") == "call_bash_2" for i in sent)
-    assert any(i.get("type") == "function_call_output" and i.get("call_id") == "call_bash_3" for i in sent)
+    assert not any(i.get("call_id") == "call_mlld_2" for i in sent)
+    assert any(i.get("type") == "function_call_output" and i.get("call_id") == "call_mlld_3" for i in sent)
     assert {i["call_id"] for i in sent if i.get("type") == "function_call"} == {
         i["call_id"] for i in sent if i.get("type") == "function_call_output"
     }
@@ -272,7 +273,7 @@ def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_pa
 
 def test_invalid_transcript_json_keeps_the_previous_context(tmp_path):
     srv = FakeResponses([
-        [call("bash", 1, command="echo 'not json' > \"$FIRMHAND_SESSION/transcript.json\"")],
+        [call("mlld", 1, source=shell_script("echo 'not json' > \"$FIRMHAND_SESSION/transcript.json\""))],
         [say("ok")],
     ])
     try:
@@ -319,7 +320,7 @@ def test_api_rejected_transcript_edit_restores_last_accepted_context(tmp_path, r
                 else:
                     send_sse(self, [{"type": rejection, **error}])
             else:
-                output = ([call("bash", 1, command=edit)] if len(requests) == 1 else
+                output = ([call("mlld", 1, source=shell_script(edit))] if len(requests) == 1 else
                           [say("recovered")])
                 reply(self, 200, {"id": f"resp{len(requests)}", "status": "completed", "output": output,
                                   "usage": {"input_tokens": 10, "output_tokens": 1}})
@@ -391,8 +392,8 @@ IMAGE_INTO_TRANSCRIPT = "\n".join([
 ])
 
 
-def test_bash_timeout_kills_process_group(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="sleep 30; echo late", timeout_s=1)], [say("ok")]])
+def test_mlld_timeout_kills_process_group(tmp_path):
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("sleep 30; echo late"), timeout_s=1)], [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url)
         assert load_runtime(h).Agent(h).run() == 0
@@ -404,7 +405,7 @@ def test_bash_timeout_kills_process_group(tmp_path):
 
 def test_the_model_views_an_image_by_adding_it_to_the_transcript(tmp_path):
     """No view_image tool: the model adds the image to transcript.json and the next request carries it."""
-    srv = FakeResponses([[call("bash", 1, command=IMAGE_INTO_TRANSCRIPT)], [say("seen")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script(IMAGE_INTO_TRANSCRIPT))], [say("seen")]])
     try:
         h = make_session(tmp_path, srv.url)
         (tmp_path / "work" / "img.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
@@ -419,7 +420,8 @@ def test_the_model_views_an_image_by_adding_it_to_the_transcript(tmp_path):
 
 
 def test_a_tool_that_raises_answers_the_model_instead_of_crashing(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="true"), call("bash", 2, command="true", timeout_s="soon")],
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { true }"),
+                         call("mlld", 2, source="run cmd { true }", timeout_s="soon")],
                          [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url)
@@ -431,17 +433,17 @@ def test_a_tool_that_raises_answers_the_model_instead_of_crashing(tmp_path):
     finally:
         srv.close()
     outs = [i["output"] for i in transcript(h) if i.get("type") == "function_call_output"]
-    assert outs[0].startswith("bash: the tool call failed (") and "timeout_s must be a number" in outs[1]
+    assert outs[0].startswith("mlld: the tool call failed (") and "timeout_s must be a number" in outs[1]
     assert meta(h)["status"] == "done" and meta(h)["crashes"] == 0
 
 
 def test_a_tool_call_left_without_a_result_is_repaired_on_resume(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="sleep 30", timeout_s=60)], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { sleep 30 }", timeout_s=60)], [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url)
         mod = load_runtime(h)
         agent = mod.Agent(h)
-        agent.tool_bash = lambda args, k: (_ for _ in ()).throw(KeyboardInterrupt())   # dies mid-command
+        agent.tool_mlld = lambda args, k: (_ for _ in ()).throw(KeyboardInterrupt())   # dies mid-command
         with pytest.raises(KeyboardInterrupt):
             agent.run()
         agent.save_transcript(good=False)                    # what main() saves after a crash
@@ -457,7 +459,7 @@ def test_a_tool_call_left_without_a_result_is_repaired_on_resume(tmp_path):
 
 
 def test_a_reply_without_a_tool_call_ends_a_headless_run(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="true")], [say("all done")], [say("never asked")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { true }")], [say("all done")], [say("never asked")]])
     try:
         h = make_session(tmp_path, srv.url)
         assert load_runtime(h).Agent(h).run() == 0
@@ -523,8 +525,7 @@ def test_image_rejected_by_the_api_is_dropped_instead_of_killing_the_run(tmp_pat
                 reply(self, 400, {"error": {"message": "The image data you provided does not represent a valid image.",
                                             "code": "invalid_value"}})
                 return
-            out = ([{"type": "function_call", "id": "fc1", "call_id": "c1", "name": "bash",
-                     "arguments": json.dumps({"command": IMAGE_INTO_TRANSCRIPT})}] if "asked" not in state else
+            out = ([call("mlld", 1, source=shell_script(IMAGE_INTO_TRANSCRIPT))] if "asked" not in state else
                    [say("recovered")])
             state["asked"] = True
             reply(self, 200, {"id": "r", "status": "completed", "model": "fake", "output": out,

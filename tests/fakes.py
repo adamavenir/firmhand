@@ -111,6 +111,12 @@ class FakeResponses:
         self.httpd.server_close()
 
 
+def shell_script(*commands):
+    """Use the same mlld shell block for fixtures with redirects, heredocs or several shell commands."""
+    policy = "policy @allow_sh = { * { capabilities: { sh: true } } }"
+    return policy + "".join("\nrun sh {\n" + command + "\n}" for command in commands)
+
+
 def call(name, k, **args):
     return {"type": "function_call", "id": f"fc_{name}_{k}", "call_id": f"call_{name}_{k}", "name": name,
             "arguments": json.dumps(args)}

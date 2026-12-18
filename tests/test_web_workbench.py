@@ -303,7 +303,7 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
     client.hub.controller(done).emit({"type": "turn_end", "status": "replied", "summary": ""})
     c = client.hub.controller(run)
     c.busy, c.asked_at = True, time.time() - 75
-    c.emit({"type": "tool_start", "name": "bash", "args": {"command": "\nnpm test -- --watch=false\necho done"}})
+    c.emit({"type": "tool_start", "name": "mlld", "args": {"source": "\nnpm test -- --watch=false\necho done"}})
     page = chrome_page
     start(page, client, run)                           # the open one counts as seen: not one of those
     page.eval(f"unmarkSeen({bad!r}, 0); unmarkSeen({done!r}, 0); drawSessions()")
@@ -321,8 +321,8 @@ def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(clien
         page.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 1})
         page.wait_for("getComputedStyle(document.querySelector('.act-stop')).opacity === '0'")
         # a described step says what the conversation says, and keeps saying it while the model thinks after it
-        c.emit({"type": "tool_start", "name": "bash", "args": {"command": "ls", "description": "List the brand icons"}})
-        c.emit({"type": "tool_end", "name": "bash", "ok": True})
+        c.emit({"type": "tool_start", "name": "mlld", "args": {"source": "ls", "description": "List the brand icons"}})
+        c.emit({"type": "tool_end", "name": "mlld", "ok": True})
         c.emit({"type": "model_call"})
         page.wait_for("document.querySelector('.act-now').textContent === 'List the brand icons'")
         assert not page.eval("document.querySelector('.act-now').classList.contains('cmd')")
@@ -357,7 +357,7 @@ def test_a_turn_says_what_it_is_doing():
 
     now = doing({"type": "model_call"}, None)
     assert now == {"kind": "thinking"}
-    now = doing({"type": "tool_start", "name": "bash", "args": {"command": "\n  make all\nmake test"}}, now)
+    now = doing({"type": "tool_start", "name": "mlld", "args": {"source": "\n  make all\nmake test"}}, now)
     assert now == {"kind": "command", "text": "make all"}
     assert doing({"type": "tool_output"}, now) is now
     now = doing({"type": "text", "delta": "Done"}, doing({"type": "tool_end"}, now))
@@ -366,7 +366,7 @@ def test_a_turn_says_what_it_is_doing():
     assert doing({"type": "turn_end", "status": "replied"}, now) is None
     # a described step: its description is what Activity says, and it stays while the model thinks after it,
     # as the conversation's own live line does
-    step = {"type": "tool_start", "name": "bash", "args": {"command": "make", "description": "Build the site"}}
+    step = {"type": "tool_start", "name": "mlld", "args": {"source": "make", "description": "Build the site"}}
     now = doing(step, None)
     assert now == {"kind": "command", "text": "Build the site", "label": "Build the site"}
     now = doing({"type": "model_call"}, doing({"type": "tool_end"}, now))

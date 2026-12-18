@@ -22,7 +22,7 @@ from prompt_toolkit.utils import get_cwidth
 from rich.console import Console
 from rich.text import Text
 
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 from firmhand import inputs, session, style, tui, ui
 from firmhand.runtime import agent as runtime
 from repl_driver import Driver, wait_until
@@ -77,8 +77,8 @@ def started(tmp_path, script, **settings):
 
 # ---- 1. what a running command writes, as it comes ------------------------------------------------------------------
 def test_the_models_command_shows_the_end_of_its_output_while_it_runs_and_ctrl_o_all_of_it(tmp_path):
-    srv, drv = started(tmp_path, [[call("bash", 1, command="for i in 1 2 3 4 5 6; do echo line$i; done; "
-                                                         "echo $$ > pid; sleep 30")]])
+    source = shell_script("for i in 1 2 3 4 5 6; do echo line$i; done", "echo $$ > pid; sleep 30")
+    srv, drv = started(tmp_path, [[call("mlld", 1, source=source)]])
     try:
         drv.send("run it\r")
         wait_until(lambda: (tmp_path / "pid").exists(), what="the command")
@@ -101,7 +101,7 @@ def test_ctrl_o_shows_a_running_command_whole_with_every_line_of_a_heredoc():
     try:
         r.expanded = True
         r("model_call", {"turn": 1})
-        r("tool_start", {"name": "bash", "args": {"command": command}, "output": str(out)})
+        r("tool_start", {"name": "mlld", "args": {"source": command}, "output": str(out)})
         r.group.block.changed()
         text = "\n".join(log.lines)
         assert "running" in text and "3 notes.md" in text                   # what it wrote so far
@@ -140,7 +140,7 @@ def test_your_own_command_streams_its_output_to_the_screen(tmp_path):
 
 # ---- 2. a question open while the model works ---------------------------------------------------------------------- #
 def test_a_picker_open_during_a_turn_is_drawn_again_as_the_log_grows(tmp_path, monkeypatch):
-    srv, drv = started(tmp_path, [[call("bash", 1, command="echo $$ > pid; sleep 3")], [say("done")]])
+    srv, drv = started(tmp_path, [[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 3"))], [say("done")]])
     try:
         drv.send("work\r")
         wait_until(lambda: (tmp_path / "pid").exists(), what="the command")
@@ -422,8 +422,8 @@ def test_status_names_the_key_in_use_the_way_the_credentials_list_does(tmp_path,
 def test_diff_all_covers_the_whole_session_and_says_which_range(tmp_path):
     work = tmp_path / "work"
     work.mkdir()
-    srv, drv = started(work, [[call("bash", 1, command="echo one > a.txt")], [say("ok")],
-                              [call("bash", 2, command="echo two > b.txt")], [say("ok")]])
+    srv, drv = started(work, [[call("mlld", 1, source=shell_script("echo one > a.txt"))], [say("ok")],
+                              [call("mlld", 2, source=shell_script("echo two > b.txt"))], [say("ok")]])
     try:
         drv.turn("make a")
         drv.turn("make b")
@@ -523,7 +523,7 @@ def test_theme_auto_asks_the_terminal_at_every_start(tmp_path, monkeypatch):
 
 # ---- 15. small things ------------------------------------------------------------------------------------------------
 def test_undo_asks_with_keeping_the_files_first(tmp_path):
-    srv, drv = started(tmp_path, [[call("bash", 1, command="echo x > made.txt")], [say("made")]])
+    srv, drv = started(tmp_path, [[call("mlld", 1, source=shell_script("echo x > made.txt"))], [say("made")]])
     try:
         drv.turn("make a file " + "with a long description " * 5)
         drv.send("/undo\r")
@@ -538,7 +538,7 @@ def test_undo_asks_with_keeping_the_files_first(tmp_path):
 
 
 def test_ctrl_d_while_the_model_works_asks_in_a_flash_not_in_the_conversation(tmp_path):
-    srv, drv = started(tmp_path, [[call("bash", 1, command="echo $$ > pid; sleep 30")]])
+    srv, drv = started(tmp_path, [[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 30"))]])
     try:
         drv.send("work\r")
         wait_until(lambda: (tmp_path / "pid").exists(), what="the command")
@@ -813,7 +813,7 @@ def test_copy_takes_an_earlier_reply_or_a_code_block(tmp_path, monkeypatch):
 
 
 def test_ctrl_r_searches_what_was_sent_while_the_model_works_and_ctrl_l_redraws(tmp_path):
-    srv, drv = started(tmp_path, [[say("one")], [call("bash", 1, command="echo $$ > pid; sleep 30")]])
+    srv, drv = started(tmp_path, [[say("one")], [call("mlld", 1, source=shell_script("echo $$ > pid; sleep 30"))]])
     try:
         drv.turn("an earlier message")
         drv.send("work\r")

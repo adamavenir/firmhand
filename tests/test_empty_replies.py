@@ -16,15 +16,16 @@ def upstream(request, monkeypatch):
     if case.startswith("chat"):
         empty = {"chat-null": {}, "chat-space": {"content": " \n\t"},
                  "chat-thinking": {"reasoning": "Still thinking."}, "chat-json": ("json", {})}[case]
-        return (FakeChat, empty, {"content": "Finished."}, {"tool_calls": [("bash", {"command": "echo checked"})]},
+        return (FakeChat, empty, {"content": "Finished."},
+                                  {"tool_calls": [("mlld", {"source": "run cmd { echo checked }"})]},
                 {"provider": "openai-chat", "model": "gw-gemini-4-carbon"}, "messages")
     if case.startswith("responses"):
         empty = [] if case == "responses-empty" else [say(" \n\t")]
-        return (FakeResponses, empty, [say("Finished.")], [call("bash", 1, command="echo checked")],
+        return (FakeResponses, empty, [say("Finished.")], [call("mlld", 1, source="run cmd { echo checked }")],
                 {"provider": "openai-responses"}, "input")
     empty = [] if case == "anthropic-empty" else [thinking("Still thinking.", "sig")]
     monkeypatch.setenv("FH_EMPTY_TEST_KEY", "test-key")
-    return (FakeAnthropic, empty, [text("Finished.")], [tool_use("bash", 1, command="echo checked")],
+    return (FakeAnthropic, empty, [text("Finished.")], [tool_use("mlld", 1, source="run cmd { echo checked }")],
             {"provider": "anthropic", "model": "claude-opus-5-5", "auth": "api_key",
              "api_key_env": "FH_EMPTY_TEST_KEY"}, "messages")
 
@@ -88,7 +89,7 @@ def test_three_empty_replies_fail_instead_of_reporting_success(tmp_path, upstrea
 
 
 def test_another_tool_resets_the_empty_reply_count(tmp_path):
-    srv = FakeChat([{}, {}, {"tool_calls": [("bash", {"command": "echo checked"})]},
+    srv = FakeChat([{}, {}, {"tool_calls": [("mlld", {"source": "run cmd { echo checked }"})]},
                     {}, {}, {"content": "Finished."}])
     try:
         h, agent = agent_for(tmp_path, srv, {"provider": "openai-chat"})

@@ -35,7 +35,7 @@ def test_cli_renders_cjk_markdown_and_survives_resize_across_terminal_widths(tmp
 
 def test_cli_rapid_interrupt_during_running_command_stays_clean(tmp_path, isolated_home):
     srv = FakeResponses([
-        [call("bash", 1, command="sleep 30")],
+        [call("mlld", 1, source="run cmd { sleep 30 }")],
         [say("Recovered cleanly.")],
     ])
     try:

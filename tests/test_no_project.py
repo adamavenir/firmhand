@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 import pytest
 
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 from firmhand import server, session
 from firmhand.control import Controller
 from repl_driver import wait_until
@@ -128,7 +128,8 @@ def test_no_project_group_pagination_pins_archives_and_search(client, monkeypatc
 
 
 def test_model_runs_in_workspace_and_reopen_and_branches_keep_it(client):
-    srv = FakeResponses([[call("bash", 1, command="pwd; printf made > result.txt")], [say("Saved result.txt.")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("pwd; printf made > result.txt"))],
+                         [say("Saved result.txt.")]])
     try:
         session.save_setting("api_base", srv.url)
         sid = client.request("/api/sessions", {"project": None})[1]["id"]

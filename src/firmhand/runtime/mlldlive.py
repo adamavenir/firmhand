@@ -20,15 +20,17 @@ class LiveMlld:
         self.proc: subprocess.Popen | None = None
         self._frames: queue.Queue = queue.Queue()
         self._next_id = 0
+        self._done = threading.Event()
 
     def ensure(self) -> subprocess.Popen:
         if self.proc is not None and self.proc.poll() is None:
             return self.proc
         self._frames = queue.Queue()
+        self._done = threading.Event()
         with open(self.stderr_path, "ab") as err:
             self.proc = subprocess.Popen(self.argv, cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=err, start_new_session=True, env=self.env)
-        threading.Thread(target=_read_frames, args=(self.proc, self._frames), daemon=True).start()
+        threading.Thread(target=_read_frames, args=(self.proc, self._frames, self._done), daemon=True).start()
         return self.proc
 
     def kill(self) -> None:
@@ -52,27 +54,32 @@ class LiveMlld:
             self.proc = proc
             self.kill()
 
-    def run(self, script: str, file_path: str, timeout_s: float, write: Callable[[str], None]) -> dict[str, Any]:
+    def run(self, script: str, file_path: str, timeout_s: float, write: Callable[[str], None],
+            on_wait: Callable[[threading.Event, float], None] | None = None) -> dict[str, Any]:
         """Run *script* as if it were the file *file_path*, passing its output to *write* as it streams.
 
         Returns {"status": "ok" | "error" | "timeout" | "gone", "security": ..., "error": ...}."""
-        proc = self.ensure()
+        # The agent registered this process for cancellation under its lock. Never restart it mid-call.
+        proc = self.proc if self.proc is not None else self.ensure()
+        self._done.clear()
         self._next_id += 1
         rid = self._next_id
         self._send(proc, {"method": "process", "id": rid, "params": {"script": script, "filePath": file_path}})
         deadline = time.monotonic() + timeout_s
         cancelled_at: float | None = None
         while True:
+            now = time.monotonic()
+            if cancelled_at is None and now >= deadline:
+                cancelled_at = now
+                self._send(proc, {"method": "cancel", "id": rid})
+            elif cancelled_at is not None and now - cancelled_at >= CANCEL_GRACE_S:
+                self.kill()
+                return {"status": "timeout"}
+            elif on_wait and cancelled_at is None and not self._done.is_set():
+                on_wait(self._done, deadline)
             try:
-                frame = self._frames.get(timeout=0.2)
+                frame = self._frames.get(timeout=0.1)
             except queue.Empty:
-                now = time.monotonic()
-                if cancelled_at is None and now >= deadline:
-                    cancelled_at = now
-                    self._send(proc, {"method": "cancel", "id": rid})
-                elif cancelled_at is not None and now - cancelled_at >= CANCEL_GRACE_S:
-                    self.kill()
-                    return {"status": "timeout"}
                 continue
             if frame is None:
                 self.proc = None
@@ -98,12 +105,17 @@ class LiveMlld:
             pass                               # the reader sees EOF and reports the server gone
 
 
-def _read_frames(proc: subprocess.Popen, frames: queue.Queue) -> None:
+def _read_frames(proc: subprocess.Popen, frames: queue.Queue, done: threading.Event) -> None:
     for line in proc.stdout:
         try:
-            frames.put(json.loads(line))
+            frame = json.loads(line)
+            # The server outlives each request. A stalled cache refresh needs the reply, not process exit.
+            if isinstance(frame, dict) and "id" in frame and "event" not in frame:
+                done.set()
+            frames.put(frame)
         except ValueError:
             frames.put({"event": {"type": "raw", "text": line.decode("utf-8", errors="replace")}})
+    done.set()
     frames.put(None)
 
 

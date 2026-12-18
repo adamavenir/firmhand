@@ -14,7 +14,7 @@ from prompt_toolkit.key_binding import KeyPress
 from prompt_toolkit.keys import Keys
 from rich.console import Console
 
-from fakes import FakeResponses, call, developer_texts, load_runtime, make_session, say, transcript
+from fakes import FakeResponses, call, developer_texts, load_runtime, make_session, say, transcript, shell_script
 from repl_driver import Driver, wait_until
 from firmhand import cli, session, ui
 from firmhand.runtime import agent as runtime, progress
@@ -23,7 +23,7 @@ from firmhand.runtime import agent as runtime, progress
 # ---- turns ------------------------------------------------------------------------------------------------------------ #
 def test_a_reply_without_tools_ends_the_turn_and_the_next_message_continues(tmp_path):
     srv = FakeResponses([[say("Hi! What should I do?")],
-                         [call("bash", 2, command="echo hello > hello.txt")], [say("Created hello.txt.")]])
+                         [call("mlld", 2, source=shell_script("echo hello > hello.txt"))], [say("Created hello.txt.")]])
     try:
         h = make_session(tmp_path, srv.url, max_turns=None)
         agent = load_runtime(h).Agent(h)
@@ -73,16 +73,17 @@ def test_finish_is_not_a_tool_and_a_reply_ends_the_turn(tmp_path):
         assert agent.submit("go") == ("replied", "all done")
     finally:
         srv.close()
-    assert [t["name"] for t in srv.requests[0]["tools"]] == ["bash"]
+    assert [t["name"] for t in srv.requests[0]["tools"]] == ["mlld"]
     outs = [i["output"] for i in transcript(h) if i.get("type") == "function_call_output"]
     assert outs == ["unknown tool finish"]
 
 
 def test_an_interrupt_closes_open_tool_calls_and_tells_the_model(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo one"), call("bash", 2, command="echo two")], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo one }"),
+                         call("mlld", 2, source="run cmd { echo two }")], [say("ok")]])
 
     def ctrl_c_on_second_tool(kind, data):
-        if kind == "tool_start" and data["args"].get("command") == "echo two":
+        if kind == "tool_start" and data["args"].get("source") == "run cmd { echo two }":
             raise KeyboardInterrupt
 
     try:
@@ -99,12 +100,12 @@ def test_an_interrupt_closes_open_tool_calls_and_tells_the_model(tmp_path):
     sent = srv.requests[1]["input"]
     calls = {i["call_id"] for i in sent if i.get("type") == "function_call"}
     outputs = {i["call_id"]: i["output"] for i in sent if i.get("type") == "function_call_output"}
-    assert calls == set(outputs) and "interrupted by the user" in outputs["call_bash_2"]
+    assert calls == set(outputs) and "interrupted by the user" in outputs["call_mlld_2"]
     assert any("interrupted your previous turn" in t for t in developer_texts(sent))
 
 
 def test_ctrl_c_during_a_command_kills_its_process_group(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 30")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 30"))]])
     try:
         h = make_session(tmp_path, srv.url)
         agent = load_runtime(h).Agent(h)
@@ -154,7 +155,7 @@ def test_reasoning_items_rejected_after_a_model_switch_are_dropped(tmp_path):
     assert len(requests) == 2 and not any(i.get("type") == "reasoning" for i in transcript(h))
 
 
-def test_bash_tool_names_the_real_account(tmp_path):
+def test_mlld_tool_names_the_real_account(tmp_path):
     mod = load_runtime(tmp_path / "s")
     assert "as root in the workdir" in mod.TOOLS[0]["description"]
     agent = mod.Agent(tmp_path / "s")
@@ -228,11 +229,12 @@ def test_renderer_shows_text_commands_output_and_context_edits():
     r("stream", {"event": "response.output_text.delta", "data": {"delta": "Checking "}})
     r("stream", {"event": "response.output_text.delta", "data": {"delta": "the tests."}})
     r("stream", {"event": "response.output_item.done", "data": {}})
-    r("tool_start", {"name": "bash", "args": {"command": "pytest -q", "timeout_s": 600}})
-    r("tool_end", {"name": "bash", "args": {}, "result": "\n".join(f"line {i}" for i in range(20)) + "\n[exit 1, 2.0s]"})
+    r("tool_start", {"name": "mlld", "args": {"source": "run cmd { pytest -q }", "timeout_s": 600}})
+    result = "\n".join(f"line {i}" for i in range(20)) + "\n[exit 1, 2.0s]"
+    r("tool_end", {"name": "mlld", "args": {}, "result": result})
     r("transcript_edit", {"when": "mid-turn", "before": 40, "after": 12})
     out = buf.getvalue()
-    assert " ├─ Checking the tests." in out and " ├─ $ pytest -q · timeout 10m 00s" in out
+    assert " ├─ Checking the tests." in out and " ├─ $ run cmd { pytest -q } · timeout 10m 00s" in out
     assert " │    line 0" in out and "… +15 lines" in out and "line 19" in out and "exit 1 · 2.0s" in out
     assert " ◆ The model edited its own context · 40 → 12 items" in out
 
@@ -282,7 +284,7 @@ def test_repl_sends_a_message_with_context_runs_a_command_and_quits(tmp_path):
 
 
 def test_typing_while_the_model_works_is_delivered_at_its_next_step(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="sleep 1.5; echo slept")], [say("Checked both.")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("sleep 1.5; echo slept"))], [say("Checked both.")]])
     try:
         session.save_setting("api_base", srv.url)
         drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
@@ -305,7 +307,8 @@ def test_typing_while_the_model_works_is_delivered_at_its_next_step(tmp_path):
 
 
 def test_esc_stops_a_running_command_and_the_session_goes_on(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 30")], [say("Stopped, as you asked.")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 30"))],
+                         [say("Stopped, as you asked.")]])
     try:
         session.save_setting("api_base", srv.url)
         drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
@@ -366,7 +369,7 @@ def test_ctrl_c_cuts_a_model_response_that_is_still_streaming(tmp_path):
 
 
 def test_print_mode_writes_the_summary_to_stdout(tmp_path, monkeypatch, capsys):
-    srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("said hi")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { echo hi }")], [say("said hi")]])
     try:
         session.save_setting("api_base", srv.url)
         monkeypatch.chdir(tmp_path)
@@ -374,7 +377,7 @@ def test_print_mode_writes_the_summary_to_stdout(tmp_path, monkeypatch, capsys):
     finally:
         srv.close()
     captured = capsys.readouterr()
-    assert captured.out == "said hi\n" and " ├─ $ echo hi" in captured.err
+    assert captured.out == "said hi\n" and " ├─ $ run cmd { echo hi }" in captured.err
     assert srv.requests[0]["model"] == "test-model"
     assert srv.requests[0]["input"][0]["content"][0]["text"].endswith("</context>\n\nsay hi\n")
 
@@ -398,7 +401,7 @@ def test_replies_render_as_markdown_blocks():
 def test_esc_esc_rewinds_the_conversation_and_the_files_to_before_a_message(tmp_path):
     """Esc Esc on an empty input lists your messages; going back before one restores the
     files and the conversation from it on, and puts the message back in the input."""
-    srv = FakeResponses([[say("one")], [call("bash", 1, command="echo hi > made.txt")], [say("two")]])
+    srv = FakeResponses([[say("one")], [call("mlld", 1, source=shell_script("echo hi > made.txt"))], [say("two")]])
     try:
         session.save_setting("api_base", srv.url)
         work = tmp_path / "work"                       # not the folder that holds the sessions

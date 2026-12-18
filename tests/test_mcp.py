@@ -169,7 +169,7 @@ def test_a_tool_s_image_is_saved_and_its_path_is_what_the_model_gets(tmp_path):
     assert mcp.result_text({"content": [], "structuredContent": {"n": 1}}) == '{\n "n": 1\n}'
 
 
-def test_a_session_is_told_the_servers_names_and_how_bash_reaches_them(tmp_path):
+def test_a_session_is_told_the_servers_names_and_how_mlld_reaches_them(tmp_path):
     assert "<mcp_servers>" not in session.context_block(tmp_path)             # none set up: nothing is added
     session.save_setting("mcp_servers", {"files": {"command": "x"}, "docs": {"url": "http://y"}, "broken": {}})
     block = session.context_block(tmp_path)
@@ -179,12 +179,12 @@ def test_a_session_is_told_the_servers_names_and_how_bash_reaches_them(tmp_path)
 
 
 def test_the_model_reaches_a_server_with_a_command(stdio_server, tmp_path):
-    from fakes import FakeResponses, call, say
+    from fakes import FakeResponses, call, say, shell_script
     from firmhand import control
     work = tmp_path / "work"
     work.mkdir()
     command = session.own_command() + """ mcp call files echo '{"text": "from the model"}'"""
-    srv = FakeResponses([[call("bash", 1, command=command)], [say("Called it.")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script(command))], [say("Called it.")]])
     try:
         session.save_setting("api_base", srv.url)
         session.set_trust(work, True)
@@ -196,7 +196,7 @@ def test_the_model_reaches_a_server_with_a_command(stdio_server, tmp_path):
         srv.close()
     first = srv.requests[0]["input"][0]["content"][0]["text"]
     assert "<mcp_servers>" in first and "\n- files\n" in first
-    assert [t["name"] for t in srv.requests[0]["tools"]] == ["bash"]          # no tool was added
+    assert [t["name"] for t in srv.requests[0]["tools"]] == ["mlld"]          # no tool was added
     output = next(i["output"] for i in srv.requests[1]["input"] if i.get("type") == "function_call_output")
     assert output.startswith("from the model | roots: -32601 | token: secret-1\n[exit 0")
 

@@ -892,11 +892,7 @@ def export_markdown(d: Path, max_output_lines: int = 60) -> str:
         elif kind == "tool_result" and ev.get("tool") == "mlld":
             if not open_console:
                 out += [f"{fence}console"]
-            text = ""
-            try:
-                text = Path(str(ev.get("output"))).read_text(encoding="utf-8", errors="replace").split("\n", 1)[-1]
-            except (OSError, ValueError):
-                pass
+            text = export.bash_output({"args": args if open_console else {}, "result": ev})
             body = text.rstrip("\n").splitlines()
             if len(body) > max_output_lines:
                 body = body[: max_output_lines // 2] + [f"… {len(body) - max_output_lines} lines …"] + body[-max_output_lines // 2:]

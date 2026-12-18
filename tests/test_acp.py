@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 from firmhand import session
 
 
@@ -126,8 +126,8 @@ def test_initialize_validation_and_stdout(peers, tmp_path):
     assert not json.loads((session.sessions_dir() / sid / "config.json").read_text())["project_instructions"]
 
 
-def test_prompt_bash_stream_and_reload(peers, tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="printf acp-demo > result.txt; printf running")],
+def test_prompt_mlld_stream_and_reload(peers, tmp_path):
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("printf acp-demo > result.txt; printf running"))],
                          [say("Done ✓")], [say("Resumed")]])
     configure(srv)
     try:
@@ -154,8 +154,8 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
 
 
 def test_cancel_running_command_and_continue(peers, tmp_path):
-    command = "echo $$ > command.pid; printf started; sleep 20; touch should-not-exist"
-    srv = FakeResponses([[call("bash", 1, command=command)], [say("Again")]])
+    source = shell_script("echo started", "echo $$ > command.pid; sleep 20; touch should-not-exist")
+    srv = FakeResponses([[call("mlld", 1, source=source)], [say("Again")]])
     configure(srv)
     try:
         peer = peers()
@@ -163,7 +163,7 @@ def test_cancel_running_command_and_continue(peers, tmp_path):
         sid = peer.new(tmp_path)
         rid = peer.prompt(sid, "wait")
         peer.until(lambda m: m.get("params", {}).get("update", {}).get("sessionUpdate") == "tool_call")
-        peer.until(lambda m: any(c.get("content", {}).get("text") == "started"
+        peer.until(lambda m: any(c.get("content", {}).get("text", "").strip() == "started"
                                  for c in m.get("params", {}).get("update", {}).get("content", [])
                                  if isinstance(c, dict)))
         pid = int((tmp_path / "command.pid").read_text())
@@ -188,7 +188,7 @@ def test_session_mcp_stdio_is_real_private_and_literal(peers, tmp_path, monkeypa
     # The host's literal ${...} must not be expanded using the agent's environment.
     monkeypatch.setenv("LOCAL_VALUE", "must-not-expand")
     command = session.own_command() + ' mcp call host echo ' + shlex.quote('{"text": "from ACP"}')
-    srv = FakeResponses([[call("bash", 1, command=command)], [say("Called host")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script(command))], [say("Called host")]])
     configure(srv)
     try:
         peer = peers()
@@ -200,7 +200,7 @@ def test_session_mcp_stdio_is_real_private_and_literal(peers, tmp_path, monkeypa
         assert "from ACP | roots: -32601 | token: ${LOCAL_VALUE}" in output
         initial = srv.requests[0]["input"][0]["content"][0]["text"]
         assert "\n- host\n" in initial and "FAKE_TOKEN" not in initial
-        assert [t["name"] for t in srv.requests[0]["tools"]] == ["bash"]
+        assert [t["name"] for t in srv.requests[0]["tools"]] == ["mlld"]
         directory = session.sessions_dir() / sid
         assert "FAKE_TOKEN" not in (directory / "config.json").read_text()
         assert "FAKE_TOKEN" not in (directory / ".state/acp-mcp.json").read_text()
@@ -333,7 +333,7 @@ def test_cancel_model_wait_and_stream_then_continue(peers, tmp_path, monkeypatch
 
 
 def test_eof_during_a_command_stops_it(peers, tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="sleep 20; touch should-not-exist")]])
+    srv = FakeResponses([[call("mlld", 1, source=shell_script("sleep 20; touch should-not-exist"))]])
     configure(srv)
     try:
         peer = peers()
@@ -354,7 +354,7 @@ def test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp(peers, tmp_path
 
     def first(_):
         barrier.wait(4)
-        return [call("bash", 1, command=command)]
+        return [call("mlld", 1, source=shell_script(command))]
 
     left, right = FakeResponses([first, [say("left finished")]]), FakeResponses([first, [say("right finished")]])
     a, b = tmp_path / "left", tmp_path / "right"

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from acp import PROTOCOL_VERSION, Client, spawn_agent_process, text_block
 
-from fakes import FakeResponses, call, say
+from fakes import FakeResponses, call, say, shell_script
 
 
 class DemoClient(Client):
@@ -25,7 +25,7 @@ class DemoClient(Client):
     async def session_update(self, session_id, update, **kwargs):
         self.updates.append(update)
         if update.session_update == "tool_call_update":
-            if any(getattr(getattr(item, "content", None), "text", "") == "SDK-running"
+            if any(getattr(getattr(item, "content", None), "text", "").strip() == "SDK-running"
                    for item in (update.content or [])):
                 self.started.set()
         if update.session_update == "user_message_chunk":
@@ -38,7 +38,7 @@ async def check(root: Path):
     work = root / "work"
     work.mkdir()
     srv = FakeResponses([[say("SDK connected")],
-                         [call("bash", 1, command="printf SDK-running; sleep 20; touch should-not-exist")],
+                         [call("mlld", 1, source=shell_script("echo SDK-running", "sleep 20; touch should-not-exist"))],
                          [say("SDK resumed")]])
     session.write_settings({"api_base": srv.url, "model": "offline", "auth": "none", "session_titles": "off"})
     env = {k: v for k, v in os.environ.items()

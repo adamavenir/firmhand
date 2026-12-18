@@ -12,7 +12,7 @@ from test_runtime import serve
 
 
 def test_the_model_sees_the_window_in_its_status_line(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="true")], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { true }")], [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url, context_window=500000)
         assert load_runtime(h).Agent(h).run() == 0
@@ -23,7 +23,7 @@ def test_the_model_sees_the_window_in_its_status_line(tmp_path):
 
 
 def test_benchmark_sessions_without_a_window_keep_the_old_status_line(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="true")], [say("ok")]])
+    srv = FakeResponses([[call("mlld", 1, source="run cmd { true }")], [say("ok")]])
     try:
         h = make_session(tmp_path, srv.url)
         assert load_runtime(h).Agent(h).run() == 0

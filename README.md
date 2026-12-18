@@ -20,7 +20,6 @@ exercised: the interactive terminal UI, the browser UI, the desktop app, resume,
   read in one script and wrote out as literal text in the next arrives as the model's own words.
 - Commands run without mlld's workspace box by default (`"mlld_box": "off"` in the session config; `"on"` restores
   it).
-- The prompt cache is not kept warm while a long script runs.
 
 ## Running
 
@@ -48,6 +47,12 @@ not a bundled manual or an extra tool. `src/firmhand/runtime/mlldlive.py` is the
 
 The rest of the harness (providers, transcript editing, compaction, the meter, hooks, the UIs) is Freehand's, renamed;
 see `docs/`.
+
+## Testing the mlld integration
+
+The offline suite uses a stand-in for the live server and executes fixture commands in real subprocesses. With mlld
+on `PATH`, `uv run pytest -q --real-mlld tests/test_mlld_docs.py tests/test_runtime.py` exercises the installed
+server instead. Both modes use scripted model responses, not a model API.
 
 ## License
 
