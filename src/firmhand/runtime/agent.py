@@ -31,10 +31,8 @@ import os
 import random
 import re
 import shutil
-import signal
 import socket
 import ssl
-import subprocess
 import sys
 import threading
 import time
@@ -748,8 +746,8 @@ class Agent:
         self.stream_listener: Callable[[str, dict[str, Any]], Any] | None = None   # sees every streamed event
         self._pending_summaries: list[str] = []
         self._cancel = threading.Event()     # set by cancel() from another thread; checked at every step
-        self._cancel_lock = threading.Lock() # synchronizes cancel() with _proc / _abort registration
-        self._proc: subprocess.Popen | None = None    # the mlld server while a script runs, so cancel() can kill it
+        self._cancel_lock = threading.Lock() # synchronizes cancel() with _request / _abort registration
+        self._request: _mlldlive.Request | None = None
         self._live: Any = None                         # the long-running mlld server, started on the first script
         self._live_key: tuple[str, ...] | None = None
         self._resp: Any = None                         # the open model response, so cancel() can cut it
@@ -820,12 +818,9 @@ class Agent:
         """Stop the running turn: cut the model response, kill the running command; submit() raises Cancelled."""
         with self._cancel_lock:
             self._cancel.set()
-            proc, resp, abort = self._proc, self._resp, self._abort
-        if proc is not None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            request, resp, abort = self._request, self._resp, self._abort
+        if request is not None:
+            request.cancel()
         if abort is not None:
             try:
                 abort()
@@ -1573,18 +1568,13 @@ class Agent:
 
             with self._cancel_lock:
                 self._check_cancel()
-                self._proc = live.ensure()
+                # The virtual path anchors relative loads in the workdir, not the session log directory.
+                self._request = live.request("process", script=cmd, filePath=str(Path(cwd) / "firmhand-script.mld"))
             try:
-                # filePath names a file in the workdir so relative paths resolve from there; it need not exist.
-                # Its name also names the run's tape folder, which may not start with a dot.
-                res = live.run(cmd, str(Path(cwd) / "firmhand-script.mld"), timeout, write,
-                               on_wait=self._cache_keepalive())
-            except KeyboardInterrupt:          # the person interrupted: the server's own session never sees Ctrl-C
-                live.kill()
-                raise
+                res = self._request.run(timeout, write, on_wait=self._cache_keepalive())
             finally:
                 with self._cancel_lock:
-                    self._proc = None
+                    self._request = None
             killed = res["status"] == "timeout"
             rc = 0 if res["status"] == "ok" else 1
             if res["status"] == "error" and res.get("error"):
@@ -1594,7 +1584,7 @@ class Agent:
                 write(f"mlld: server exited during this script; check that {live.argv[0]} supports "
                       f"'serve live --stdio'. See {live.stderr_path}. The next script starts a new server.\n")
             security = res.get("security") or {}
-        self._check_cancel()                   # cancel() killed it: the turn ends, the output is not shown to the model
+        self._check_cancel()                   # a stopped turn does not show its output to the model
         dur = now() - t1
         if self.post_bash_hook:
             try:
@@ -1622,6 +1612,10 @@ class Agent:
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s{marks}{labels}]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
 
+    def close(self) -> None:
+        if self._live is not None:
+            self._live.close()
+
     def _live_server(self, cwd: str, env: dict[str, str]) -> Any:
         """The mlld server for this workdir and settings, started again when either changed."""
         binary = self.cfg.get("mlld_bin") or "mlld"
@@ -1633,13 +1627,13 @@ class Agent:
                 raise FileNotFoundError(f"{binary} not found on PATH; install mlld or set mlld_bin")
             mlld = os.path.abspath(found)
         box = str(self.cfg.get("mlld_box") or "off")
+        env = dict(env, MLLD_BOX=box, FIRMHAND_MLLD_BIN=mlld)
         key = (mlld, cwd, box)
-        if self._live is not None and self._live_key != key:
+        if self._live is not None and (self._live_key != key or self._live.env != env):
             self._live.close()
             self._live = None
         if self._live is None:
             # A script's PATH can differ from ours. Keep howto on the server's installation.
-            env = dict(env, MLLD_BOX=box, FIRMHAND_MLLD_BIN=mlld)
             self._live = _mlldlive.LiveMlld([mlld, "serve", "live", "--stdio"], cwd, env,
                                             str(self.out_dir / "mlld-server.stderr.log"))
             self._live_key = key
@@ -1771,7 +1765,7 @@ class Agent:
 
     def run(self) -> int:
         """Headless: work on task.md until the model replies without a tool call or a stop condition is reached."""
-        with self._session_lock():
+        with contextlib.closing(self), self._session_lock():
             resumed = self.start()
             if not resumed:
                 tf = self.h / "task.md"

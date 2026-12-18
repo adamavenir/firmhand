@@ -43,7 +43,7 @@ def test_cli_rapid_interrupt_during_running_command_stays_clean(tmp_path, isolat
         d = session.create(tmp_path, interactive=True)
         drv = Driver(d, tmp_path, width=90)
         drv.send("run sleep\r")
-        wait_until(lambda: drv.app.agent._proc is not None, timeout=10, what="sleep process to start")
+        wait_until(lambda: drv.app.agent._request is not None, timeout=10, what="sleep process to start")
         # Rapid Esc + Ctrl-C while bash is running
         drv.send("\x1b")
         time.sleep(0.05)

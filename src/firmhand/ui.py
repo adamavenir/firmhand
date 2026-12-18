@@ -1636,6 +1636,7 @@ class Interactive:
                 finally:
                     self.terminal_theme.close()
         finally:
+            self.agent.close()
             if self.log is not None:
                 # prompt_toolkit turns line wrapping off while it draws and back on only in a "done" frame, which
                 # hold_screen skips; left off, every long line in the shell afterwards is cut at the edge.
@@ -3332,6 +3333,8 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
         if not tidied:
             stopped()
         return 130, ""
+    finally:
+        agent.close()
     renderer.settle()
     renderer.close_line()
     meta = agent.meta

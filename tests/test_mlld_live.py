@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import threading
+import time
 
 import pytest
 
@@ -58,3 +61,83 @@ def test_effect_taint_and_denial_survive_without_a_result():
     assert result["security"]["untrusted"] and result["security"]["secret"]
     assert result["denials"] == [{"code": "GUARD_DENIED", "rule": "test"}]
     assert not result["error"]
+
+
+def test_interleaved_requests_and_cancel_share_server(tmp_path):
+    binary = server(tmp_path, """
+for line in sys.stdin:
+    req = json.loads(line)
+    rid = req["id"]
+    if req["method"] == "cancel":
+        print(json.dumps({"id": rid, "error": {"code": "ABORTED"}}), flush=True)
+    elif req["method"] == "process":
+        print(json.dumps({"event": {"requestId": rid, "type": "effect", "effect": {"type": "both",
+                                                                              "content": str(rid)}}}), flush=True)
+    else:
+        print(json.dumps({"id": rid, "result": {"ok": True}}), flush=True)
+""")
+    live = mlldlive.LiveMlld([binary], str(tmp_path), dict(os.environ), str(tmp_path / "stderr"))
+    try:
+        first = live.request("process", script="first")
+        second = live.request("process", script="second")
+        assert live.request("validate").wait(2)["result"]["ok"]
+        assert not first.done.is_set() and not second.done.is_set()
+        for req in (second, first):
+            chunks = []
+            req.cancel()
+            req.cancel()
+            assert req.run(2, chunks.append)["status"] == "timeout"
+            assert chunks == [str(req.id)]
+        assert live.request("validate").proc is first.proc
+    finally:
+        live.close()
+    assert first.proc.poll() is not None
+
+
+def test_cancel_fallback_releases_all_waiters(tmp_path, monkeypatch):
+    binary = server(tmp_path, 'for line in sys.stdin: pass\n')
+    monkeypatch.setattr(mlldlive, "CANCEL_GRACE_S", 0.05)
+    live = mlldlive.LiveMlld([binary], str(tmp_path), dict(os.environ), str(tmp_path / "stderr"))
+    try:
+        first = live.request("process")
+        second = live.request("process")
+        assert first.run(0.1, print)["status"] == "timeout"
+        assert second.run(1, print)["status"] == "gone"
+        assert first.proc.poll() is not None
+        assert live.request("process").proc is not first.proc
+    finally:
+        live.close()
+
+
+def test_cancel_agent_reuses_live_process(tmp_path, installed_mlld):
+    if not installed_mlld:
+        pytest.skip("mlld not installed")
+    h = make_session(tmp_path, "", mlld_bin=installed_mlld)
+    mod = load_runtime(h)
+    agent = mod.Agent(h)
+    agent.start()
+    stopped = threading.Event()
+
+    def run():
+        with pytest.raises(mod.Cancelled):
+            agent.tool_mlld({"source": 'show "ready"\nrun cmd { sleep 10 }'}, 1)
+        stopped.set()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not agent.out_path(1).exists() or not agent.out_path(1).read_text().endswith("ready\n"):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        proc = agent._request.proc
+        agent.cancel()
+        thread.join(4)
+        assert stopped.is_set()
+        agent.reset_cancel()
+        assert agent.tool_mlld({"source": 'show "after"'}, 2).startswith("after\n[exit 0")
+        assert agent._live.proc is proc
+    finally:
+        agent.close()
+        thread.join(5)
+    assert proc.poll() is not None

@@ -223,6 +223,7 @@ class Conversation:
             self.ctl.tail.set()
         if self.finished:
             self.finished.join(10)
+        self.ctl.agent.close()
         self.broker.close()
         self.ctl.listeners.remove(self.event)
 
