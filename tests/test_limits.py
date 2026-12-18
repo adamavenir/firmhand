@@ -95,7 +95,8 @@ def test_install_runs_the_fixed_npm_command_only_when_confirmed(client, tmp_path
                    "c.chmod(0o755)\n", encoding="utf-8")
     npm.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir))
-    monkeypatch.setattr(limits.Path, "home", lambda: tmp_path)
+    # Ignore installations in system directories such as /opt/homebrew/bin, even with an isolated PATH.
+    monkeypatch.setattr(limits, "find_codex", lambda: limits.shutil.which("codex"))
     limits._cache.clear()
     assert limits.read("chatgpt")["can_install"] is True
     post = test_workbench.post

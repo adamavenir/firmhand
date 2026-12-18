@@ -84,7 +84,7 @@ def test_desktop_build_node_requirement_matches_the_toolchain_and_docs():
         source = (WORKFLOWS / workflow).read_text()
         assert re.search(r"node-version: [\"']22[\"']", source)
         assert not re.search(r"node-version: [\"']20[\"']", source)
-    for name in ("README.md", "README.zh-CN.md", "desktop/README.md"):
+    for name in ("docs/releasing.md", "desktop/README.md"):
         source = (ROOT / name).read_text()
         assert "Node 22.12" in source
         assert "coming soon" in source and "Linux" in source
