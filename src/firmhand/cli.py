@@ -50,8 +50,8 @@ GOOGLE_SERVICES = {"vertex": ("Google Vertex AI", providers.CHAT),
                    "vertex-claude": ("Vertex AI Claude", providers.ANTHROPIC)}
 UNTRUSTED_HEADLESS = ("This folder is not trusted, so its AGENTS.md and project skills are left out. To load them, "
                       "run `firmhand` here once and trust the folder.")
-CHECK_TASK = ("This is a connectivity check of the Firmhand harness. Call the bash tool with command "
-              "'echo firmhand-check && cat check_token.txt' right now, then reply with its output.")
+CHECK_TASK = ("This is a connectivity check of the Firmhand harness. Use the mlld tool to run "
+              "'run cmd { echo firmhand-check }' and read check_token.txt, then reply with its output.")
 
 
 def reasoning_round_trip(token: str, model: str, api_base: str) -> tuple[bool, str]:
@@ -435,7 +435,7 @@ def _tool_outputs(items: list[dict[str, Any]], prov_name: str) -> list[str]:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    """Live check of a provider or the ChatGPT sign-in: model list, then a tiny agent run that streams, calls bash,
+    """Live check of a provider or the ChatGPT sign-in: model list, then a tiny agent run that streams, calls mlld,
     carries reasoning and harness status messages across requests, and finishes."""
     from firmhand import session as sess
     ok = True
@@ -535,7 +535,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     report(events["response.completed"] >= 1 and events["response.output_item.done"] >= 1,
            f"streaming: {events['response.completed']} completed responses, {sum(events.values())} events")
     outputs = _tool_outputs(items, prov_name)
-    report(any("firmhand-check" in o for o in outputs), "function tool call (bash) accepted and executed")
+    report(any("firmhand-check" in o for o in outputs), "function tool call (mlld) accepted and executed")
     if use_chatgpt:
         try:
             passed, detail = reasoning_round_trip(store.access_token(), model, runtime.DEFAULT_CONFIG["api_base"])

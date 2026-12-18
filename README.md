@@ -24,7 +24,9 @@ exercised: the interactive terminal UI, the browser UI, the desktop app, resume,
 
 ## Running
 
-Firmhand needs `mlld` (2.2.0) on `PATH` and [uv](https://docs.astral.sh/uv/).
+Firmhand needs [uv](https://docs.astral.sh/uv/) and an `mlld` that supports the `serve live --stdio` protocol and
+`howto` (tested with 2.2.0). By default it uses `mlld` on `PATH`. To select another installation, set `mlld_bin` to
+its executable path in `~/.firmhand/config.json` before starting a new session.
 
 ```sh
 cd your/project
@@ -39,8 +41,10 @@ uv run --project /path/to/firmhand firmhand --provider anthropic --model claude-
 
 The model calls `mlld(source, description, timeout_s?)`. Firmhand sends `source` to the session's mlld server as a
 script located in the working directory, so relative paths resolve there, and returns its output, mlld's errors and
-the labels mlld reports on the output. The system prompt (`src/firmhand/prompt.md`) carries a short mlld primer and
-points the model at `mlld howto` for the rest. `src/firmhand/runtime/mlldlive.py` is the client for the mlld server.
+the labels mlld reports on the output. The system prompt asks the model to read the installed introduction
+with `run cmd { "$FIRMHAND_MLLD_BIN" howto intro }` before its first task script and look up topics as needed.
+`FIRMHAND_MLLD_BIN` points to the executable running the session's server. Documentation is ordinary tool output,
+not a bundled manual or an extra tool. `src/firmhand/runtime/mlldlive.py` is the client for the mlld server.
 
 The rest of the harness (providers, transcript editing, compaction, the meter, hooks, the UIs) is Freehand's, renamed;
 see `docs/`.

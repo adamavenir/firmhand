@@ -251,7 +251,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_output_tokens": "cap on output tokens per model call; null = no cap",
         "parallel_tool_calls": "whether the model may emit several tool calls in one turn (they run in order)",
         "keep_reasoning_items": "keep encrypted reasoning items in the transcript (continuity of reasoning across turns)",
-        "workdir": "cwd of bash and the base for relative paths",
+        "workdir": "workdir for mlld scripts",
         "bash_timeout_s": "default seconds before a script is killed (the model may pass timeout_s per call)",
         "mlld_bin": "path of the mlld binary; null = mlld on PATH",
         "mlld_box": "MLLD_BOX for the mlld server: \"off\" runs commands unboxed, \"on\" keeps mlld's workspace box",
@@ -313,10 +313,10 @@ def _tool_specs(user: str) -> list[dict[str, Any]]:
         "type": "function",
         "name": TOOL,
         "description": (
-            f"Run an mlld script (mlld -e -) as {user} in the workdir from config.json. `source` is the whole script. "
-            "Relative paths in file loads, `output ... to` and commands resolve from the workdir. Returns combined "
-            "stdout+stderr and mlld's exit code; the process group is killed after timeout_s seconds (default from "
-            "config.json). mlld's own docs: run cmd { mlld howto <topic> }."
+            f"Run an mlld script as {user} in the workdir from config.json. `source` is the whole script. "
+            "Each call has fresh bindings. Returns script output and status, not individual command exit codes. "
+            "Scripts are cancelled after timeout_s seconds (default from config.json). "
+            'Installed docs: run cmd { "$FIRMHAND_MLLD_BIN" howto intro }.'
         ),
         "parameters": {
             "type": "object",
@@ -1592,7 +1592,8 @@ class Agent:
                 err = res.get("error") or {}
                 write(f"mlld: {err.get('code')}: {err.get('message')}\n")
             elif res["status"] == "gone" and not self._cancel.is_set():
-                write("mlld: the mlld server exited during this script; the next script starts a new one\n")
+                write(f"mlld: server exited during this script; check that {live.argv[0]} supports "
+                      f"'serve live --stdio'. See {live.stderr_path}. The next script starts a new server.\n")
             security = res.get("security") or {}
         self._check_cancel()                   # cancel() killed it: the turn ends, the output is not shown to the model
         dur = now() - t1
@@ -1623,14 +1624,22 @@ class Agent:
 
     def _live_server(self, cwd: str, env: dict[str, str]) -> Any:
         """The mlld server for this workdir and settings, started again when either changed."""
-        mlld = self.cfg.get("mlld_bin") or shutil.which("mlld") or "mlld"
+        binary = self.cfg.get("mlld_bin") or "mlld"
+        if os.path.dirname(binary):
+            mlld = os.path.abspath(os.path.join(cwd, binary))
+        else:
+            found = shutil.which(binary)
+            if not found:
+                raise FileNotFoundError(f"{binary} not found on PATH; install mlld or set mlld_bin")
+            mlld = os.path.abspath(found)
         box = str(self.cfg.get("mlld_box") or "off")
         key = (mlld, cwd, box)
         if self._live is not None and self._live_key != key:
             self._live.close()
             self._live = None
         if self._live is None:
-            env = dict(env, MLLD_BOX=box)
+            # A script's PATH can differ from ours. Keep howto on the server's installation.
+            env = dict(env, MLLD_BOX=box, FIRMHAND_MLLD_BIN=mlld)
             self._live = _mlldlive.LiveMlld([mlld, "serve", "live", "--stdio"], cwd, env,
                                             str(self.out_dir / "mlld-server.stderr.log"))
             self._live_key = key
