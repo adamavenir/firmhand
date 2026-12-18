@@ -908,7 +908,8 @@ def export_markdown(d: Path, max_output_lines: int = 60) -> str:
             if len(body) > max_output_lines:
                 body = body[: max_output_lines // 2] + [f"… {len(body) - max_output_lines} lines …"] + body[-max_output_lines // 2:]
             status = "killed (timeout)" if ev.get("killed") else f"exit {ev.get('exit_code')}"
-            out += [*body, f"[{status}, {ev.get('duration_s')}s]", fence, ""]
+            warning = export.command_warning(ev.get("command_failures"))
+            out += [*body, f"[{status}, {ev.get('duration_s')}s{warning}]", fence, ""]
             open_console = False
         elif kind == "transcript_edit" and ev.get("viewed"):
             from firmhand.ui import viewed_note

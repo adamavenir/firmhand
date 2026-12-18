@@ -110,3 +110,11 @@ def test_multiple_command_groups_have_no_count_headers_live_or_in_history(page):
     ui.click(page, "[data-kind=tool] > summary")
     assert page.eval(f"{STEP}.querySelector('.raw-command').checkVisibility()")
     assert page.eval(f"{STEP}.querySelector('.tool-output').textContent") == "passed"
+
+
+def test_command_failure_warning_is_not_a_failed_script(page):
+    start(page, command="run cmd { false }")
+    page.eval("show({type:'tool_end',ok:true,status:'0.1s · 1 command failed (exit 1)',command_failures:[1]}); "
+              "show({type:'turn_end',status:'done',summary:''}); setState({...view.state,busy:false})")
+    assert not page.eval(f"{STEP}.classList.contains('failed')")
+    assert "1 command failed" in page.eval("document.querySelector('.turn > summary').textContent")

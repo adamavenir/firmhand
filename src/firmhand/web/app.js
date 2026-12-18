@@ -926,6 +926,7 @@ function endTool(tool, data) {
   const stopped = data.status === "stopped";
   tool.box.classList.toggle("stopped", stopped);
   tool.box.classList.toggle("failed", data.ok === false && !stopped);
+  if (data.command_failures?.length) tool.box.dataset.commandFailures = data.command_failures.length;
   tool.status.textContent = data.status || "";
   tool.output.textContent = data.output || (data.done === false ? "" : "(no output)");
   tool.box.open = data.ok === false;
@@ -987,6 +988,11 @@ function foldRun(nodes, took, live = false) {
   const stopped = box.querySelectorAll('[data-kind="tool"].stopped').length;
   // Failed checks are steps along the way: keep the aggregate quiet until the turn is over.
   if (failed && !live) head.append(el("span", "n", `${failed} failed`));
+  if (!live) {
+    const count = [...box.querySelectorAll("[data-command-failures]")]
+      .reduce((n, step) => n + Number(step.dataset.commandFailures), 0);
+    if (count) head.append(el("span", "n", `${count} command${count === 1 ? "" : "s"} failed`));
+  }
   if (stopped) head.append(el("span", "n", `${stopped} stopped`));
   if (live) head.append(el("span", "took", view.turnStart ? duration((Date.now() - view.turnStart) / 1000) : ""));
   if (live) drawRetry();

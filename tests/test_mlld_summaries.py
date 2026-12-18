@@ -54,3 +54,18 @@ def test_replayed_scripts_have_the_same_summary_as_live_scripts(stopped):
     for buf in (live_buf, replay_buf):
         assert expected in buf.getvalue()
         assert "shell command" not in buf.getvalue()
+
+
+def test_command_warnings_survive_folding_and_replay_without_marking_script_failed():
+    args = {"source": "run cmd { false }"}
+    for replay in (False, True):
+        buf = io.StringIO()
+        renderer = ui.Renderer(Console(file=buf, width=100, highlight=False), live=True)
+        if replay:
+            result = {"exit_code": 0, "duration_s": 0.1, "command_failures": [1]}
+            renderer.replay({"kind": "mlld", "args": args, "result": result})
+        else:
+            renderer("tool_start", {"name": "mlld", "args": args})
+            renderer("tool_end", {"name": "mlld", "args": args, "result": "[exit 0, 0.1s]", "command_failures": [1]})
+        renderer.close_turn(Text("done"))
+        assert "Ran 1 mlld script · 1 command failed (exit 1)" in buf.getvalue()

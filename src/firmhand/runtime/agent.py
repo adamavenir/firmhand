@@ -1596,7 +1596,9 @@ class Agent:
         prefix = f"$ {cmd}\n"
         text = text[len(prefix):] if text.startswith(prefix) else text
         self.meta["bash_calls"] += 1
+        self._command_failures = res.get("command_failures", [])
         self.journal("tool_result", tool=TOOL, exit_code=rc, killed=killed, duration_s=round(dur, 1),
+                     command_failures=self._command_failures,
                      chars=len(text), output=str(outfile), security=security, denials=res["denials"])
         shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))
         flags = [name for name in ("untrusted", "influenced", "secret") if security.get(name)]
@@ -2037,6 +2039,7 @@ class Agent:
                 m["tool_calls"] += 1
                 self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False))   # whole: replay and traces need it
                 # output: where a bash command's output is being written, for a display to show it as it comes
+                self._command_failures = []
                 self.observe("tool_start", name=name, args=args,
                              output=str(self.out_path(k)) if name == TOOL and result is None else None)
                 if result is None:
@@ -2051,7 +2054,7 @@ class Agent:
                         result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
                         self.journal("tool_error", tool=name, error=result[:3000])
                 self.items.append(self.provider.tool_result(call.get("call_id"), result))
-                self.observe("tool_end", name=name, args=args, result=result)
+                self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
             # The next disposable session imports the new tool output too. Keep this estimate out of billing.
             if calls and self.cfg.get("provider") == _providers.COPILOT:
                 self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])

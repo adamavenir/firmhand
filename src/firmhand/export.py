@@ -163,6 +163,14 @@ def _timeline(d: Path) -> Iterator[dict[str, Any]]:
         yield pending
 
 
+def command_warning(codes: list[int] | None) -> str:
+    if not codes:
+        return ""
+    if len(codes) == 1:
+        return f" · 1 command failed (exit {codes[0]})"
+    return f" · {len(codes)} commands failed"
+
+
 def bash_output(entry: dict[str, Any]) -> str:
     """The command's full output from its output file, without the "$ command" line the file starts with."""
     result = entry.get("result") or {}
@@ -308,6 +316,7 @@ def export_html(d: Path) -> str:
             ok = r.get("exit_code") == 0 and not r.get("killed")
             side = ("killed (timeout)" if r.get("killed") else f"exit {r.get('exit_code')}") + (
                 f" · {r.get('duration_s')}s" if r.get("duration_s") is not None else "") if r else "interrupted"
+            side += command_warning(r.get("command_failures"))
             lines = bash_output(e).rstrip("\n").splitlines()
             if len(lines) > MAX_OUTPUT_LINES:
                 half = MAX_OUTPUT_LINES // 2

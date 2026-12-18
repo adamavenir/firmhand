@@ -141,3 +141,46 @@ def test_cancel_agent_reuses_live_process(tmp_path, installed_mlld):
         agent.close()
         thread.join(5)
     assert proc.poll() is not None
+
+
+def test_command_warning_does_not_classify_user_output_or_redacted_diagnostics():
+    diagnostic = ("mlld: command failed (exit 7): example\n"
+                  "  (run continues; the failing output is captured as the value)\n")
+    output = mlldlive._Output(lambda text: None)
+    for kind, labels in [("stdout", []), ("both", []), ("stderr", [".src:cmd"]), ("stderr", [".secret"])]:
+        effect = {"type": kind, "content": diagnostic, "security": {"labels": labels}}
+        output.event({"type": "effect", "effect": effect})
+    assert output.finish("ok")["command_failures"] == []
+    for code in (7, 23):
+        output.event({"type": "effect", "effect": {"type": "stderr", "content": diagnostic.replace("7", str(code))}})
+    assert output.finish("timeout")["command_failures"] == [7, 23]
+
+
+def test_failed_command_warns_but_script_can_still_succeed(tmp_path, installed_mlld):
+    if not installed_mlld:
+        pytest.skip("mlld not installed")
+    from firmhand import control, export, session
+
+    srv = FakeResponses([[call("mlld", 1, source='run cmd { false }\nshow "continued"')],
+                         [call("mlld", 2, source='const @r = try run cmd { false }\nshow @r.ok')],
+                         [say("done")]])
+    events = []
+    try:
+        h = make_session(tmp_path, srv.url, mlld_bin=installed_mlld)
+        agent = load_runtime(h).Agent(h)
+        agent.observer = lambda kind, data: events.append((kind, data))
+        try:
+            assert agent.run() == 0
+        finally:
+            agent.close()
+    finally:
+        srv.close()
+    results = [e for e in export.journal(h) if e["kind"] == "tool_result"]
+    assert [(r["exit_code"], r["command_failures"]) for r in results] == [(0, [1]), (0, [])]
+    ends = [e for kind, e in events if kind == "tool_end"]
+    assert [e["command_failures"] for e in ends] == [[1], []]
+    assert "continued\n[exit 0" in ends[0]["result"]
+    steps = [e for e in control.history(h) if e["type"] == "tool"]
+    warning = "1 command failed (exit 1)"
+    assert steps[0]["ok"] and warning in steps[0]["status"] and "failed" not in steps[1]["status"]
+    assert warning in export.export_html(h) and warning in session.export_markdown(h)

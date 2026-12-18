@@ -49,6 +49,17 @@ Firmhand replaces effects marked `.secret` with `[REDACTED]` before streaming th
 output logs, or returning them to the model. This is label-based, not a credential scanner: it cannot protect
 unlabeled content, including literals in the script itself or errors that mlld reports without labels.
 
+An exit status of 0 means the **script** completed. A command inside it can fail and the script can continue.
+Firmhand shows these command failures separately in the terminal, web interface and exports, and saves the exit codes
+as `command_failures` in the journal. This uses mlld 2.2's stderr diagnostics, not an independent check of every
+command. A failure handled with `try` does not produce that diagnostic. To make a failed check fail the script:
+
+```mlld
+const @tests = try run cmd { uv run pytest -q }
+show @tests
+if !@tests.ok => bail "Tests failed"
+```
+
 Stopping a script cancels its request. If the server does not respond within five seconds, Firmhand kills the
 process group and starts a new server for the next request.
 

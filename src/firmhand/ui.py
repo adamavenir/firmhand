@@ -420,14 +420,14 @@ def paste_lines(data: str) -> int:
 STOPPED = "[stopped]"     # the result of a command the person stopped with Esc, which never sent one
 
 
-def bash_parts(result: str) -> tuple[str, bool, str]:
+def bash_parts(result: str, failures: list[int] | None = None) -> tuple[str, bool, str]:
     """A bash result as (output, succeeded, status such as "2.0s" or "exit 1 · 2.0s")."""
     body, _, tail = result.rpartition("\n")
     if not tail.startswith("["):
         body, tail = result, ""
     ok = tail.startswith("[exit 0")
     parts = tail.strip("[]").split(", ") if tail else ["not run"]
-    return body, ok, " · ".join(parts[1:] if ok else parts)
+    return body, ok, " · ".join(parts[1:] if ok else parts) + export.command_warning(failures)
 
 
 class Commands:
@@ -853,7 +853,7 @@ class Renderer:
             self.tool_file, self._tail = data.get("output"), (None, [])
             self.tool_start(data["name"], data["args"])
         elif kind == "tool_end":
-            self.tool_end(data["name"], data["args"], str(data["result"]))
+            self.tool_end(data["name"], data["args"], str(data["result"]), data.get("command_failures"))
         elif kind == "compaction_start":
             self.spinner.start("compacting context")
         elif kind in ("compaction", "compaction_failed"):
@@ -1009,7 +1009,7 @@ class Renderer:
         if name == "mlld":
             self.spinner.start("running")
 
-    def tool_end(self, name: str, args: dict[str, Any], result: str) -> None:
+    def tool_end(self, name: str, args: dict[str, Any], result: str, failures: list[int] | None = None) -> None:
         self.spinner.stop()
         self.tool, self.phase, self.phase_t0 = None, "thinking", time.time()
         self.tool_file, self.heard = None, True
@@ -1017,18 +1017,18 @@ class Renderer:
             g = self.group
             running = [c for c in g.calls if c["result"] is None]
             if running:
-                running[0]["result"] = result
-            body, ok, status = bash_parts(result)
+                running[0].update(result=result, command_failures=failures or [])
+            body, ok, status = bash_parts(result, failures)
             self.last_output = (Deferred(lambda: self.header(name, args, Text(status, style="dim" if ok else "err"))),
                                 result)
             g.block.changed()
         elif name == "mlld":
-            body, ok, status = bash_parts(result)
+            body, ok, status = bash_parts(result, failures)
             head = Deferred(lambda: self.header(name, args, Text(status, style="dim" if ok else "err")))
             if self.live:
                 self.gap("tool")
                 self.c.print(head)
-            self.output_lines(body, "" if self.live or ok else status)
+            self.output_lines(body, "" if self.live or (ok and not failures) else status)
             self.last_output = (head, result)
         else:
             self.result(name, args, False, result.splitlines()[:3])
@@ -1058,6 +1058,9 @@ class Renderer:
             line.stylize("dim")
         if failed:
             line.append(f" · {len(failed)} failed", style="err")
+        codes = [code for c in g.calls for code in c.get("command_failures", [])]
+        if codes:
+            line.append(export.command_warning(codes), style="warn")
         if any(c["result"] == STOPPED for c in g.calls):
             line.append(" · stopped", style="dim")
         t = gutter(self.c, Text(BRANCH, style="rule"), line, Text(PIPE + "  ", style="rule"))
@@ -1075,7 +1078,7 @@ class Renderer:
     def failure(self, c: dict[str, Any]) -> Text:
         """A failed command under its run's summary: the command, how it ended, and the end of its output, which is
         where the reason usually is."""
-        body, _, status = bash_parts(c["result"])
+        body, _, status = bash_parts(c["result"], c.get("command_failures"))
         t = self.header("mlld", c["args"], Text(status, style="err"), lead=PIPE + "    ")
         hint = "" if not self.live else " (ctrl+o for all of it)" if self.c.width >= 56 else " (ctrl+o)"
         for line in tail_lines(body, FAILED_LINES, hint):
@@ -1097,7 +1100,7 @@ class Renderer:
                 t.append_text(self.header("mlld", c["args"], Text("running", style="accent")))
                 body, ok = (self.output_so_far() if c is g.calls[-1] else ""), True
             else:
-                body, ok, status = bash_parts(c["result"])
+                body, ok, status = bash_parts(c["result"], c.get("command_failures"))
                 t.append_text(self.header("mlld", c["args"], Text(status, style="dim" if ok else "err")))
             for line in str(c["args"].get("source", "")).strip().splitlines()[1:]:
                 t.append("\n")
@@ -1209,7 +1212,8 @@ class Renderer:
             tail = (f"[killed after {r.get('duration_s')}s timeout]" if r.get("killed")
                     else f"[exit {r.get('exit_code')}, {float(r.get('duration_s') or 0):.1f}s]")
             self.tool_start("mlld", entry["args"])
-            self.tool_end("mlld", entry["args"], export.bash_output(entry).rstrip("\n") + "\n" + tail)
+            self.tool_end("mlld", entry["args"], export.bash_output(entry).rstrip("\n") + "\n" + tail,
+                          r.get("command_failures"))
         elif k in ("mlld", "apply_patch", "view_image"):
             r = entry.get("result") or {}
             ok = (r.get("exit_code") == 0 and not r.get("killed")) if k == "mlld" else r.get("ok", True) is not False
@@ -3262,7 +3266,8 @@ class JsonEvents:
         elif kind == "tool_start":
             self.emit({"type": "tool_start", "name": data["name"], "args": data["args"]})
         elif kind == "tool_end":
-            self.emit({"type": "tool_end", "name": data["name"], "result": str(data["result"])})
+            self.emit({"type": "tool_end", "name": data["name"], "result": str(data["result"]),
+                       "command_failures": data.get("command_failures", [])})
         elif kind == "transcript_edit":
             self.emit({"type": "context_edit", **{k: v for k, v in data.items()}})
         elif kind in ("retry", "transport_fallback", "compaction_start", "compaction", "compaction_failed"):

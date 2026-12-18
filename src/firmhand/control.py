@@ -144,6 +144,9 @@ def history(d: Path) -> list[dict[str, Any]]:
                 entry.update(output=clip(export.bash_output(e).rstrip("\n")), ok=ok,
                              status=(f"killed after {took}" if r.get("killed") else took if ok
                                      else f"exit {r.get('exit_code')} · {took}"))
+                if r.get("command_failures"):
+                    entry["command_failures"] = r["command_failures"]
+                    entry["status"] += export.command_warning(r["command_failures"])
             elif not r:
                 entry.update(ok=False, status="stopped" if e.get("stopped") else "no result")
             out.append(entry)
@@ -449,7 +452,9 @@ class Controller:
             output, ok, status = str(data["result"]), True, ""
             if data["name"] == "mlld":
                 output, ok, status = ui.bash_parts(output)
-            self.emit({"type": "tool_end", "name": data["name"], "output": clip(output), "ok": ok, "status": status})
+            failures = data.get("command_failures") or []
+            self.emit({"type": "tool_end", "name": data["name"], "output": clip(output), "ok": ok,
+                       "status": status + export.command_warning(failures), "command_failures": failures})
         elif kind == "compaction_start":
             self.emit({"type": kind})
         elif kind in ("compaction", "compaction_failed"):

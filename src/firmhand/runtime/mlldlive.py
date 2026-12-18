@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -316,6 +317,7 @@ class _Output:
         self.write = write
         self.security: dict[str, Any] = {}
         self.denials: list[dict[str, Any]] = []
+        self.command_failures: list[int] = []
 
     def _merge(self, security: dict[str, Any]) -> None:
         labels = self.security.setdefault("labels", [])
@@ -345,7 +347,14 @@ class _Output:
                 # The final summary can omit stderr, and failed runs have no summary at all.
                 security = effect.get("security") or {}
                 self._merge(security)
-                self.write("[REDACTED]\n" if _secret(security) else str(effect.get("content") or ""))
+                text = "[REDACTED]\n" if _secret(security) else str(effect.get("content") or "")
+                # mlld 2.2 emits one diagnostic effect per unhandled failure, not a structured exit code.
+                # Never infer script status from these warnings or scan the combined output for them.
+                if effect["type"] == "stderr" and not security.get("labels") and not security.get("sources"):
+                    match = re.match(r"mlld: command failed \(exit ([1-9][0-9]{0,2})\): ", text)
+                    if match and text.endswith("  (run continues; the failing output is captured as the value)\n"):
+                        self.command_failures.append(int(match[1]))
+                self.write(text)
 
     def finish(self, status: str, result: dict[str, Any] | None = None,
                error: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -358,4 +367,5 @@ class _Output:
             error = None
         elif error and (_secret(error.get("security") or {}) or self.security.get("secret")):
             error = {"code": error.get("code"), "message": "[REDACTED]"}
-        return {"status": status, "security": self.security, "denials": self.denials, "error": error}
+        return {"status": status, "security": self.security, "denials": self.denials, "error": error,
+                "command_failures": self.command_failures}
