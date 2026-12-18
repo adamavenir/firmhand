@@ -1587,8 +1587,8 @@ class Agent:
                     self._proc = None
             killed = res["status"] == "timeout"
             rc = 0 if res["status"] == "ok" else 1
-            if res["status"] == "error":
-                err = res.get("error") or {}
+            if res["status"] == "error" and res.get("error"):
+                err = res["error"]
                 write(f"mlld: {err.get('code')}: {err.get('message')}\n")
             elif res["status"] == "gone" and not self._cancel.is_set():
                 write(f"mlld: server exited during this script; check that {live.argv[0]} supports "
@@ -1613,7 +1613,8 @@ class Agent:
         prefix = f"$ {cmd}\n"
         text = text[len(prefix):] if text.startswith(prefix) else text
         self.meta["bash_calls"] += 1
-        self.journal("tool_result", tool=TOOL, exit_code=rc, killed=killed, duration_s=round(dur, 1), chars=len(text), output=str(outfile))
+        self.journal("tool_result", tool=TOOL, exit_code=rc, killed=killed, duration_s=round(dur, 1),
+                     chars=len(text), output=str(outfile), security=security, denials=res["denials"])
         shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))
         flags = [name for name in ("untrusted", "influenced", "secret") if security.get(name)]
         labels = f", labels {' '.join(security.get('labels') or [])}" if security.get("labels") else ""
