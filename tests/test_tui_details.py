@@ -31,11 +31,11 @@ def shown(log):
 def test_a_command_stopped_with_esc_reads_as_ran_and_stopped():
     r, log = screen()
     r("model_call", {"turn": 1})
-    r("tool_start", {"name": "bash", "args": {"command": "sleep 30; echo done"}})
-    assert "Running 1 shell command…" in shown(log)
+    r("tool_start", {"name": "mlld", "args": {"source": "run cmd { sleep 30 }"}})
+    assert "Running 1 mlld script…" in shown(log)
     r.interrupted()
     text = shown(log)
-    assert "Ran 1 shell command · stopped" in text and "Running" not in text and "Interrupted" in text
+    assert "Ran 1 mlld script · stopped" in text and "Running" not in text and "Interrupted" in text
 
 
 def test_a_paste_counts_its_lines_as_an_editor_does():
@@ -90,14 +90,14 @@ def test_context_says_whether_it_was_edited(tmp_path, monkeypatch):
 def test_a_command_typed_while_a_command_runs_leaves_its_line_to_finish():
     r, log = screen()
     r("model_call", {"turn": 1})
-    r("tool_start", {"name": "bash", "args": {"command": "sleep 15; echo step1"}})
+    r("tool_start", {"name": "mlld", "args": {"source": "run cmd { sleep 15 }"}})
     r.command("/model")
     r.info(Text("/model runs once the model is done", style="dim"))
-    r("tool_end", {"name": "bash", "args": {"command": "sleep 15; echo step1"},
+    r("tool_end", {"name": "mlld", "args": {"source": "run cmd { sleep 15 }"},
                    "result": "step1\n[exit 0 · 15.2s]"})
     r.close_turn(Text("Worked for 25s"))
     text = shown(log)
-    assert "Running" not in text and text.count("Ran 1 shell command") == 1
+    assert "Running" not in text and text.count("Ran 1 mlld script") == 1
     assert text.count("sleep 15") <= 1                       # not printed again under the command
 
 

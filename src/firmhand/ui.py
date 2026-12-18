@@ -387,47 +387,11 @@ class Deferred:
         yield self.build()
 
 
-# a run of shell commands is summed up by kind: what it searched, read and listed, and what else it ran
-KINDS = {"search": ("Searching for", "Searched for", "pattern", "patterns"),
-         "read": ("Reading", "Read", "file", "files"),
-         "list": ("Listing", "Listed", "directory", "directories"),
-         "run": ("Running", "Ran", "shell command", "shell commands")}
-SEARCH = {"grep", "rg", "ag", "ack", "find", "fd", "git grep"}
-READ = {"cat", "head", "tail", "less", "more", "nl", "wc", "bat"}
-LIST = {"ls", "tree", "du", "exa", "eza"}
-
-
-# writes to a file (not to /dev/null or another descriptor): `cat > f << EOF` writes, it does not read
-WRITES = re.compile(r"(?<![0-9&])>>?\s*(?!/dev/null\b|&)\S|\btee\b|\bsed\s+(?:-\w+\s+)*-i|\s-(?:delete|exec)\b")
-
-
-def command_kind(command: str) -> str:
-    """search, read, list or run, from the first command that is not a cd or an export. What writes a file is run."""
-    if WRITES.search(command):
-        return "run"
-    for seg in re.split(r"\s*(?:&&|\|\||;|\||\n)\s*", command.strip()):
-        words = seg.split()
-        if not words or words[0] in ("cd", "export", "set", "source", ".", "pushd", "popd"):
-            continue
-        first = "git grep" if words[:2] == ["git", "grep"] else words[0]
-        return "search" if first in SEARCH else "read" if first in READ else "list" if first in LIST else "run"
-    return "run"
-
-
-def summary_text(commands: list[str], active: bool) -> Text:
-    """ "Read 2 files, ran 1 shell command", or while one runs "Reading 2 files, running 1 shell command…"."""
-    counts: dict[str, int] = {}
-    for c in commands:
-        k = command_kind(c)
-        counts[k] = counts.get(k, 0) + 1
-    t = Text()
-    for i, kind in enumerate(k for k in KINDS if k in counts):
-        doing, did, one, many = KINDS[kind]
-        verb = doing if active else did
-        n = counts[kind]
-        t.append((verb if i == 0 else ", " + verb[0].lower() + verb[1:]) + " ")
-        t.append(str(n), style="bold")
-        t.append(" " + (one if n == 1 else many))
+def summary_text(scripts: list[str], active: bool) -> Text:
+    # Count tool calls, not shell commands: a script may run several commands or none at all.
+    t = Text("Running " if active else "Ran ")
+    t.append(str(len(scripts)), style="bold")
+    t.append(" mlld script" + ("s" if len(scripts) != 1 else ""))
     if active:
         t.append("…")
     return t
@@ -467,7 +431,7 @@ def bash_parts(result: str) -> tuple[str, bool, str]:
 
 
 class Commands:
-    """The shell commands between two other things on the thread, shown as one summary line once they are done."""
+    """The mlld scripts between two other things on the thread, shown as one summary line once they are done."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []      # command, result (None while it runs)
@@ -629,7 +593,7 @@ class Renderer:
         self.tool: tuple[str, dict[str, Any]] | None = None
         self.title: str | None = None        # the reasoning step under way, shown in the activity line until it ends
         self.last_output: tuple[Any, str] | None = None
-        self.group: Commands | None = None      # the shell commands under way (live)
+        self.group: Commands | None = None      # the mlld scripts under way (live)
         self.live_blocks = False             # the console can draw a printed block again (the full screen)
         self.expanded = False                # ctrl+o on the full screen: every command with its whole output
         self.stream_chars = 0                # streamed this turn, for the status line's token count
@@ -1081,7 +1045,7 @@ class Renderer:
             self.c.print(g.block, no_wrap=True, crop=False)
 
     def group_text(self, g: Commands) -> Text:
-        """Summary line: "Ran 2 shell commands" once done, "Running …" while one runs (the activity line names
+        """Summary line: "Ran 2 mlld scripts" once done, "Running …" while one runs (the activity line names
         it and times it). A command that failed stays in sight under the summary, with the end of its output; with
         ctrl+o every command is there, with its status and its whole output."""
         if self.expanded:

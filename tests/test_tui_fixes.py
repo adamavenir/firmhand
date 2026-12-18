@@ -250,8 +250,9 @@ def test_a_refused_key_is_fixed_with_login_in_the_terminal(tmp_path):
 
 # ---- 5. a resumed session -------------------------------------------------------------------------------------------
 def test_a_resumed_session_reads_as_it_did_live(tmp_path):
-    srv, drv = started(tmp_path, [[say("one")], [call("bash", 1, command="echo $$ > pid; sleep 30")],
-                                  [say("three")]])
+    args = {"source": "run cmd { echo $$ | tee pid | cat }\nrun cmd { sleep 30 }",
+            "description": "Wait for interruption"}
+    srv, drv = started(tmp_path, [[say("one")], [call("mlld", 1, **args)], [say("three")]])
     try:
         drv.turn("first")
         drv.send("second\r")
@@ -269,7 +270,7 @@ def test_a_resumed_session_reads_as_it_did_live(tmp_path):
     app.banner()
     text = buf.getvalue()
     assert text.count("╰─ ✓ Worked for") == 2 and "╰─ Interrupted" in text     # every turn closed, as live
-    assert "Ran 1 shell command · stopped" in text
+    assert "Ran 1 mlld script · stopped" in text
     resumed = [line for line in text.splitlines() if "Resumed ·" in line]
     assert resumed and resumed[0].startswith("  Resumed")                     # not on the last turn's thread
     assert text.index("╰─ ✓ Worked") < text.index("› second") < text.index("› third")

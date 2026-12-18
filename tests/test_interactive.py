@@ -238,7 +238,7 @@ def test_renderer_shows_text_commands_output_and_context_edits():
 
 
 def test_live_commands_fold_into_one_summary_line_and_thinking_stays_out():
-    """A run of shell commands folds into "Read 1 file, listed 1 directory, ran 1 shell command" once
+    """A run of mlld scripts folds into "Ran 3 mlld scripts" once
     something else comes; reasoning summaries are not printed (only with /thinking full). A command that failed
     stays in sight under the summary, with how it ended and the end of its output."""
     buf = io.StringIO()
@@ -247,29 +247,17 @@ def test_live_commands_fold_into_one_summary_line_and_thinking_stays_out():
     r("stream", {"event": "response.reasoning_summary_part.done", "data": {}})
     for cmd, result in [("cd /x && ls -la", "a\n[exit 0, 0.1s]"), ("cat a.txt", "hi\n[exit 0, 0.1s]"),
                         ("pytest -q", "boom\n[exit 1, 2.0s]")]:
-        r("tool_start", {"name": "bash", "args": {"command": cmd}})
-        r("tool_end", {"name": "bash", "args": {"command": cmd}, "result": result})
+        r("tool_start", {"name": "mlld", "args": {"source": f"run cmd {{ {cmd} }}"}})
+        r("tool_end", {"name": "mlld", "args": {"source": f"run cmd {{ {cmd} }}"}, "result": result})
     r("stream", {"event": "response.output_text.delta", "data": {"delta": "Done.\n"}})
     r("stream", {"event": "response.completed", "data": {}})
     out = buf.getvalue()
     assert "Looking" not in out and "cat a.txt" not in out and "ls -la" not in out
-    assert " ├─ Read 1 file, listed 1 directory, ran 1 shell command · 1 failed" in out
+    assert " ├─ Ran 3 mlld scripts · 1 failed" in out
     failed = out.split("1 failed\n")[1].splitlines()
-    assert failed[0].startswith(" │    $ pytest -q") and failed[0].endswith("exit 1 · 2.0s")
+    assert failed[0].startswith(" │    $ run cmd { pytest -q }") and failed[0].endswith("exit 1 · 2.0s")
     assert failed[1] == " │      boom"
-    assert out.index("ran 1 shell command") < out.index("Done.")
-    assert ui.command_kind("rg -n foo src") == "search" and ui.command_kind("python3 x.py") == "run"
-
-
-@pytest.mark.parametrize("command, kind", [
-    ("cat > calc.py << 'EOF'\ndef add(a, b):\n    return a + b\nEOF\n", "run"),   # Claude Haiku's edit, read as "Read"
-    ("cat a >> b", "run"), ("echo x | tee out.txt", "run"), ("sed -i '' 's/a/b/' f.py", "run"),
-    ("find . -name '*.pyc' -delete", "run"),
-    ("cat a.txt 2>/dev/null", "read"), ("head -5 f > /dev/null", "read"), ("grep -n x f 2>&1", "search"),
-    ("sed -n 1,5p f.py", "run"), ("ls -la", "list"),
-])
-def test_a_command_that_writes_a_file_is_not_summed_up_as_reading_it(command, kind):
-    assert ui.command_kind(command) == kind
+    assert out.index("Ran 3 mlld scripts") < out.index("Done.")
 
 
 # ---- REPL and CLI ------------------------------------------------------------------------------------------------------- #

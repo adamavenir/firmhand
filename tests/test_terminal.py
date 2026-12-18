@@ -142,16 +142,17 @@ def test_a_failed_command_shows_the_end_of_its_output_and_a_long_one_says_how_to
     r.user("build it")
     output = "\n".join(f"step {i}" for i in range(30)) + "\nerror: linker failed"
     for n in range(5):
-        r("tool_start", {"name": "bash", "args": {"command": f"make target{n}"}})
-        r("tool_end", {"name": "bash", "args": {"command": f"make target{n}"},
+        r("tool_start", {"name": "mlld", "args": {"source": f"run cmd {{ make target{n} }}"}})
+        r("tool_end", {"name": "mlld", "args": {"source": f"run cmd {{ make target{n} }}"},
                        "result": (output if n == 0 else "") + "\n[exit 2, 3.0s]" if n < 4 else "fine\n[exit 0, 0.1s]"})
     r.close_turn(Text("done"))
     lines = buf.getvalue().splitlines()
-    at = next(i for i, line in enumerate(lines) if "Ran 5 shell commands · 4 failed" in line)
-    assert lines[at + 1].startswith(" │    $ make target0") and lines[at + 1].endswith("exit 2 · 3.0s")
+    at = next(i for i, line in enumerate(lines) if "Ran 5 mlld scripts · 4 failed" in line)
+    assert lines[at + 1].startswith(" │    $ run cmd { make target0") and lines[at + 1].endswith("exit 2 · 3.0s")
     assert lines[at + 2] == " │      … +24 earlier lines (ctrl+o for all of it)"
     assert lines[at + 3] == " │      step 24" and lines[at + 9] == " │      error: linker failed"    # eight lines
-    assert lines[at + 10].startswith(" │    $ make target1") and lines[at + 11].startswith(" │    $ make target2")
+    assert lines[at + 10].startswith(" │    $ run cmd { make target1")
+    assert lines[at + 11].startswith(" │    $ run cmd { make target2")
     assert lines[at + 12] == " │    … and 1 more failed (ctrl+o for every command)"                # three are shown
     assert "target4" not in buf.getvalue() and "fine" not in buf.getvalue()                       # it went well
 
@@ -162,17 +163,17 @@ def test_long_lines_wrap_beside_the_thread_in_a_narrow_terminal():
     long = "\n".join(f"line {i}" for i in range(20))
     for cmd in ("rg -n one src", "cat a.txt", "ls -la", "python3 very_long_script_name.py --with --many --flags",
                 "make one", "make two", "make three"):
-        r("tool_start", {"name": "bash", "args": {"command": cmd}})
-        r("tool_end", {"name": "bash", "args": {"command": cmd},
+        r("tool_start", {"name": "mlld", "args": {"source": f"run cmd {{ {cmd} }}"}})
+        r("tool_end", {"name": "mlld", "args": {"source": f"run cmd {{ {cmd} }}"},
                        "result": (long + "\n[exit 1, 0.1s]") if cmd[0] in "pm" else "fine\n[exit 0, 0.1s]"})
     r.notice("The context is 91% full. The model sees this too and can trim its transcript.", "warn")
     r.close_turn(Text("The conversation no longer fits: too many tokens. /context opens the transcript."))
     lines = buf.getvalue().splitlines()
     assert all(get_cwidth(line) <= 44 for line in lines)
     summary = [line for line in lines[2:] if not line.startswith(" │    ")][:2]
-    assert summary[0].startswith(" ├─ Searched for 1 pattern, read 1 file,") and summary[1].startswith(" │  ")
-    cut = next(line for line in lines if "very_long" in line)
-    assert cut.startswith(" │    $ python3 very_long_s") and "…" in cut and cut.endswith("exit 1 · 0.1s")
+    assert summary[0] == " ├─ Ran 7 mlld scripts · 4 failed"
+    cut = next(line for line in lines if "$ run cmd { python3" in line)
+    assert cut.startswith(" │    $ run cmd { python3") and "…" in cut and cut.endswith("exit 1 · 0.1s")
     assert " │      … +13 earlier lines (ctrl+o)" in lines                        # the short form of the hint
     more = lines.index(" │    … and 1 more failed (ctrl+o for every")
     assert lines[more + 1] == " │    command)"
