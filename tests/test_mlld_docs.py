@@ -37,6 +37,8 @@ def run_intro(tmp_path, **cfg):
         srv.close()
     body = srv.requests[0]
     assert INTRO in body["instructions"] and INTRO in body["tools"][0]["description"]
+    for topic in ("file-loading-ast", "core"):
+        assert f'run cmd {{ "$FIRMHAND_MLLD_BIN" howto {topic} }}' in body["instructions"]
     return next(i["output"] for i in transcript(h) if i.get("type") == "function_call_output")
 
 
