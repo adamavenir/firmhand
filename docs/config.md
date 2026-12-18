@@ -35,6 +35,7 @@ replaced by defaults and never written over.
 | `request_extra` | an object | none | `openai-chat` only: extra fields for every request |
 | `mid_turn_steering` | `auto`, `true`, `false` | `auto` | send a message typed while the model works into its running response (Responses WebSocket mode); `auto`: the GPT-6 family at `api.openai.com`, in interactive sessions (see [usage](usage.md#steering-a-running-response)) |
 | `mlld_bin` | executable path or `null` | `null` | mlld for scripts and `howto`; `null` looks up `mlld` on `PATH` |
+| `mlld_host_session` | boolean or `null` | `null` | check scripts against session history (auto in mlld projects) |
 | `bash_timeout_s` | seconds | `120` | how long a script runs when the model does not say |
 | `cache_keepalive_s` | seconds | `240` | Anthropic cache refresh interval during commands; `0` or `null` disables it |
 | `cache_keepalive_max` | count or `null` | `null` | optional cap on refreshes per command |

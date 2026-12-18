@@ -8,6 +8,7 @@ import signal
 import subprocess
 import threading
 import time
+import uuid
 from typing import Any, Callable
 
 STREAMED = ("both", "stdout", "stderr")
@@ -87,6 +88,7 @@ class LiveMlld:
         self._lock = threading.Lock()
         self._pending: dict[int, Request] = {}
         self._next_id = 0
+        self._host: HostSession | None = None
 
     def request(self, method: str, **params: Any) -> Request:
         # Serialize writes, not reads: a large request must not block draining the stdout pipe.
@@ -145,7 +147,25 @@ class LiveMlld:
                 pass
             proc.wait()
 
+    def host_session(self, session: str, parent: str | None = None) -> HostSession:
+        # Handles belong to one connection. Reopen the durable session after a crash or forced stop.
+        if self._host and self._host.session != session:
+            self.end_turn()
+        if self._host is None or self._host.proc is not self.proc or self._host.proc.poll() is not None:
+            self._host = HostSession(self, session, parent)
+        return self._host
+
+    def end_turn(self) -> None:
+        host, self._host = self._host, None
+        if host is not None and host.proc is self.proc and host.proc.poll() is None:
+            try:
+                host.close()
+            except (RuntimeError, OSError):
+                # Never leave a session lock behind if the close was refused or timed out.
+                self.kill(host.proc)
+
     def close(self) -> None:
+        self.end_turn()
         with self.writer:
             proc = self.proc
             if proc is None:
@@ -155,6 +175,60 @@ class LiveMlld:
                 proc.wait(timeout=15)
             except (OSError, subprocess.TimeoutExpired):
                 self.kill(proc)
+
+
+class HostSession:
+    """One host tape while Firmhand owns the session lock; only labels cross the result boundary."""
+
+    TOOL = "harness:firmhand/mlld"
+
+    def __init__(self, live: LiveMlld, session: str, parent: str | None) -> None:
+        self.live, self.session, self.parent = live, session, parent
+        extra = {"forkedFrom": parent} if parent else {}
+        req = live.request("tape:open", name="firmhand", host="firmhand", session=session,
+                           basePath=live.cwd, lockWaitMs=0, **extra)
+        self.proc = req.proc
+        try:
+            self.tape = self._result(req)["tape"]
+        except BaseException:
+            # An interrupted open can still acquire the project lock after the caller has left.
+            live.kill(self.proc)
+            raise
+
+    @staticmethod
+    def _result(req: Request) -> dict[str, Any]:
+        frame = req.wait(15)
+        if "error" in frame:
+            code = frame["error"].get("code", "unknown")
+            raise RuntimeError(f"mlld {req.method} failed ({code})")
+        if not isinstance(frame.get("result"), dict):
+            raise RuntimeError(f"mlld {req.method} returned no result")
+        return frame["result"]
+
+    def check(self, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        # One arbitrary script can write. Never infer read-only behavior by parsing model-supplied text.
+        call_id = uuid.uuid4().hex
+        req = self.live.request("check", tape=self.tape, tool=self.TOOL, toolUseId=call_id,
+                                args=args, labels=[".op:tool:w"])
+        return call_id, self._result(req)
+
+    def record(self, call_id: str, result: dict[str, Any]) -> None:
+        security = result["security"]
+        labels = list(security.get("labels") or [])
+        for flag in ("secret", "untrusted", "influenced"):
+            if security.get(flag) and f".{flag}" not in labels:
+                labels.append(f".{flag}")
+        # Never put the output, raw arguments, or a runtime error body on a project tape.
+        fields: dict[str, Any] = {}
+        if result["status"] != "ok":
+            fields = {"outcome": "failed", "error": result["status"]}
+        elif not security.get("secret"):
+            fields = {"value": "[output withheld by Firmhand]"}
+        self._result(self.live.request("tape:record", tape=self.tape, kind="tool_result", tool=self.TOOL,
+                                       toolUseId=call_id, labels=labels, **fields))
+
+    def close(self) -> None:
+        self._result(self.live.request("tape:close", tape=self.tape))
 
 
 def _send(proc: subprocess.Popen, frame: dict[str, Any]) -> None:

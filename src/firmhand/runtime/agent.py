@@ -213,6 +213,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "bash_timeout_s": 120,
     "mlld_bin": None,
     "mlld_box": "off",
+    "mlld_host_session": None,
     "cache_keepalive_s": 240,
     "cache_keepalive_max": None,
     "tool_output_max_chars": 40000,
@@ -252,6 +253,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "workdir": "workdir for mlld scripts",
         "bash_timeout_s": "default seconds before a script is killed (the model may pass timeout_s per call)",
         "mlld_bin": "path of the mlld binary; null = mlld on PATH",
+        "mlld_host_session": "check scripts against session history; null = in mlld projects",
         "mlld_box": "MLLD_BOX for the mlld server: \"off\" runs commands unboxed, \"on\" keeps mlld's workspace box",
         "cache_keepalive_s": "anthropic: while a command runs, refresh the prompt cache this many seconds after the "
                              "last request began, so that a wait longer than the cache's five-minute lifetime does "
@@ -1557,7 +1559,6 @@ class Agent:
                 return f"{TOOL}: blocked by hook: {blocked}"
         t1 = now()
         live = self._live_server(cwd, env)
-        security: dict[str, Any] = {}
         with open(outfile, "wb") as f:
             f.write(f"$ {cmd}\n".encode())
             f.flush()
@@ -1566,15 +1567,7 @@ class Agent:
                 f.write(text.encode("utf-8"))
                 f.flush()
 
-            with self._cancel_lock:
-                self._check_cancel()
-                # The virtual path anchors relative loads in the workdir, not the session log directory.
-                self._request = live.request("process", script=cmd, filePath=str(Path(cwd) / "firmhand-script.mld"))
-            try:
-                res = self._request.run(timeout, write, on_wait=self._cache_keepalive())
-            finally:
-                with self._cancel_lock:
-                    self._request = None
+            res = self._run_mlld(live, args, cmd, timeout, write)
             killed = res["status"] == "timeout"
             rc = 0 if res["status"] == "ok" else 1
             if res["status"] == "error" and res.get("error"):
@@ -1586,7 +1579,7 @@ class Agent:
             security = res.get("security") or {}
         self._check_cancel()                   # a stopped turn does not show its output to the model
         dur = now() - t1
-        if self.post_bash_hook:
+        if self.post_bash_hook and res["status"] != "denied":
             try:
                 self.post_bash_hook(cmd, rc, dur)
             except Exception:  # noqa: BLE001
@@ -1611,6 +1604,48 @@ class Agent:
         marks = f", {' '.join(flags)}" if flags else ""
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s{marks}{labels}]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
+
+    def _run_mlld(self, live: _mlldlive.LiveMlld, args: dict[str, Any], cmd: str, timeout: int,
+                  write: Callable[[str], None]) -> dict[str, Any]:
+        self._check_cancel()
+        host = self._mlld_host(live)
+        if host:
+            call_id, check = host.check(args)
+            if check.get("verdict") != "allow":
+                verdict = check.get("verdict")
+                reason = "requires approval" if verdict == "ask" else "denied"
+                write(f"{TOOL}: project policy {reason}; the script was not run\n")
+                denial = {"verdict": verdict, "check": check.get("check")}
+                return {"status": "denied", "denials": [denial]}
+        with self._cancel_lock:
+            self._check_cancel()
+            # The virtual path anchors relative loads in the workdir, not the session log directory.
+            path = str(Path(live.cwd) / "firmhand-script.mld")
+            self._request = live.request("process", script=cmd, filePath=path)
+        try:
+            result = self._request.run(timeout, write, on_wait=self._cache_keepalive())
+        finally:
+            with self._cancel_lock:
+                self._request = None
+        if host and not self._cancel.is_set():
+            # A hard timeout may have ended the connection that owned the check.
+            live.host_session(host.session, host.parent).record(call_id, result)
+        return result
+
+    def _mlld_host(self, live: _mlldlive.LiveMlld) -> _mlldlive.HostSession | None:
+        enabled = self.cfg.get("mlld_host_session")
+        if enabled is None:
+            cwd = Path(live.cwd).resolve()
+            enabled = "mlld_session" in self.meta or "mlld_parent_session" in self.meta or any(
+                (folder / "mlld-config.json").is_file() for folder in (cwd, *cwd.parents))
+        if not isinstance(enabled, bool):
+            raise ValueError("mlld_host_session must be true, false or null")
+        if not enabled:
+            return None
+        if "mlld_session" not in self.meta:
+            self.meta["mlld_session"] = uuid.uuid4().hex
+            self.save_meta()
+        return live.host_session(self.meta["mlld_session"], self.meta.get("mlld_parent_session"))
 
     def close(self) -> None:
         if self._live is not None:
@@ -1711,7 +1746,11 @@ class Agent:
     def _session_lock(self) -> Iterator[None]:
         """Advisory lock per session directory so two processes (e.g. CLI and Web) cannot corrupt one session."""
         if fcntl is None:
-            yield
+            try:
+                yield
+            finally:
+                if self._live is not None:
+                    self._live.end_turn()
             return
         self.state_dir.mkdir(parents=True, exist_ok=True)
         with open(self.state_dir / "session.lock", "a+") as f:
@@ -1722,6 +1761,8 @@ class Agent:
             try:
                 yield
             finally:
+                if self._live is not None:
+                    self._live.end_turn()
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     # ---- loop ----------------------------------------------------------------------------------------------------------- #

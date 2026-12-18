@@ -16,8 +16,8 @@ Freehand's published benchmark results are Freehand's. Firmhand has not been ben
 Experimental. What has been run: headless (`-p`) sessions on a small coding task with Claude Opus 5.5. Not yet
 exercised: the interactive terminal UI, the browser UI, the desktop app, resume, undo, and long-running scripts.
 
-- Labels and policy apply within one script. They do not yet carry from one script to the next: a value the model
-  read in one script and wrote out as literal text in the next arrives as the model's own words.
+- In mlld projects, Firmhand checks each script against project policy and the session’s previous output labels.
+  This tracks influence across calls, not the provenance of individual literals copied into a new script.
 - Commands run without mlld's workspace box by default (`"mlld_box": "off"` in the session config; `"on"` restores
   it).
 
@@ -44,6 +44,26 @@ the labels mlld reports on the output. The system prompt asks the model to read 
 with `run cmd { "$FIRMHAND_MLLD_BIN" howto intro }` before its first task script and look up topics as needed.
 `FIRMHAND_MLLD_BIN` points to the executable running the session's server. Documentation is ordinary tool output,
 not a bundled manual or an extra tool. `src/firmhand/runtime/mlldlive.py` is the client for the mlld server.
+
+Firmhand replaces effects marked `.secret` with `[REDACTED]` before streaming them to the UI, saving them in
+output logs, or returning them to the model. This is label-based, not a credential scanner: it cannot protect
+unlabeled content, including literals in the script itself or errors that mlld reports without labels.
+
+Stopping a script cancels its request. If the server does not respond within five seconds, Firmhand kills the
+process group and starts a new server for the next request.
+
+### Policy across scripts
+
+With `mlld-config.json` in the workdir or an ancestor, Firmhand opens an mlld host tape under `.llm/tapes/firmhand/`.
+Set `mlld_host_session` to `true` or `false` in Firmhand's configuration to force it on or off. The tape records
+checks and result labels, not a second transcript. Resuming continues the tape; branches inherit parent influence.
+The project controls signing. Without configured signers the tape is unsealed.
+
+Every proposed `harness:firmhand/mlld` call is checked as `.op:tool:w` because any script can write. Only an `allow`
+verdict runs it; a denial, an unanswered ask or a failed check does not. The check applies to the entire tool call,
+not individual statements. Project policy still applies inside each script. For example, a project policy can set
+`* { llm: { influence_from: [.untrusted] } }` and `.influenced { deny: [.op:tool:w] }` to block **all** subsequent
+scripts, including read-only ones, after untrusted output. An empty policy does not impose that restriction.
 
 The rest of the harness (providers, transcript editing, compaction, the meter, hooks, the UIs) is Freehand's, renamed;
 see `docs/`.
