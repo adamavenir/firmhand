@@ -1629,7 +1629,7 @@ class Agent:
                 self._request = None
         if host and not self._cancel.is_set():
             # A hard timeout may have ended the connection that owned the check.
-            live.host_session(host.session, host.parent).record(call_id, result)
+            live.host_session(host.session, host.parent, host.store).record(call_id, result)
         return result
 
     def _mlld_host(self, live: _mlldlive.LiveMlld) -> _mlldlive.HostSession | None:
@@ -1642,10 +1642,17 @@ class Agent:
             raise ValueError("mlld_host_session must be true, false or null")
         if not enabled:
             return None
-        if "mlld_session" not in self.meta:
-            self.meta["mlld_session"] = uuid.uuid4().hex
+        current, parent = self.meta.get("mlld_session"), self.meta.get("mlld_parent_session")
+        store = _mlldlive.TapeStore(self.state_dir / "mlld.jsonl", bool(self.meta.get("mlld_store")))
+        if not store.required and (current or parent):
+            store.migrate(live, current or parent)
+            self.meta["mlld_store"] = True
             self.save_meta()
-        return live.host_session(self.meta["mlld_session"], self.meta.get("mlld_parent_session"))
+        host = live.host_session(current or uuid.uuid4().hex, parent, store)
+        if not current:
+            self.meta.update(mlld_session=host.session, mlld_store=True)
+            self.save_meta()
+        return host
 
     def close(self) -> None:
         if self._live is not None:

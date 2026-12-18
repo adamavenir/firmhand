@@ -54,10 +54,14 @@ process group and starts a new server for the next request.
 
 ### Policy across scripts
 
-With `mlld-config.json` in the workdir or an ancestor, Firmhand opens an mlld host tape under `.llm/tapes/firmhand/`.
-Set `mlld_host_session` to `true` or `false` in Firmhand's configuration to force it on or off. The tape records
-checks and result labels, not a second transcript. Resuming continues the tape; branches inherit parent influence.
-The project controls signing. Without configured signers the tape is unsealed.
+With `mlld-config.json` in the workdir or an ancestor, Firmhand keeps an mlld host tape in the session's
+`.state/mlld.jsonl`. Set `mlld_host_session` to `true` or `false` in Firmhand's configuration to force it on or off.
+The tape records checks and result labels, not a second transcript. Resuming continues the tape even after a fresh
+checkout; branches copy the history and inherit parent influence. The project controls signing. Without configured
+signers the tape is unsealed.
+
+Older sessions import their verified project tape from `.llm/tapes/firmhand/` on first use. If expected history is
+missing, restore it from backup. Firmhand will not run the script with an empty replacement history.
 
 Every proposed `harness:firmhand/mlld` call is checked as `.op:tool:w` because any script can write. Only an `allow`
 verdict runs it; a denial, an unanswered ask or a failed check does not. The check applies to the entire tool call,

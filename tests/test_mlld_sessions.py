@@ -1,16 +1,20 @@
 """Policy checks at the boundary between two independent mlld scripts."""
 from __future__ import annotations
 
+import base64
 import json
+import os
+import shutil
 
 import pytest
 
 from fakes import load_runtime, make_session
 from firmhand import session
+from firmhand.runtime import mlldlive
 from test_mlld_live import server
 
 
-def test_project_influence_persists_across_restart_and_branch(tmp_path, installed_mlld):
+def policy_project(tmp_path, installed_mlld):
     if not installed_mlld:
         pytest.skip("mlld not installed")
     h = make_session(tmp_path, "", mlld_bin=installed_mlld)
@@ -22,6 +26,11 @@ def test_project_influence_persists_across_restart_and_branch(tmp_path, installe
 }
 export { @rules }
 ''')
+    return h, work
+
+
+def test_project_influence_persists_across_restart_and_branch(tmp_path, installed_mlld):
+    h, work = policy_project(tmp_path, installed_mlld)
     mod = load_runtime(h)
     agent = mod.Agent(h)
     agent.start()
@@ -34,19 +43,33 @@ export { @rules }
         agent.save_meta()
     finally:
         agent.close()
+    assert not list((work / ".llm/tapes/firmhand").glob("*.jsonl"))
+    if (work / ".llm").exists():
+        shutil.rmtree(work / ".llm")
+    saved = h / ".state/mlld.jsonl"
+    tape = mlldlive.TapeStore(saved, True).load()
+    assert tape["files"] and all(b"orchid" not in base64.b64decode(v) for v in tape["files"].values())
     for fork in (False, True):
-        agent = mod.Agent(h)
+        target = session.fork(h, items=[]) if fork else h
+        original = saved.read_bytes()
+        agent = mod.Agent(target)
         agent.start()
-        if fork:
-            session.fork_mlld(agent.meta)
         try:
             assert "denied" in agent.tool_mlld(attempt, 3)
             assert (agent.meta["mlld_session"] != parent) == fork
         finally:
             agent.close()
+        if fork:
+            assert saved.read_bytes() == original
+    saved.unlink()
+    agent = mod.Agent(h)
+    agent.start()
+    try:
+        with pytest.raises(RuntimeError, match="mlld history"):
+            agent.tool_mlld(attempt, 4)
+    finally:
+        agent.close()
     assert not (work / "unexpected").exists()
-    tapes = list((work / ".llm/tapes/firmhand").glob("*.jsonl"))
-    assert tapes and all("orchid" not in path.read_text() for path in tapes)
 
 
 @pytest.mark.parametrize("verdict", ["ask", "deny", "unrecognized"])
@@ -57,6 +80,7 @@ for line in sys.stdin:
     with open("methods", "a") as log:
         print(req["method"], file=log)
     result = {"tape": "fixture", "verdict": VERDICT}
+    result["stored"] = {"files": {"run": "YQ=="}, "payloads": {}}
     print(json.dumps({"id": req["id"], "result": result}), flush=True)
 '''.replace("VERDICT", repr(verdict)))
     h = make_session(tmp_path, "", mlld_bin=binary, mlld_host_session=True)
@@ -85,6 +109,7 @@ for line in sys.stdin:
     if method == "tape:record":
         with open("record", "w") as log:
             json.dump(req["params"], log)
+    result["stored"] = {"files": {"run": "YQ=="}, "payloads": {}}
     print(json.dumps({"id": rid, "result": result}), flush=True)
 ''')
     h = make_session(tmp_path, "", mlld_bin=binary, mlld_host_session=True)
@@ -105,7 +130,7 @@ for line in sys.stdin:
     req = json.loads(line)
     if req["method"] == "process":
         open("unexpected", "w").close()
-    reply = {"result": {"tape": "fixture"}}
+    reply = {"result": {"tape": "fixture", "stored": {"files": {"run": "YQ=="}, "payloads": {}}}}
     if req["method"] == "check":
         reply = {"error": {"code": "CHECK_UNAVAILABLE"}}
     print(json.dumps(dict(reply, id=req["id"])), flush=True)
@@ -119,3 +144,37 @@ for line in sys.stdin:
     finally:
         agent.close()
     assert not (tmp_path / "work/unexpected").exists()
+
+
+def test_tape_reassembles_run_suffixes_and_whole_payloads(tmp_path):
+    store = mlldlive.TapeStore(tmp_path / "tape", False)
+    for chunk in (b"first", b"second"):
+        delta = {"files": {"run": base64.b64encode(chunk).decode()}, "payloads": {"key": "YQ=="}}
+        store.append({"stored": delta, "sealed": False})
+    assert store.load() == {"files": {"run": base64.b64encode(b"firstsecond").decode()}, "payloads": {"key": "YQ=="}}
+    store.path.write_text("broken")
+    with pytest.raises(RuntimeError, match="mlld history"):
+        store.load()
+
+
+def test_import_existing_project_tape_once(tmp_path, installed_mlld):
+    h, work = policy_project(tmp_path, installed_mlld)
+    agent = load_runtime(h).Agent(h)
+    agent.start()
+    live = mlldlive.LiveMlld([installed_mlld, "serve", "live", "--stdio"], str(work), dict(os.environ),
+                             str(tmp_path / "stderr"))
+    try:
+        req = live.request("tape:open", name="firmhand", host="firmhand", session="legacy", basePath=str(work))
+        tape = req.wait(5)["result"]["tape"]
+        req = live.request("tape:record", tape=tape, kind="tool_result", tool="harness:firmhand/mlld",
+                           toolUseId="old", labels=[".untrusted"], value="[output withheld by Firmhand]")
+        assert "result" in req.wait(5)
+        assert "result" in live.request("tape:close", tape=tape).wait(5)
+    finally:
+        live.close()
+    agent.meta["mlld_session"] = "legacy"
+    try:
+        assert "denied" in agent.tool_mlld({"source": 'show "not allowed"'}, 1)
+        assert agent.meta["mlld_store"] and (h / ".state/mlld.jsonl").exists()
+    finally:
+        agent.close()

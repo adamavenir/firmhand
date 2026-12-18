@@ -699,7 +699,11 @@ def find(prefix: str) -> Path | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def fork_mlld(meta: dict[str, Any]) -> None:
+def fork_mlld(meta: dict[str, Any], source: Path, target: Path) -> None:
+    import shutil
+
+    if meta.get("mlld_store"):
+        shutil.copy2(source / ".state/mlld.jsonl", target / ".state/mlld.jsonl")
     if "mlld_session" in meta:
         meta["mlld_parent_session"] = meta.pop("mlld_session")
 
@@ -744,7 +748,7 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
     _atomic_write_json(new / "messages.json", messages)
     (new / ".state").mkdir(exist_ok=True)
     meta = {**meta, "status": "idle", "finish_summary": None}
-    fork_mlld(meta)
+    fork_mlld(meta, d, new)
     _atomic_write_json(new / ".state" / "meta.json", meta)
     copy = Agent(new)                               # writes the transcript with its hash and last good copy
     copy.log_to_stderr = False

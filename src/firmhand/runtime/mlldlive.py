@@ -1,6 +1,7 @@
 """A long-running `mlld serve live --stdio` process with request-scoped event delivery and cancellation."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import queue
@@ -9,6 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Callable
 
 STREAMED = ("both", "stdout", "stderr")
@@ -147,12 +149,12 @@ class LiveMlld:
                 pass
             proc.wait()
 
-    def host_session(self, session: str, parent: str | None = None) -> HostSession:
+    def host_session(self, session: str, parent: str | None, store: TapeStore) -> HostSession:
         # Handles belong to one connection. Reopen the durable session after a crash or forced stop.
         if self._host and self._host.session != session:
             self.end_turn()
         if self._host is None or self._host.proc is not self.proc or self._host.proc.poll() is not None:
-            self._host = HostSession(self, session, parent)
+            self._host = HostSession(self, session, parent, store)
         return self._host
 
     def end_turn(self) -> None:
@@ -177,19 +179,72 @@ class LiveMlld:
                 self.kill(proc)
 
 
+class TapeStore:
+    """Keep the live protocol's deltas together under Firmhand's session lock, not the checkout's lifetime."""
+
+    def __init__(self, path: Path, required: bool) -> None:
+        self.path = path
+        self.required = required
+
+    def load(self) -> dict[str, Any]:
+        if not self.required:
+            return {}
+        files: dict[str, bytearray] = {}
+        payloads: dict[str, str] = {}
+        try:
+            with self.path.open(encoding="utf-8") as f:
+                for line in f:
+                    delta = json.loads(line)["stored"]
+                    # Runs grow by byte suffixes. Content-addressed payloads are whole, even when sent twice.
+                    for run, data in delta["files"].items():
+                        files.setdefault(run, bytearray()).extend(base64.b64decode(data, validate=True))
+                    payloads.update(delta["payloads"])
+            if not files or not all(files.values()):
+                raise ValueError
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            raise RuntimeError("Missing or invalid Firmhand mlld history; restore the session tape") from exc
+        return {"files": {k: base64.b64encode(v).decode() for k, v in files.items()}, "payloads": payloads}
+
+    def append(self, result: dict[str, Any]) -> None:
+        delta = result.get("stored")
+        if not isinstance(delta, dict) or not all(isinstance(delta.get(k), dict) for k in ("files", "payloads")):
+            raise RuntimeError("mlld did not return host tape data; check live server compatibility")
+        if not self.required and not delta["files"]:
+            raise RuntimeError("mlld returned an empty initial tape")
+        fields = ("stored", "sealed", "sealReason", "continued", "restartReason")
+        row = {k: result[k] for k in fields if k in result}
+        # Never silently recreate a missing tape mid-turn.
+        with self.path.open("r+b" if self.required else "xb") as f:
+            f.seek(0, os.SEEK_END)
+            f.write((json.dumps(row) + "\n").encode())
+            f.flush()
+            os.fsync(f.fileno())
+        self.required = True
+
+    def migrate(self, live: LiveMlld, session: str) -> None:
+        # Older sessions kept their tape in the project. Only import runs mlld verified for this session.
+        req = live.request("tape:verify", name="firmhand", host="firmhand", session=session, basePath=live.cwd)
+        prior = HostSession._result(req)
+        if not prior.get("verified") or not prior.get("files"):
+            raise RuntimeError("Cannot verify previous mlld history; restore the project's Firmhand tape")
+        files = {r["runId"]: base64.b64encode(Path(r["path"]).read_bytes()).decode() for r in prior["files"]}
+        self.append({"stored": {"files": files, "payloads": {}}})
+
+
 class HostSession:
     """One host tape while Firmhand owns the session lock; only labels cross the result boundary."""
 
     TOOL = "harness:firmhand/mlld"
 
-    def __init__(self, live: LiveMlld, session: str, parent: str | None) -> None:
+    def __init__(self, live: LiveMlld, session: str, parent: str | None, store: TapeStore) -> None:
+        self.store = store
         self.live, self.session, self.parent = live, session, parent
         extra = {"forkedFrom": parent} if parent else {}
         req = live.request("tape:open", name="firmhand", host="firmhand", session=session,
-                           basePath=live.cwd, lockWaitMs=0, **extra)
+                           basePath=live.cwd, lockWaitMs=0, store=store.load(), **extra)
         self.proc = req.proc
         try:
-            self.tape = self._result(req)["tape"]
+            self.tape = self._persist(req)["tape"]
         except BaseException:
             # An interrupted open can still acquire the project lock after the caller has left.
             live.kill(self.proc)
@@ -205,12 +260,22 @@ class HostSession:
             raise RuntimeError(f"mlld {req.method} returned no result")
         return frame["result"]
 
+    def _persist(self, req: Request) -> dict[str, Any]:
+        result = self._result(req)
+        try:
+            self.store.append(result)
+        except BaseException:
+            # No further calls may use a handle whose bytes diverged from our durable copy.
+            self.live.kill(req.proc)
+            raise
+        return result
+
     def check(self, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         # One arbitrary script can write. Never infer read-only behavior by parsing model-supplied text.
         call_id = uuid.uuid4().hex
         req = self.live.request("check", tape=self.tape, tool=self.TOOL, toolUseId=call_id,
                                 args=args, labels=[".op:tool:w"])
-        return call_id, self._result(req)
+        return call_id, self._persist(req)
 
     def record(self, call_id: str, result: dict[str, Any]) -> None:
         security = result["security"]
@@ -224,11 +289,11 @@ class HostSession:
             fields = {"outcome": "failed", "error": result["status"]}
         elif not security.get("secret"):
             fields = {"value": "[output withheld by Firmhand]"}
-        self._result(self.live.request("tape:record", tape=self.tape, kind="tool_result", tool=self.TOOL,
-                                       toolUseId=call_id, labels=labels, **fields))
+        self._persist(self.live.request("tape:record", tape=self.tape, kind="tool_result", tool=self.TOOL,
+                                        toolUseId=call_id, labels=labels, **fields))
 
     def close(self) -> None:
-        self._result(self.live.request("tape:close", tape=self.tape))
+        self._persist(self.live.request("tape:close", tape=self.tape))
 
 
 def _send(proc: subprocess.Popen, frame: dict[str, Any]) -> None:
