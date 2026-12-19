@@ -1,0 +1,38 @@
+>> The subscription endpoint requires streaming, even when the client buffers it.
+secret @subscription = {
+  from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["api.openai.com"]
+}
+
+exe @event(block, index) = [
+  let @lines = @block.split("\n")
+  let @data = @lines.filter(@item.startsWith("data:")).map(@item.slice(5).trim()).join("\n")
+  if !@data || @data == "[DONE]" [ => null ]
+  let @value = @data | @parse.strict
+  let @name = @lines.find(@item.startsWith("event:"))
+  => { ...@value, index: @index, type: @value.type ?? (@name ?? "").slice(6).trim() }
+]
+
+exe @assemble(body) = [
+  if @body.isObject() [ => @body ]
+  let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
+  let @events = for @block in @blocks => @event(@block, @mx.for.index)
+  let @terminal = ["response.completed", "response.incomplete", "response.failed", "error"]
+  let @done = @events.find(@item && @terminal.includes(@item.type))
+  if !@done [ => { status: "interrupted" } ]
+  if @done.type == "error" || @done.type == "response.failed" [ => { status: "failed" } ]
+  >> Stop at the first terminal event; trailing frames must never start a tool.
+  let @items = @events.slice(0, @done.index).filter(@item && @item.type == "response.output_item.done")
+  let @ordered = @items.sortBy(@item.output_index ?? 0).map(@item.item)
+  => { ...@done.response, output: @ordered.length ? @ordered : @done.response.output }
+]
+
+exe @complete(request, session) = [
+  let @headers = { "Content-Type": "application/json", session_id: @session }
+  let @options = { method: "POST", headers: @headers, body: { ...@request, stream: true, store: false } }
+  let @url = "https://api.openai.com/v1/responses"
+  let @r = @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
+  if !@r.ok [ => { status: "http_error", code: @r.status } ]
+  => @assemble(@r.body)
+]
+
+export { @complete, @assemble }

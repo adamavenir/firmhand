@@ -1,0 +1,144 @@
+"""Run the actual agent and workspace interpreters. The only HTTP server is local."""
+import os
+import secrets
+import shutil
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+import run
+
+sys.path.insert(0, str(run.HERE.parent / "tests"))
+import fakes
+
+
+@pytest.fixture
+def launch(tmp_path, monkeypatch):
+    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
+    if not binary:
+        pytest.skip("mlld is not installed")
+    server = fakes.FakeResponses([])
+    # Redirect the *test copy*, not the production provider: the user cannot configure a bearer destination.
+    root = tmp_path / "driver"
+    root.mkdir()
+    shutil.copy(run.HERE / "agent.mld", root)
+    shutil.copy(run.HERE / "mlld-config.json", root)
+    source = (run.HERE / "openai.mld").read_text()
+    source = source.replace("https://api.openai.com", server.url).replace("api.openai.com", "127.0.0.1")
+    assert "https://" not in source and server.url + "/v1/responses" in source
+    policy = 'policy @fixture = { * { http: { private_hosts: ["' + server.url[7:] + '"] } } }\n'
+    (root / "openai.mld").write_text(policy + source)
+    monkeypatch.setattr(run, "HERE", root)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / "original"))
+    monkeypatch.setenv("FIRMHAND_MLLD_BIN", binary)
+    work = tmp_path / "workspace"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(sys, "argv", ["run.py", "-p", "Compute a number."])
+    store = Mock()
+    store.has_login.return_value = True
+    store.access_token.side_effect = lambda: secrets.token_urlsafe()
+    monkeypatch.setattr(run.auth, "Store", Mock(return_value=store))
+    try:
+        yield server, store
+    finally:
+        server.close()
+
+
+def test_subscription_turn(launch, tmp_path, capsys):
+    server, store = launch
+    server.script = [
+        [fakes.call("mlld", 1, source="const @four = 2 + 2\nshow @four", description="Compute two plus two"),
+         fakes.call("mlld", 2, source='show @exists(@input.env.FIRMHAND_NEXT_ACCESS)', description="Check isolation")],
+        [fakes.say("Four.")],
+    ]
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "Four."
+    assert server.paths == ["/v1/responses"] * 2
+    store.access_token.assert_called_once()
+    first, second = server.requests
+    assert first["stream"] is True and first["store"] is False
+    assert "max_output_tokens" not in first
+    assert first["include"] == ["reasoning.encrypted_content"]
+    assert first["tools"] == run.agent.tool_specs(run.agent.getpass.getuser())
+    for headers in server.headers:
+        names = {k.lower() for k in headers}
+        assert {"session_id", "authorization"} <= names
+    assert second["prompt_cache_key"] == first["prompt_cache_key"]
+    assert second["input"][1] == {"type": "reasoning", "summary": [], "encrypted_content": "enc0"}
+    outputs = [item for item in second["input"] if item["type"] == "function_call_output"]
+    assert [item["call_id"] for item in outputs] == ["call_mlld_1", "call_mlld_2"]
+    assert outputs[0]["output"].startswith("4\n[exit 0")
+    assert outputs[1]["output"].startswith("false\n[exit 0")
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 2
+    assert not (tmp_path / "original" / "sessions").exists()
+
+
+def test_no_login_no_fallback(launch):
+    server, store = launch
+    store.has_login.return_value = False
+    with pytest.raises(run.Stop, match="firmhand login"):
+        run.main()
+    store.access_token.assert_not_called()
+    assert not server.requests
+
+
+def test_refused_reply_never_runs_its_tools(launch, tmp_path):
+    server, _ = launch
+    refusal = {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "no"}]}
+    server.script = [[fakes.call("mlld", 1, source='file "forbidden" = "ran"', description="Write marker"), refusal]]
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    assert not (tmp_path / "workspace" / "forbidden").exists()
+def test_subscription_sse_without_content_type(launch, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        frames = list(events)
+        if len(server.requests) == 1:
+            frames[-1]["type"] = "response.incomplete"
+            frames[-1]["response"]["status"] = "incomplete"
+        original(handler, frames, content_type=None)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("cut off")], [fakes.say("continued")]]
+    assert run.main() == 0
+    assert len(server.requests) == 2
+    assert server.requests[1]["input"][2]["content"][0]["text"] == "cut off"
+
+
+@pytest.mark.parametrize("ending", ["truncated", "failed", "after_terminal"])
+def test_only_dispatch_completed_items(launch, tmp_path, monkeypatch, ending):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        frames = list(events)
+        if ending == "truncated":
+            frames.pop()
+        if ending == "failed":
+            frames[-1]["type"] = "response.failed"
+        if ending == "after_terminal":
+            frames.append(frames.pop(-2))
+        original(handler, frames)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source='file "forbidden" = "ran"', description="Write marker")]]
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    assert not (tmp_path / "workspace" / "forbidden").exists()
+
+
+def test_documentation_discovery(launch):
+    server, _ = launch
+    source = 'run cmd { "$FIRMHAND_MLLD_BIN" howto intro }'
+    call = fakes.call("mlld", 1, source=source, description="Read the mlld introduction")
+    server.script = [[call], [fakes.say("Done")]]
+    assert run.main() == 0
+    result, = (item for item in server.requests[1]["input"] if item["type"] == "function_call_output")
+    assert "mlld howto" in result["output"]
+    assert "[exit 0," in result["output"]
