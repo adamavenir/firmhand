@@ -8,8 +8,8 @@ const @cfg = @input.sdk
 const @result = loop(endless) [
   let @turn = @mx.loop.iteration
   if @turn > @cfg.limit => done { status: "limit" }
-  let @request = @input ?? @cfg.request
-  let @reply = @complete(@request, @cfg.session)
+  let @items = @input ?? @cfg.items
+  let @reply = @complete(@cfg, @items)
   if @reply.status == "http_error" => done @reply
   if @reply.status != "completed" && @reply.status != "incomplete" => done { status: "failure" }
   let @calls = @reply.output.filter(@item.type == "function_call")
@@ -27,6 +27,6 @@ const @result = loop(endless) [
     let @pause = run cmd { /bin/sleep 0.1 }
     continue
   ]
-  continue @ack.request
+  continue @ack.items
 ]
 => @result

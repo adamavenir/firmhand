@@ -1,3 +1,5 @@
+import { @mlldTool } from "./tools.mld"
+
 >> The subscription endpoint requires streaming, even when the client buffers it.
 secret @subscription = {
   from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["api.openai.com"]
@@ -26,13 +28,41 @@ exe @assemble(body) = [
   => { ...@done.response, output: @ordered.length ? @ordered : @done.response.output }
 ]
 
-exe @complete(request, session) = [
-  let @headers = { "Content-Type": "application/json", session_id: @session }
-  let @options = { method: "POST", headers: @headers, body: { ...@request, stream: true, store: false } }
+>> Keep provider IDs in the editable transcript, but never replay them on stateless Responses calls.
+exe @wireItem(entry) = [
+  let @strip = ["message", "reasoning", "function_call"]
+  if !@strip.includes(@entry.type) || !@entry.mx.keys.includes("id") [ => @entry ]
+  let @keys = @entry.mx.keys.filter(@item != "id")
+  => @keys.reduce({ ...@acc, [@item]: @entry[@item] }, {})
+]
+
+exe @body(cfg, items) = [
+  let @inputItems = for @it in @items if @it.type != "reasoning" || @it.encrypted_content => @wireItem(@it)
+  let @effort = @cfg.reasoning_effort ? @cfg.reasoning_effort : "medium"
+  let @tier = @cfg.service_tier != null ? { service_tier: @cfg.service_tier } : {}
+  => {
+    model: @cfg.model,
+    instructions: @cfg.prompt,
+    input: @inputItems,
+    tools: [@mlldTool(@cfg.user)],
+    parallel_tool_calls: @cfg.parallel_tool_calls,
+    reasoning: { effort: @effort, "summary"?: @cfg.reasoning_summary },
+    store: false,
+    include: ["reasoning.encrypted_content"],
+    stream: true,
+    "prompt_cache_key"?: @cfg.prompt_cache_key ? @cfg.session.replaceAll("-", "") : null,
+    ...@tier
+  }
+]
+
+exe @complete(cfg, items) = [
+  let @base = { "Content-Type": "application/json" }
+  let @headers = @cfg.prompt_cache_key ? { ...@base, session_id: @cfg.session } : @base
+  let @options = { method: "POST", headers: @headers, body: @body(@cfg, @items) }
   let @url = "https://api.openai.com/v1/responses"
   let @r = @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
   if !@r.ok [ => { status: "http_error", code: @r.status } ]
   => @assemble(@r.body)
 ]
 
-export { @complete, @assemble }
+export { @complete, @assemble, @body }

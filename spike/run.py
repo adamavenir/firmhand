@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "src"))
 
 from firmhand import hooks, session
-from firmhand.runtime import agent, auth, mlldlive, providers
+from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 
 class Stop(Exception):
@@ -71,6 +71,24 @@ class Spike(agent.Agent):
         else:
             raise Stop("Unexpected event from agent.mld")
 
+    def settings(self):
+        cfg = self.cfg
+        return {
+            "model": providers.deployment(cfg["model"], cfg.get("accounts")),
+            "prompt": self.prompt,
+            "user": self.user,
+            "session": str(uuid.UUID(self.meta["session_id"])),
+            "limit": cfg["max_turns"],
+            "parallel_tool_calls": bool(cfg.get("parallel_tool_calls", True)),
+            "prompt_cache_key": bool(cfg.get("prompt_cache_key", True)),
+            "reasoning_effort": cfg.get("reasoning_effort"),
+            "reasoning_summary": cfg.get("reasoning_summary"),
+            "service_tier": cfg.get("service_tier"),
+        }
+
+    def transcript(self):
+        return imagefiles.outgoing(self, self.provider.name)
+
     def drive(self, live):
         def receive(frame):
             if frame["type"] != "state:write":
@@ -78,13 +96,12 @@ class Spike(agent.Agent):
             event = frame["write"]["value"]
             self.accept(event)
             if event["type"] == "commit" and event["more"]:
-                ack = {"turn": event["turn"], "request": self.provider.body(self, plan=True)}
+                ack = {"turn": event["turn"], "items": self.transcript()}
                 updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
                 if "error" in updated:
                     raise Stop("Cannot deliver tool results to agent.mld")
 
-        sid = str(uuid.UUID(self.meta["session_id"]))
-        payload = {"request": self.provider.body(self, plan=True), "session": sid, "limit": self.cfg["max_turns"]}
+        payload = {**self.settings(), "items": self.transcript()}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False)
         frame = req.wait(3600, receive)

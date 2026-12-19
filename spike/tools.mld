@@ -1,0 +1,33 @@
+>> Keep this schema identical to the existing tool contract until the prototype replaces the Python driver.
+exe @mlldTool(user) = [
+  let @about = [
+    `Run an mlld script as ${@user} in the workdir from config.json.`,
+    "`source` is the whole script. Each call has fresh bindings.",
+    "Returns script output and status, not individual command exit codes.",
+    'Scripts are cancelled after timeout_s seconds (default from config.json).',
+    'Installed docs: run cmd { "$FIRMHAND_MLLD_BIN" howto intro }.'
+  ]
+  let @description = [
+    "Required: a clear, concise description of what this script does, in active voice and in the person's language.",
+    "Never use words like 'complex' or 'risk'; just describe what it does.",
+    "Use plain words, not internal reasoning. Do not echo the script's text or file paths:",
+    "the person often reads this description without seeing the script.",
+    "Keep it brief (about 5–10 English words, or similarly concise in the person's language):",
+    "'List files in current directory'; 'Run the parser tests'; 'Rename old() to new() in lib.rs'."
+  ]
+  => {
+    type: "function", name: "mlld", description: @about.join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        source: { type: "string", description: "the mlld script" },
+        timeout_s: { type: "integer", description: "seconds before the script is killed" },
+        description: { type: "string", description: @description.join(" ") }
+      },
+      required: ["source", "description"],
+      additionalProperties: false
+    }
+  }
+]
+
+export { @mlldTool }

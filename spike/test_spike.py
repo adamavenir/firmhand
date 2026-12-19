@@ -23,6 +23,7 @@ def launch(tmp_path, monkeypatch):
     root = tmp_path / "driver"
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
+    shutil.copy(run.HERE / "tools.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
     source = (run.HERE / "openai.mld").read_text()
     source = source.replace("https://api.openai.com", server.url).replace("api.openai.com", "127.0.0.1")
@@ -47,8 +48,9 @@ def launch(tmp_path, monkeypatch):
         server.close()
 
 
-def test_subscription_turn(launch, tmp_path, capsys):
+def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
+    monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
     server.script = [
         [fakes.call("mlld", 1, source="const @four = 2 + 2\nshow @four", description="Compute two plus two"),
          fakes.call("mlld", 2, source='show @exists(@input.env.FIRMHAND_NEXT_ACCESS)', description="Check isolation")],
@@ -142,3 +144,35 @@ def test_documentation_discovery(launch):
     result, = (item for item in server.requests[1]["input"] if item["type"] == "function_call_output")
     assert "mlld howto" in result["output"]
     assert "[exit 0," in result["output"]
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"reasoning_effort": "", "reasoning_summary": "auto", "service_tier": "priority",
+     "parallel_tool_calls": False, "prompt_cache_key": False, "max_output_tokens": 1024, "stream": False},
+])
+def test_native_request_matches_responses_body(launch, tmp_path, options):
+    _, store = launch
+    worker = run.Spike(tmp_path / "session", store)
+    worker.cfg.update(options)
+    worker.user = "someone"
+    worker.prompt = "Use the tool.\nKeep `source` intact."
+    worker.items = [
+        worker.provider.user([{"type": "input_text", "text": "Hello!"}]),
+        {"type": "reasoning", "id": "missing", "summary": []},
+        {"type": "reasoning", "id": "rs", "encrypted_content": "enc", "summary": []},
+        {"type": "message", "id": "m", "role": "assistant", "content": [{"id": "nested", "text": "ok"}]},
+        fakes.call("mlld", 1, source='show "hi"', description="Say hello"),
+        worker.provider.tool_result("call_mlld_1", "hi"),
+        {"type": "other", "id": "keep", "extra": None},
+    ]
+    expected = worker.provider.body(worker, plan=True)
+    binary = os.environ["FIRMHAND_MLLD_BIN"]
+    live = run.mlldlive.LiveMlld([binary, "serve", "live", "--stdio"], str(run.HERE), dict(os.environ), os.devnull)
+    try:
+        args = {"cfg": worker.settings(), "items": worker.transcript()}
+        frame = live.request("call", module="./openai.mld", function="body", args=args, noEffects=True).wait(5)
+        assert "error" not in frame, frame.get("error")
+        assert frame["result"]["value"] == expected
+    finally:
+        live.close()
