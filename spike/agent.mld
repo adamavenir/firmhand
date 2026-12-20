@@ -12,8 +12,7 @@ const @result = loop(endless) [
   if @turn > @cfg.limit => done { status: "limit" }
   let @items = @input.items ?? @cfg.items
   let @reply = @complete(@cfg, @items)
-  if @reply.status == "http_error" => done @reply
-  if @reply.status != "completed" && @reply.status != "incomplete" => done { status: "failure" }
+  if @reply.status != "completed" && @reply.status != "incomplete" => done @reply
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
   let @usage = @account(@input.totals, @tokens, @cfg, @reply.usage.cost_usd)

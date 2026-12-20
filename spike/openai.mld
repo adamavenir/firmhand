@@ -17,14 +17,36 @@ exe @event(block, index) = [
   => { ...@parsed.value, index: @index, type: @kind }
 ]
 
+>> Errors can contain echoed request data. Only fixed categories and transport status may reach the CLI.
+exe @failure(body, http) = [
+  let @error = @body.error ?? @body
+  let @code = @error.isString() ? @error : (@error.code ?? @error.type)
+  let @reason = match @code [
+    "subscription_sharing_usage_limit_exceeded" => "usage_limit"
+    "context_length_exceeded" => "context_full"
+    "rate_limit_exceeded" => "rate_limit"
+    "rate_limit_error" => "rate_limit"
+    * => "failed"
+  ]
+  => { status: @reason, "http"?: @http }
+]
+
 exe @assemble(body) = [
-  if @body.isObject() [ => @body ]
+  if @body.isObject() [
+    if @body.status == "completed" || @body.status == "incomplete" [ => @body ]
+    => @failure(@body, null)
+  ]
+  if !@body.isString() [ => { status: "interrupted" } ]
   let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
   let @events = for @block in @blocks => @event(@block, @mx.for.index)
   let @terminal = ["response.completed", "response.incomplete", "response.failed", "error", "[DONE]"]
   let @done = @events.find(@item && @terminal.includes(@item.type))
   if !@done || @done.type == "[DONE]" [ => { status: "interrupted" } ]
-  if @done.type == "error" || @done.type == "response.failed" [ => { status: "failed" } ]
+  if @done.type == "error" [ => @failure(@done, null) ]
+  if @done.type == "response.failed" [ => @failure(@done.response, null) ]
+  if @done.response.status != "completed" && @done.response.status != "incomplete" [
+    => @failure(@done.response, null)
+  ]
   >> Only finalized output before the first terminal event may supply calls or encrypted reasoning.
   let @frames = @events.slice(0, @done.index).filter(@item && @typeof(@item.item) == "object")
   let @items = @frames.filter(@item.type == "response.output_item.done")
@@ -148,7 +170,7 @@ exe @complete(cfg, items) = [
   let @start = @now.parseTime()
   let @r = @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
   let @end = @now.parseTime()
-  if !@r.ok [ => { status: "http_error", code: @r.status } ]
+  if !@r.ok [ => @failure(@r.body, @r.status) ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @reply = @assemble(@r.body)
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }

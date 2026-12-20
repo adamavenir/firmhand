@@ -517,3 +517,45 @@ def test_http_latency_measured_locally(launch, tmp_path, monkeypatch):
     assert 0.1 <= latency < 9999
     rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
     assert [row["latency_s"] for row in rows if row["kind"] == "model_call"] == [latency]
+
+
+@pytest.mark.parametrize("kind, expected", [
+    ("http", "subscription usage limit"),
+    ("failed", "context window"),
+    ("error", "rate limit"),
+    ("unknown", "HTTP 503"),
+    ("spoofed", "No final reply"),
+])
+def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, kind, expected):
+    server, _ = launch
+    original = fakes.send_sse
+    marker = "untrusted provider detail"
+
+    def send(handler, events):
+        if kind == "http":
+            error = {"type": run.agent.USAGE_LIMIT_CODE, "message": marker}
+            return fakes.send_json(handler, 429, {"error": error})
+        if kind == "unknown":
+            return fakes.send_json(handler, 503, {"error": {"code": marker}})
+        if kind == "spoofed":
+            return fakes.send_json(handler, 200, {"status": "http_error", "http": marker, "code": marker})
+        frames = list(events)
+        if kind == "failed":
+            error = {"code": "context_length_exceeded", "message": marker}
+            frames[-1] = {"type": "response.failed", "response": {"error": error}}
+        else:
+            frames[-1] = {"type": "error", "code": "rate_limit_exceeded", "message": marker}
+        original(handler, frames)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    execute = Mock(side_effect=AssertionError("ran a tool from a failed response"))
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    assert run.main() == 1
+    execute.assert_not_called()
+    assert len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert expected in fakes.meta(directory)["finish_summary"]
+    out, err = capsys.readouterr()
+    assert marker not in out + err
+    assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())

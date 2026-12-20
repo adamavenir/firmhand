@@ -122,8 +122,16 @@ class Spike(agent.Agent):
         result = json.loads(frame["result"]["output"])
         if result["status"] == "empty":
             raise Stop("The model returned no text or tool calls in 3 consecutive responses; no final answer received")
-        if result["status"] == "http_error":
-            raise Stop(f"ChatGPT request failed (HTTP {result['code']})")
+        if result["status"] == "usage_limit":
+            raise Stop(f"ChatGPT subscription usage limit reached. Manage usage: {auth.USAGE_URL}")
+        if result["status"] == "context_full":
+            raise Stop("The conversation no longer fits the context window.")
+        if result["status"] == "rate_limit":
+            raise Stop("ChatGPT rate limit reached. Try again later.")
+        if result.get("http"):
+            raise Stop(f"ChatGPT request failed (HTTP {result['http']})")
+        if result["status"] == "interrupted":
+            raise Stop("ChatGPT stream ended before a complete response arrived.")
         if result["status"] != "done" or not result["answer"].strip():
             raise Stop(f"No final reply ({result['status']})")
         return result["answer"]
