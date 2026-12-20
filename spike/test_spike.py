@@ -81,6 +81,77 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     assert not (tmp_path / "original" / "sessions").exists()
 
 
+@pytest.fixture
+def updates(monkeypatch):
+    sent = []
+    request = run.mlldlive.LiveMlld.request
+
+    def record(self, method, **params):
+        if method == "state:update" and params["path"] == "ack":
+            sent.append(params["value"])
+        return request(self, method, **params)
+
+    monkeypatch.setattr(run.mlldlive.LiveMlld, "request", record)
+    return sent
+
+
+def test_mlld_carries_history_across_turns(launch, updates, tmp_path, monkeypatch):
+    server, _ = launch
+    monkeypatch.setattr(run.Spike, "tool_mlld", Mock(side_effect=["first result", "second result"]))
+    server.script = [
+        [fakes.say("Checking."), fakes.call("mlld", 1, source="show 1")],
+        [fakes.call("mlld", 2, source="show 2")],
+        [fakes.say("Done.")],
+    ]
+    assert run.main() == 0
+    assert len(updates) == 2
+    for turn, update in enumerate(updates, 1):
+        previous = server.requests[turn - 1]["input"]
+        current = server.requests[turn]["input"]
+        assert current[:len(previous)] == previous
+        result, status = current[-2:]
+        assert result["call_id"] == f"call_mlld_{turn}"
+        assert fakes.developer_texts([status])[0].startswith(f"[harness] turn {turn} ")
+        assert update == {"turn": turn, "append": [result, status]}
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    saved = fakes.transcript(directory)
+    assert [item.get("id") for item in saved if item["type"] == "reasoning"] == ["rs0", "rs1", "rs2"]
+    before_final = [{k: v for k, v in item.items() if k != "id"} for item in saved[:-3]]
+    assert server.requests[-1]["input"] == before_final
+
+
+def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypatch):
+    server, _ = launch
+    image = tmp_path / "workspace" / "example.gif"
+    image.write_bytes(b"GIF89a")
+
+    def tool(self, args, number):
+        if self.meta["turn"] == 2:
+            edited = {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": str(image)}]}
+            (self.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
+        return "finished"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    server.script = [
+        [fakes.call("mlld", 1, source="show 1")],
+        [fakes.call("mlld", 2, source="show 2")],
+        [fakes.call("mlld", 3, source="show 3")],
+        [fakes.say("Done.")],
+    ]
+    assert run.main() == 0
+    assert [set(update) for update in updates] == [{"turn", "append"}, {"turn", "replace"}, {"turn", "append"}]
+    history = server.requests[-1]["input"]
+    assert history[0]["content"][0]["image_url"].startswith("data:image/gif;base64,")
+    assert server.requests[0]["input"][0] not in history
+    assert not any(item.get("call_id") == "call_mlld_1" for item in history)
+    assert [item["call_id"] for item in history if item["type"] == "function_call_output"] == [
+        "call_mlld_2", "call_mlld_3",
+    ]
+    assert sum("loaded your edited transcript" in text for text in fakes.developer_texts(history)) == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.transcript(directory)[0]["content"][0]["image_url"].startswith(run.imagefiles.PREFIX)
+
+
 def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatch):
     server, _ = launch
     execute = Mock(return_value="ran")
@@ -148,7 +219,7 @@ def test_refused_reply_never_runs_its_tools(launch, tmp_path):
     assert [item.get("role") for item in fakes.transcript(directory)] == ["user"]
 
 
-def test_subscription_sse_without_content_type(launch, monkeypatch):
+def test_subscription_sse_without_content_type(launch, monkeypatch, updates):
     server, _ = launch
     original = fakes.send_sse
 
@@ -163,7 +234,10 @@ def test_subscription_sse_without_content_type(launch, monkeypatch):
     server.script = [[fakes.say("cut off")], [fakes.say("continued")]]
     assert run.main() == 0
     assert len(server.requests) == 2
-    assert server.requests[1]["input"][2]["content"][0]["text"] == "cut off"
+    history = server.requests[1]["input"]
+    assert history[2]["content"][0]["text"] == "cut off"
+    assert "the model response was cut off" in fakes.developer_texts(history)[0]
+    assert updates == [{"turn": 1, "append": history[3:]}]
 
 
 @pytest.mark.parametrize("ending", ["truncated", "failed", "after_terminal"])

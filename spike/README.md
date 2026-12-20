@@ -15,20 +15,22 @@ credential store because refresh tokens rotate. **Do not copy auth.json.** Run `
 installation if needed. There is no API-key fallback. Separate settings and sessions live in `~/.firmhand-next`;
 `model` and `reasoning_effort` in its `config.json` select the model and effort. The subscription endpoint is fixed.
 
-- `agent.mld` owns the loop and decides which calls to dispatch and whether to continue.
+- `agent.mld` owns the loop and live conversation. It decides which calls to dispatch and whether to continue.
 - `openai.mld` builds subscription requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
-- `run.py` adapts OAuth, image snapshots, transcript storage, accounting and workspace execution.
+- `run.py` mirrors the transcript to disk and handles OAuth, image snapshots, accounting and workspace execution.
   The trusted driver and workspace use separate live processes. Only the driver gets the access credential.
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
 
 Until there is native harness dispatch, the driver emits ordered state writes for responses, tools and commits.
-The Python adapter sends settings once and returns updated transcript items after each non-final turn. Only one
-update is outstanding at a time.
+Python sends the settings and starting transcript once. On each non-final turn, mlld appends the model output
+and Python returns just the tool results and harness notes. A mid-turn edit or a new user message (which can
+contain local images) replaces the live history with the saved version expanded for the provider. Only one update
+is outstanding at a time.
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
 The spike starts a new session per invocation (20 requests maximum). No resume, live steering, compaction, or automatic

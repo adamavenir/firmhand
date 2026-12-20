@@ -1,7 +1,7 @@
 import { @complete, @digest } from "./openai.mld"
 import { @prepareTool } from "./tools.mld"
 
->> The driver owns the transcript and executes scripts in a separate, uncredentialed interpreter.
+>> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = { event: object?, ack: object }
 
@@ -30,6 +30,9 @@ const @result = loop(endless) [
     let @pause = run cmd { /bin/sleep 0.1 }
     continue
   ]
-  continue @ack.items
+  >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
+  if @ack.replace != null => continue @ack.replace
+  let @next = [...@items, ...@response.reply.output, ...@ack.append]
+  continue @next
 ]
 => @result

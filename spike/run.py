@@ -49,6 +49,7 @@ class Spike(agent.Agent):
                 raise Stop(self.handle_refusal(reply))
             self.answer = event["answer"]
             self.items.extend(reply["output"])
+            self.host_start = len(self.items)
             self.tool_number = 0
             if reply["status"] == "incomplete":
                 detail = json.dumps(reply.get("incomplete_details"))
@@ -59,8 +60,16 @@ class Spike(agent.Agent):
             self.load_transcript_if_edited(when="mid-turn")
             self.flush_notes()
             self.append_note(self.status_line())
+            # User messages can include image paths that save_transcript freezes into snapshots.
+            refresh = self.edited_pending or any(
+                item.get("role") == "user" for item in self.items[self.saved_len:self.host_start]
+            )
             self.save_transcript()
             self.save_meta()
+            if event["more"]:
+                if refresh:
+                    return {"turn": event["turn"], "replace": self.transcript()}
+                return {"turn": event["turn"], "append": self.items[self.host_start:]}
         else:
             raise Stop("Unexpected event from agent.mld")
 
@@ -87,9 +96,8 @@ class Spike(agent.Agent):
             if frame["type"] != "state:write":
                 return
             event = frame["write"]["value"]
-            self.accept(event)
-            if event["type"] == "commit" and event["more"]:
-                ack = {"turn": event["turn"], "items": self.transcript()}
+            ack = self.accept(event)
+            if ack is not None:
                 updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
                 if "error" in updated:
                     raise Stop("Cannot deliver tool results to agent.mld")
