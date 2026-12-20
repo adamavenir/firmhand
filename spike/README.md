@@ -46,6 +46,9 @@ This is offline. `history.mld` reads the native tape and returns `{turn, items}`
 `transcript.json`, using login credentials, calling a model or rerunning tools. Only turns with a completed
 checkpoint can be recovered. To see something removed by an edit, select a turn from before that edit.
 
+**TODO:** Revisit workspace snapshots and file restoration after the prototype. For now, rewind is conversation-only.
+It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
+
 Each model turn produces one state write with usage, transcript items and the ordered batch of validated calls.
 Python sends the settings and starting transcript once per driver. On each non-final turn, mlld appends the
 model output and Python returns just the tool results and harness notes. A mid-turn edit or a new user message
