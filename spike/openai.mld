@@ -28,6 +28,53 @@ exe @assemble(body) = [
   => { ...@done.response, output: @ordered.length ? @ordered : @done.response.output }
 ]
 
+exe @replayable(entry) = [
+  => @entry.type != "reasoning" || @entry.encrypted_content.length > 0
+]
+
+>> Preserve present fields, including empty reasoning summaries, without inventing missing ones.
+exe @pick(entry, keys) = @keys
+  .filter(@entry.mx.keys.includes(@item))
+  .reduce({ ...@acc, [@item]: @entry[@item] }, {})
+
+exe @transcriptItem(entry) = [
+  if @entry.type == "reasoning" [
+    => @pick(@entry, ["type", "id", "summary", "encrypted_content", "content"])
+  ]
+  if @entry.type == "function_call" [
+    => @pick(@entry, ["type", "id", "call_id", "name", "arguments"])
+  ]
+  if @entry.type == "message" && @entry.role != "user" [
+    let @message = @pick(@entry, ["role", "content"])
+    => { type: "message", role: "assistant", id: @entry.id, content: [], ...@message }
+  ]
+  => @entry
+]
+
+exe @messageText(parts) = [
+  if @parts.isString() [ => @parts ]
+  let @types = ["text", "output_text"]
+  => @parts.filter(@item.isObject() && @types.includes(@item.type)).map(@item.text ?? "").join("")
+]
+
+exe @digest(reply) = [
+  let @output = @reply.output ?? []
+  let @messages = @output.filter(@item.type == "message")
+  >> A refusal anywhere vetoes the entire turn, including calls that arrived before it.
+  let @parts = @messages.map(@item.content).flat()
+  if @reply.refusal != null || @parts.some(@item.isObject() && @item.type == "refusal") [
+    let @refused = { ...@reply, refusal: @reply.refusal ?? { type: "refusal" } }
+    => { reply: @refused, calls: [], answer: "" }
+  ]
+  let @items = for @it in @output if @replayable(@it) => @transcriptItem(@it)
+  let @calls = for @call in @items if @call.type == "function_call" [
+    let @args = @call.arguments ?? ""
+    => { call_id: @call.call_id, name: @call.name, arguments: @args == "" ? "{}" : @args }
+  ]
+  let @texts = for @msg in @messages if @msg.role != "user" => @messageText(@msg.content ?? [])
+  => { reply: { ...@reply, output: @items }, calls: @calls, answer: @texts.join("") }
+]
+
 >> Keep provider IDs in the editable transcript, but never replay them on stateless Responses calls.
 exe @wireItem(entry) = [
   let @strip = ["message", "reasoning", "function_call"]
@@ -37,7 +84,7 @@ exe @wireItem(entry) = [
 ]
 
 exe @body(cfg, items) = [
-  let @inputItems = for @it in @items if @it.type != "reasoning" || @it.encrypted_content => @wireItem(@it)
+  let @inputItems = for @it in @items if @replayable(@it) => @wireItem(@it)
   let @effort = @cfg.reasoning_effort ? @cfg.reasoning_effort : "medium"
   let @tier = @cfg.service_tier != null ? { service_tier: @cfg.service_tier } : {}
   => {
@@ -65,4 +112,4 @@ exe @complete(cfg, items) = [
   => @assemble(@r.body)
 ]
 
-export { @complete, @assemble, @body }
+export { @complete, @assemble, @body, @digest }

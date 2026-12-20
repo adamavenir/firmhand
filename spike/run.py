@@ -33,7 +33,7 @@ class Spike(agent.Agent):
         self.meta["tool_calls"] += 1
         name = call.get("name")
         try:
-            args = json.loads(call.get("arguments") or "{}")
+            args = json.loads(call["arguments"])
         except (TypeError, ValueError):
             result = f"{name}: arguments are not valid JSON"
         else:
@@ -51,11 +51,10 @@ class Spike(agent.Agent):
             self.edited_pending = False
             reply = event["reply"]
             self.account(reply)
-            refusal = self.handle_refusal(reply)
-            if refusal:
-                raise Stop(refusal)
-            items, _, self.answer = self.provider.digest(reply)
-            self.items.extend(items)
+            if reply.get("refusal") is not None:
+                raise Stop(self.handle_refusal(reply))
+            self.answer = event["answer"]
+            self.items.extend(reply["output"])
             self.tool_number = 0
             if reply["status"] == "incomplete":
                 detail = json.dumps(reply.get("incomplete_details"))

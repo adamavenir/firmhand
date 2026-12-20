@@ -51,6 +51,7 @@ def launch(tmp_path, monkeypatch):
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
     monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
+    monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
     server.script = [
         [fakes.call("mlld", 1, source="const @four = 2 + 2\nshow @four", description="Compute two plus two"),
          fakes.call("mlld", 2, source='show @exists(@input.env.FIRMHAND_NEXT_ACCESS)', description="Check isolation")],
@@ -95,6 +96,10 @@ def test_refused_reply_never_runs_its_tools(launch, tmp_path):
     assert run.main() == 1
     assert len(server.requests) == 1
     assert not (tmp_path / "workspace" / "forbidden").exists()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert [item.get("role") for item in fakes.transcript(directory)] == ["user"]
+
+
 def test_subscription_sse_without_content_type(launch, monkeypatch):
     server, _ = launch
     original = fakes.send_sse
@@ -146,12 +151,28 @@ def test_documentation_discovery(launch):
     assert "[exit 0," in result["output"]
 
 
+@pytest.fixture
+def provider_call(launch):
+    binary = os.environ["FIRMHAND_MLLD_BIN"]
+    live = run.mlldlive.LiveMlld([binary, "serve", "live", "--stdio"], str(run.HERE), dict(os.environ), os.devnull)
+
+    def call(function, **args):
+        frame = live.request("call", module="./openai.mld", function=function, args=args, noEffects=True).wait(5)
+        assert "error" not in frame, frame.get("error")
+        return frame["result"]["value"]
+
+    try:
+        yield call
+    finally:
+        live.close()
+
+
 @pytest.mark.parametrize("options", [
     {},
     {"reasoning_effort": "", "reasoning_summary": "auto", "service_tier": "priority",
      "parallel_tool_calls": False, "prompt_cache_key": False, "max_output_tokens": 1024, "stream": False},
 ])
-def test_native_request_matches_responses_body(launch, tmp_path, options):
+def test_native_request_matches_responses_body(launch, tmp_path, provider_call, options):
     _, store = launch
     worker = run.Spike(tmp_path / "session", store)
     worker.cfg.update(options)
@@ -167,12 +188,44 @@ def test_native_request_matches_responses_body(launch, tmp_path, options):
         {"type": "other", "id": "keep", "extra": None},
     ]
     expected = worker.provider.body(worker, plan=True)
-    binary = os.environ["FIRMHAND_MLLD_BIN"]
-    live = run.mlldlive.LiveMlld([binary, "serve", "live", "--stdio"], str(run.HERE), dict(os.environ), os.devnull)
-    try:
-        args = {"cfg": worker.settings(), "items": worker.transcript()}
-        frame = live.request("call", module="./openai.mld", function="body", args=args, noEffects=True).wait(5)
-        assert "error" not in frame, frame.get("error")
-        assert frame["result"]["value"] == expected
-    finally:
-        live.close()
+    assert provider_call("body", cfg=worker.settings(), items=worker.transcript()) == expected
+
+
+@pytest.mark.parametrize("output", [
+    None,
+    [
+        {"type": "reasoning", "summary": [{"text": "not replayable"}]},
+        {"type": "reasoning", "encrypted_content": ""},
+        {"type": "reasoning", "encrypted_content": "0"},
+        {"type": "reasoning", "summary": [], "id": "rs", "encrypted_content": "enc", "content": [], "extra": 1},
+        {"type": "message", "role": "user", "content": "steered", "extra": True},
+        {"type": "message", "content": [{"type": "text", "text": "first"}, {"type": "image", "text": "ignore"},
+                                        None, {"type": "output_text", "text": " second"}]},
+        {**fakes.call("mlld", 1, source='show "hello"', description="Say hello"), "status": "completed"},
+        {"type": "other", "extra": None},
+        {"type": "function_call", "name": "other", "call_id": "call_2", "arguments": ""},
+        {"type": "function_call", "name": "mlld", "call_id": "call_3"},
+        {"type": "message", "content": " third"},
+        fakes.say(" fourth"),
+    ],
+    [{"type": "message"}, {"type": "message", "content": None}, {"type": "function_call", "arguments": "false"}],
+])
+def test_native_digest_matches_responses(provider_call, output):
+    reply = {"status": "incomplete", "usage": {"input_tokens": 10}, "output": output}
+    items, calls, answer = run.providers.Responses().digest(reply)
+    assert provider_call("digest", reply=reply) == {
+        "reply": {**reply, "output": items}, "calls": calls, "answer": answer,
+    }
+
+
+@pytest.mark.parametrize("top_level", [True, False])
+def test_native_refusal_discards_pending_calls(provider_call, top_level):
+    reply = {"output": [fakes.say("do not keep"), fakes.call("mlld", 1, source="show 1")]}
+    if top_level:
+        reply["refusal"] = {"category": "example"}
+    else:
+        reply["output"].append({"type": "message", "content": [{"type": "refusal"}]})
+    result = provider_call("digest", reply=reply)
+    assert result["reply"]["refusal"] == reply.get("refusal", {"type": "refusal"})
+    assert result["calls"] == []
+    assert result["answer"] == ""

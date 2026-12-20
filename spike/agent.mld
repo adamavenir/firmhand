@@ -1,4 +1,4 @@
-import { @complete } from "./openai.mld"
+import { @complete, @digest } from "./openai.mld"
 
 >> The driver owns the transcript and executes scripts in a separate, uncredentialed interpreter.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
@@ -12,12 +12,13 @@ const @result = loop(endless) [
   let @reply = @complete(@cfg, @items)
   if @reply.status == "http_error" => done @reply
   if @reply.status != "completed" && @reply.status != "incomplete" => done { status: "failure" }
-  let @calls = @reply.output.filter(@item.type == "function_call")
-  @bridge.set({ event: { type: "response", turn: @turn, reply: @reply } })
-  for @call in @calls [
+  let @response = @digest(@reply)
+  @bridge.set({ event: { type: "response", turn: @turn, reply: @response.reply, answer: @response.answer } })
+  if @response.reply.refusal != null => done { status: "refused" }
+  for @call in @response.calls [
     @bridge.set({ event: { type: "tool", turn: @turn, call: @call } })
   ]
-  let @more = @calls.length > 0 || @reply.status == "incomplete"
+  let @more = @response.calls.length > 0 || @reply.status == "incomplete"
   @bridge.set({ event: { type: "commit", turn: @turn, more: @more } })
   if !@more => done { status: "done" }
   >> mlld 2.2 accepts a loop interval but does not sleep between iterations.
