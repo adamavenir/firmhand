@@ -4,6 +4,7 @@ import os
 import secrets
 import shutil
 import sys
+import uuid
 from unittest.mock import Mock
 
 import pytest
@@ -55,6 +56,7 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
     monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
     monkeypatch.setattr(run.providers.Responses, "tool_result", Mock(side_effect=AssertionError("Python tool result")))
+    monkeypatch.setattr(run.providers, "deployment", Mock(side_effect=AssertionError("Python chose deployment")))
     batches = []
     accept = run.Spike.accept
 
@@ -81,6 +83,8 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     for headers in server.headers:
         names = {k.lower() for k in headers}
         assert {"session_id", "authorization"} <= names
+        session_id = next(v for k, v in headers.items() if k.lower() == "session_id")
+        assert session_id == str(uuid.UUID(first["prompt_cache_key"]))
     assert second["prompt_cache_key"] == first["prompt_cache_key"]
     assert second["input"][1] == {"type": "reasoning", "summary": [], "encrypted_content": "enc0"}
     outputs = [item for item in second["input"] if item["type"] == "function_call_output"]
@@ -304,6 +308,9 @@ def provider_call(launch):
 
 @pytest.mark.parametrize("options", [
     {},
+    {"model": "gw-gpt-test", "accounts": {"": "ignored", "gw-": "team-a", "gw-gpt-": "team-b"}},
+    {"model": "gw--test", "accounts": {"gw-": "", "gw--": "team"}},
+    {"model": "gw-", "accounts": {"gw-": "team"}},
     {"reasoning_effort": "", "reasoning_summary": "auto", "service_tier": "priority",
      "parallel_tool_calls": False, "prompt_cache_key": False, "max_output_tokens": 1024, "stream": False},
 ])

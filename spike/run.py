@@ -7,7 +7,6 @@ import json
 import os
 import shutil
 import sys
-import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -82,10 +81,11 @@ class Spike(agent.Agent):
         return {
             "rates": rates,
             "long_above": int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
-            "model": providers.deployment(cfg["model"], cfg.get("accounts")),
+            "model": cfg["model"],
+            "accounts": cfg.get("accounts"),
             "prompt": self.prompt,
             "user": self.user,
-            "session": str(uuid.UUID(self.meta["session_id"])),
+            "session": self.meta["session_id"],
             "limit": cfg["max_turns"],
             "parallel_tool_calls": bool(cfg.get("parallel_tool_calls", True)),
             "prompt_cache_key": bool(cfg.get("prompt_cache_key", True)),

@@ -103,12 +103,22 @@ exe @wireItem(entry) = [
   => @keys.reduce({ ...@acc, [@item]: @entry[@item] }, {})
 ]
 
+>> Only the wire name changes. Pricing and the journal use the configured model.
+exe @deployment(model, accounts) = [
+  if !@accounts.isObject() [ => @model ]
+  let @prefix = @accounts.mx.keys.find(@item && @accounts[@item] && @model.startsWith(@item)
+    && @model.length > @item.length)
+  if !@prefix [ => @model ]
+  let @gateway = @prefix.replace(/-+$/, "")
+  => `${@gateway}/${@model.slice(@prefix.length)}@${@accounts[@prefix]}`
+]
+
 exe @body(cfg, items) = [
   let @inputItems = for @it in @items if @replayable(@it) => @wireItem(@it)
   let @effort = @cfg.reasoning_effort ? @cfg.reasoning_effort : "medium"
   let @tier = @cfg.service_tier != null ? { service_tier: @cfg.service_tier } : {}
   => {
-    model: @cfg.model,
+    model: @deployment(@cfg.model, @cfg.accounts),
     instructions: @cfg.prompt,
     input: @inputItems,
     tools: [@mlldTool(@cfg.user)],
@@ -117,14 +127,16 @@ exe @body(cfg, items) = [
     store: false,
     include: ["reasoning.encrypted_content"],
     stream: true,
-    "prompt_cache_key"?: @cfg.prompt_cache_key ? @cfg.session.replaceAll("-", "") : null,
+    "prompt_cache_key"?: @cfg.prompt_cache_key ? @cfg.session : null,
     ...@tier
   }
 ]
 
 exe @complete(cfg, items) = [
   let @base = { "Content-Type": "application/json" }
-  let @headers = @cfg.prompt_cache_key ? { ...@base, session_id: @cfg.session } : @base
+  >> The header takes a UUID, while prompt_cache_key takes the same ID without separators.
+  let @id = @cfg.session.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")
+  let @headers = @cfg.prompt_cache_key ? { ...@base, session_id: @id } : @base
   let @options = { method: "POST", headers: @headers, body: @body(@cfg, @items) }
   let @url = "https://api.openai.com/v1/responses"
   let @r = @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
