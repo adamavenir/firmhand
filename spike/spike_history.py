@@ -71,8 +71,8 @@ class History:
             fields = {"value": item["output"]}
         self.record(kind="tool_result", tool=mlldlive.HostSession.TOOL, toolUseId=key, labels=labels, **fields)
 
-    def checkpoint(self, batch, notes, replacement):
-        data = {"turn": batch["turn"], "usage": batch["usage"], "notes": notes}
+    def checkpoint(self, batch, notes, replacement, account_tag):
+        data = {"turn": batch["turn"], "usage": batch["usage"], "notes": notes, "account_tag": account_tag}
         if replacement is not None:
             # A snapshot must not put previously withheld results back onto the tape.
             data["replace"] = [

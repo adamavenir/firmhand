@@ -24,14 +24,27 @@ class Stop(Exception):
 
 
 class Spike(agent.Agent):
-    def __init__(self, directory, store, *, followup=None, pins=None):
+    def __init__(self, directory, store, *, followup=None, pins=None, allow_account_change=False):
         super().__init__(directory)
         self.store = store
+        self.allow_account_change = allow_account_change
         self.followup = followup
         self.pins = pins or {}
         self.previous = None
         self.replace_pending = False
         self.withheld = set()
+
+    def start(self):
+        self.account = self.store.load().get("active")
+        if not isinstance(self.account, str) or not self.account:
+            raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
+        resumed = super().start()
+        hooks.attach(self, self.h, Path.cwd())
+        return resumed
+
+    def account_tag(self, history):
+        # Native forks keep the tape key. Unrelated sessions should not carry a shared account identifier.
+        return agent.sha(f"firmhand:chatgpt:{history.session}:{self.account}".encode())
 
     def load_state(self):
         if self.followup is None:
@@ -45,6 +58,10 @@ class Spike(agent.Agent):
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.h) as history:
             restored = history.replay((HERE / "history.mld").read_text(encoding="utf-8"), None)
+            if not self.allow_account_change and restored.get("account_tag") != self.account_tag(history):
+                reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
+                          "The previous ChatGPT account is unknown")
+                raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
         if restored["turn"] != meta.get("turn"):
             raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
         self.items = restored["items"]
@@ -132,7 +149,7 @@ class Spike(agent.Agent):
         # User messages can include image paths that save_transcript freezes into snapshots.
         replace = self.edited_pending or any(item.get("role") == "user" for item in reply["output"])
         snapshot = self.items if replace or self.replace_pending else None
-        self.history.checkpoint(batch, self.items[notes_start:], snapshot)
+        self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history))
         self.replace_pending = False
         if not batch["more"]:
             return None
@@ -223,18 +240,20 @@ class Spike(agent.Agent):
     def run_driver(self):
         # Never add the credential to os.environ, the workspace process or the RPC.
         self.meta["auth"] = "chatgpt"
-        account = self.store.load().get("active")
         argv = [self.cfg["mlld_bin"], "serve", "live", "--stdio"]
         checkpoint = None
         try:
             while True:
+                if self.store.load().get("active") != self.account or not self.store.has_login():
+                    raise Stop("ChatGPT login changed during the session; stopped before requesting access.")
                 if checkpoint is None:
                     access = self.store.access_token()
                 else:
-                    if self.store.load().get("active") != account or not self.store.has_login():
-                        raise Stop("ChatGPT login changed during the session; stopped before retrying.")
                     access = self.store.access_token(force_refresh=True)
-                if self.store.load().get("active") != account:
+                # Check both fields in one snapshot, even if the active account changed twice during refresh.
+                current = self.store.load()
+                active = current.get("accounts", {}).get(self.account, {})
+                if current.get("active") != self.account or active.get("access_token") != access:
                     raise Stop("ChatGPT login changed during the session; stopped before sending.")
                 env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": access}
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(HERE), env, os.devnull)) as live:
@@ -357,8 +376,12 @@ def main():
     mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
     parser.add_argument("--resume", metavar="SESSION", help="continue a session with a new -p message")
+    parser.add_argument("--allow-account-change", action="store_true",
+                        help="allow --resume to send existing context to a different ChatGPT account")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args()
+    if args.allow_account_change and args.resume is None:
+        parser.error("--allow-account-change requires --resume")
     if args.resume is not None and not (args.p and args.p.strip()):
         parser.error("--resume requires a non-empty -p message")
     if args.turn is not None and (not (args.history or args.fork) or args.turn < 1):
@@ -394,14 +417,14 @@ def main():
                  "shell_environment_policy": {"inherit": "core"}}
     if args.resume is not None:
         directory = session_directory(args.resume)
-        worker = Spike(directory, store, followup=args.p.strip(), pins=overrides)
+        worker = Spike(directory, store, followup=args.p.strip(), pins=overrides,
+                       allow_account_change=args.allow_account_change)
     else:
         directory = session.create(cwd, interactive=False, overrides=overrides)
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         (directory / "task.md").write_text(context + args.p.strip() + "\n", encoding="utf-8")
         worker = Spike(directory, store)
     print(f"Session: {directory.name}", file=sys.stderr)
-    hooks.attach(worker, directory, cwd)
     rc = worker.run()
     print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc

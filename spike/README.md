@@ -76,6 +76,18 @@ continue the latest completed turn. Resume verifies the tape, restores context (
 accepts edits to the working copy, and keeps the same cache ID, cumulative usage and turn numbering. It does not
 rerun tools or restore files. Keep the session metadata and image snapshots alongside the tape.
 
+If the active ChatGPT account differs from the last completed turn, resume stops before sending any context.
+To intentionally share this conversation with the active account, use:
+
+```sh
+python3 -I spike/run.py --resume SESSION --allow-account-change -p "Continue."
+```
+
+The override applies to this invocation only. Each completed turn records a tape-specific fingerprint of the
+account, not the login identifier or credentials. A fork checks the account at its selected turn. Older sessions
+without a fingerprint need the flag once, until a turn completes. A login change during a run cannot be authorized
+with this flag. Offline history, listing and forking still need no login.
+
 Each invocation allows up to 20 requests. A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
 On HTTP 401, mlld can request one credential refresh per invocation. The host checks for an account change,

@@ -53,7 +53,7 @@ exe @restore(session, turn, branchName) = [
   ]
   let @branchInfo = @branchName ? @branch(@query, @end, @branchName) : null
   let @restored = {
-    branch: @branchInfo,
+    branch: @branchInfo, account_tag: @end.payload.data.account_tag,
     turn: @end.payload.data.turn, totals: @end.payload.data.usage.totals,
     interrupted: @tail.length > 0, withheld: @hidden
   }
