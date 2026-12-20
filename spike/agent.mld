@@ -1,10 +1,10 @@
-import { @complete, @digest, @tokenUsage } from "./openai.mld"
+import { @complete, @digest, @tokenUsage, @toolResult } from "./openai.mld"
 import { @account } from "./usage.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
-state external .untrusted @bridge = { event: object?, ack: object }
+state external .untrusted @bridge = { batch: object?, ack: object }
 
 const @cfg = @input.sdk
 const @result = loop(endless) [
@@ -17,16 +17,15 @@ const @result = loop(endless) [
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
   let @usage = @account(@input.totals, @tokens, @cfg, @reply.usage.cost_usd)
-  let @event = { type: "response", turn: @turn, reply: @response.reply, answer: @response.answer, usage: @usage }
-  @bridge.set({ event: @event })
-  if @response.reply.refusal != null => done { status: "refused" }
-  for @call in @response.calls [
+  let @calls = for @call in @response.calls [
     let @prepared = @prepareTool(@call)
-    @bridge.set({ event: { type: "tool", turn: @turn, call_id: @call.call_id, ...@prepared } })
+    => { result: @toolResult(@call.call_id), ...@prepared }
   ]
-  let @more = @response.calls.length > 0 || @reply.status == "incomplete"
-  @bridge.set({ event: { type: "commit", turn: @turn, more: @more } })
-  if !@more => done { status: "done" }
+  let @more = @calls.length > 0 || @reply.status == "incomplete"
+  let @batch = { turn: @turn, reply: @response.reply, usage: @usage, calls: @calls, more: @more }
+  @bridge.set({ batch: @batch })
+  if @response.reply.refusal != null => done { status: "refused" }
+  if !@more => done { status: "done", answer: @response.answer }
   >> mlld 2.2 accepts a loop interval but does not sleep between iterations.
   let @ack = loop(endless) [
     let @current = @bridge.ack

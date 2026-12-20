@@ -27,7 +27,7 @@ installation if needed. There is no API-key fallback. Separate settings and sess
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
 
-Until there is native harness dispatch, the driver emits ordered state writes for responses, tools and commits.
+Each model turn produces one state write with usage, transcript items and the ordered batch of validated calls.
 Python sends the settings and starting transcript once. On each non-final turn, mlld appends the model output
 and Python returns just the tool results and harness notes. A mid-turn edit or a new user message (which can
 contain local images) replaces the live history with the saved version expanded for the provider. Only one update

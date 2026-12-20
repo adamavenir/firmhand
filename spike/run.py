@@ -25,19 +25,16 @@ class Spike(agent.Agent):
     def __init__(self, directory, store):
         super().__init__(directory)
         self.store = store
-        self.answer = ""
-        self.tool_number = 0
 
-    def tool(self, call):
-        self.tool_number += 1
+    def tool(self, number, call):
         self.meta["tool_calls"] += 1
         if "error" in call:
             result = call["error"]
         else:
             args = call["args"]
             print(args.get("description") or "Run mlld script", file=sys.stderr)
-            result = self.tool_mlld(args, self.tool_number)
-        self.items.append(self.provider.tool_result(call["call_id"], result))
+            result = self.tool_mlld(args, number)
+        return {**call["result"], "output": result}
 
     def record_usage(self, reply, usage):
         self.meta.update(usage["totals"])
@@ -53,39 +50,31 @@ class Spike(agent.Agent):
                      status=reply["status"], **usage["tokens"], cost_usd=round(cost, 6) if cost is not None else None,
                      latency_s=round(latency, 1), incomplete=reply.get("incomplete_details"))
 
-    def accept(self, event):
-        if event["type"] == "response":
-            self.meta["turn"] = event["turn"]
-            self.edited_pending = False
-            reply = event["reply"]
-            self.record_usage(reply, event["usage"])
-            if reply.get("refusal") is not None:
-                raise Stop(self.handle_refusal(reply))
-            self.answer = event["answer"]
-            self.items.extend(reply["output"])
-            self.host_start = len(self.items)
-            self.tool_number = 0
-            if reply["status"] == "incomplete":
-                detail = json.dumps(reply.get("incomplete_details"))
-                self.notes.append(f"[harness] the model response was cut off: {detail}")
-        elif event["type"] == "tool":
-            self.tool(event)
-        elif event["type"] == "commit":
-            self.load_transcript_if_edited(when="mid-turn")
-            self.flush_notes()
-            self.append_note(self.status_line())
-            # User messages can include image paths that save_transcript freezes into snapshots.
-            refresh = self.edited_pending or any(
-                item.get("role") == "user" for item in self.items[self.saved_len:self.host_start]
-            )
-            self.save_transcript()
-            self.save_meta()
-            if event["more"]:
-                if refresh:
-                    return {"turn": event["turn"], "replace": self.transcript()}
-                return {"turn": event["turn"], "append": self.items[self.host_start:]}
-        else:
-            raise Stop("Unexpected event from agent.mld")
+    def accept(self, batch):
+        turn = self.meta["turn"] = batch["turn"]
+        self.edited_pending = False
+        reply = batch["reply"]
+        self.record_usage(reply, batch["usage"])
+        if reply.get("refusal") is not None:
+            raise Stop(self.handle_refusal(reply))
+        self.items.extend(reply["output"])
+        host_start = len(self.items)
+        if reply["status"] == "incomplete":
+            detail = json.dumps(reply.get("incomplete_details"))
+            self.notes.append(f"[harness] the model response was cut off: {detail}")
+        for number, call in enumerate(batch["calls"], 1):
+            self.items.append(self.tool(number, call))
+        self.load_transcript_if_edited(when="mid-turn")
+        self.flush_notes()
+        self.append_note(self.status_line())
+        self.save_transcript()
+        self.save_meta()
+        if not batch["more"]:
+            return None
+        # User messages can include image paths that save_transcript freezes into snapshots.
+        if self.edited_pending or any(item.get("role") == "user" for item in reply["output"]):
+            return {"turn": turn, "replace": self.transcript()}
+        return {"turn": turn, "append": self.items[host_start:]}
 
     def settings(self):
         cfg = self.cfg
@@ -112,8 +101,9 @@ class Spike(agent.Agent):
         def receive(frame):
             if frame["type"] != "state:write":
                 return
-            event = frame["write"]["value"]
-            ack = self.accept(event)
+            if frame["write"]["path"] != "batch":
+                raise Stop("Unexpected state write from agent.mld")
+            ack = self.accept(frame["write"]["value"])
             if ack is not None:
                 updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
                 if "error" in updated:
@@ -129,9 +119,9 @@ class Spike(agent.Agent):
         result = json.loads(frame["result"]["output"])
         if result["status"] == "http_error":
             raise Stop(f"ChatGPT request failed (HTTP {result['code']})")
-        if result["status"] != "done" or not self.answer.strip():
+        if result["status"] != "done" or not result["answer"].strip():
             raise Stop(f"No final reply ({result['status']})")
-        return self.answer
+        return result["answer"]
 
     def run_turn(self, interactive=False):
         # This process runs packaged code only. Never add its credential to os.environ, the tool process or the RPC.

@@ -54,6 +54,15 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
     monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
     monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
+    monkeypatch.setattr(run.providers.Responses, "tool_result", Mock(side_effect=AssertionError("Python tool result")))
+    batches = []
+    accept = run.Spike.accept
+
+    def record(self, batch):
+        batches.append(batch)
+        return accept(self, batch)
+
+    monkeypatch.setattr(run.Spike, "accept", record)
     server.script = [
         [fakes.call("mlld", 1, source="const @four = 2 + 2\nshow @four", description="Compute two plus two"),
          fakes.call("mlld", 2, source='show @exists(@input.env.FIRMHAND_NEXT_ACCESS)', description="Check isolation")],
@@ -61,6 +70,7 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     ]
     assert run.main() == 0
     assert capsys.readouterr().out.strip() == "Four."
+    assert [(b["turn"], len(b["calls"]), b["more"]) for b in batches] == [(1, 2, True), (2, 0, False)]
     assert server.paths == ["/v1/responses"] * 2
     store.access_token.assert_called_once()
     first, second = server.requests
