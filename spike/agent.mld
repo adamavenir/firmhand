@@ -8,17 +8,18 @@ state external .untrusted @bridge = { batch: object?, ack: object }
 
 const @cfg = @input.sdk
 const @result = loop(endless) [
-  >> Count requests per invocation, not per conversation or credentialed process.
-  let @step = (@cfg.checkpoint.offset ?? 0) + @mx.loop.iteration
-  let @turn = (@cfg.previous.turn ?? 0) + @step
-  let @attempt = @step + (@cfg.checkpoint ? 1 : 0)
-  if @attempt > @cfg.limit => done { status: "limit" }
+  >> Turn and usage are session-wide. The request budget and login retry belong to one user prompt.
   let @prior = @input ?? @cfg.checkpoint ?? @cfg.previous
+  let @turn = (@prior.turn ?? 0) + 1
+  let @attempt = (@prior.attempt ?? 0) + 1
+  if @attempt > @cfg.limit => done { status: "limit" }
   let @items = @prior.items ?? @cfg.items
   let @reply = @complete(@cfg, @items)
   >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
-  if @reply.status == "failed" && @reply.http == 401 && !@cfg.checkpoint && @attempt < @cfg.limit [
-    let @saved = { offset: @step - 1, totals: @prior.totals, blanks: @prior.blanks }
+  if @reply.status == "failed" && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
+    let @saved = {
+      turn: @turn - 1, attempt: @attempt, totals: @prior.totals, blanks: @prior.blanks, refreshed: true
+    }
     done { status: "refresh", checkpoint: @saved }
   ]
   if @reply.status != "completed" && @reply.status != "incomplete" => done @reply
@@ -43,7 +44,7 @@ const @result = loop(endless) [
   @bridge.set({ batch: @batch })
   if @response.reply.refusal != null => done { status: "refused" }
   if @blanks >= 3 => done { status: "empty" }
-  if !@more => done { status: "done", answer: @response.answer }
+  if !@more && !@cfg.chat => done { status: "done", answer: @response.answer }
   >> mlld 2.2 accepts a loop interval but does not sleep between iterations.
   let @ack = loop(endless) [
     let @current = @bridge.ack
@@ -51,9 +52,13 @@ const @result = loop(endless) [
     let @pause = run cmd { /bin/sleep 0.1 }
     continue
   ]
+  if @ack.stop => done { status: "done", answer: @response.answer }
   >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
   let @next = @ack.replace ?? [...@items, ...@kept, ...@ack.append]
   if @empty [ let @delay = run cmd { /bin/sleep 0.2 } ]
-  continue { items: @next, totals: @usage.totals, blanks: @blanks }
+  continue {
+    items: @next, turn: @turn, totals: @usage.totals, blanks: @blanks,
+    attempt: @more ? @attempt : 0, refreshed: @more && @prior.refreshed
+  }
 ]
 => @result

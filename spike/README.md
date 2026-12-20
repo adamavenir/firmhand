@@ -4,13 +4,20 @@ From the `next` worktree, with Python 3.10+ and mlld 2.2 on PATH:
 
 ```sh
 python3 -I spike/run.py --check
+python3 -I spike/run.py --chat
 python3 -I spike/run.py -p "Read README.md and summarize this project."
 python3 -I spike/run.py --sessions
 python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 ```
 
-`--check` is offline. `-p` uses ChatGPT plan usage and runs model-written scripts in the caller's working directory.
+`--check` is offline. `-p` and `--chat` use ChatGPT plan usage and run scripts in the current directory.
 Run the launcher from a trusted installation. To work in another folder, invoke it by absolute path from there.
+
+`--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
+accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
+after its checkpoint and keeps the same mlld execution waiting for another prompt. Ordinary follow-ups send just
+the new items over live stdio. A transcript edit replaces the context; restarting uses the tape. A provider error
+ends the run. The driver restarts on credential refresh, not between prompts.
 
 The launcher uses the active subscription from the original Firmhand login. It shares the OAuth refresh lock and
 credential store because refresh tokens rotate. **Do not copy auth.json.** Run `firmhand login` in the original
@@ -88,9 +95,9 @@ account, not the login identifier or credentials. A fork checks the account at i
 without a fingerprint need the flag once, until a turn completes. A login change during a run cannot be authorized
 with this flag. Offline history, listing and forking still need no login.
 
-Each invocation allows up to 20 requests. A completed reply without text or calls
+Each prompt allows up to 20 requests. A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
-On HTTP 401, mlld can request one credential refresh per invocation. The host checks for an account change,
+On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
 rejected request counts toward the cap. This does not rerun completed tools. Other HTTP errors stop the run.
 There is no live steering or automatic compaction. The original CLI is unchanged.

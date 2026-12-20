@@ -34,6 +34,9 @@ class History:
         result = self.request("tape:open", name="history", host="firmhand", session=self.session,
                               basePath=str(self.directory), lockWaitMs=0)
         self.tape = result["tape"]
+        self.user(text)
+
+    def user(self, text):
         self.record(kind="user", conversation="main", text=text)
 
     def close(self):

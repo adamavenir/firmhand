@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -28,6 +29,7 @@ class Spike(agent.Agent):
         super().__init__(directory)
         self.store = store
         self.allow_account_change = allow_account_change
+        self.next_prompt = None
         self.followup = followup
         self.pins = pins or {}
         self.previous = None
@@ -152,7 +154,17 @@ class Spike(agent.Agent):
         self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history))
         self.replace_pending = False
         if not batch["more"]:
-            return None
+            if self.next_prompt is None or batch["empty"]:
+                return None
+            text = self.next_prompt(batch["answer"])
+            if text is None:
+                return {"turn": turn, "stop": True}
+            self.check_login()
+            self.load_transcript_if_edited(when="between turns")
+            self.replace_pending = self.edited_pending
+            self.history.user(text)
+            self.append_user(text)
+            replace = replace or self.edited_pending
         if replace:
             return {"turn": turn, "replace": self.transcript()}
         return {"turn": turn, "append": self.items[host_start:]}
@@ -161,6 +173,7 @@ class Spike(agent.Agent):
         cfg = self.cfg
         rates = self._rates(0)
         return {
+            "chat": self.next_prompt is not None,
             "previous": self.previous,
             "rates": rates,
             "long_above": int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
@@ -181,12 +194,23 @@ class Spike(agent.Agent):
         return imagefiles.outgoing(self, self.provider.name)
 
     def drive(self, live, checkpoint):
+        deadline = time.monotonic() + 3600
+
+        def check_timeout(done, _):
+            if time.monotonic() >= deadline:
+                raise Stop("Timed out waiting for the model.")
+
         def receive(frame):
+            nonlocal deadline
             if frame["type"] != "state:write":
                 return
             if frame["write"]["path"] != "batch":
                 raise Stop("Unexpected state write from agent.mld")
-            ack = self.accept(frame["write"]["value"])
+            batch = frame["write"]["value"]
+            ack = self.accept(batch)
+            if not batch["more"]:
+                # Waiting at the prompt does not count against the next request budget.
+                deadline = time.monotonic() + 3600
             if ack is not None:
                 updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
                 if "error" in updated:
@@ -195,7 +219,7 @@ class Spike(agent.Agent):
         payload = {**self.settings(), "items": self.transcript(), "checkpoint": checkpoint}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False)
-        frame = req.wait(3600, receive)
+        frame = req.wait(float("inf"), receive, check_timeout)
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
@@ -221,6 +245,12 @@ class Spike(agent.Agent):
             raise Stop(f"No final reply ({result['status']})")
         return result["answer"]
 
+    def append_user(self, text):
+        self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
+        self.journal("user", text=text)
+        self.save_transcript()
+        self.save_meta()
+
     def run_turn(self, interactive=False):
         try:
             with conversation(self.cfg["mlld_bin"], self.h) as self.history:
@@ -229,13 +259,14 @@ class Spike(agent.Agent):
                 else:
                     self.history.withheld.update(self.withheld)
                     self.history.open(self.followup)
-                    self.items.append(self.provider.user([{"type": "input_text", "text": self.followup}]))
-                    self.journal("user", text=self.followup)
-                    self.save_transcript()
-                    self.save_meta()
+                    self.append_user(self.followup)
                 return self.run_driver()
         except HistoryError as exc:
             return "error", str(exc)
+
+    def check_login(self):
+        if self.store.load().get("active") != self.account or not self.store.has_login():
+            raise Stop("ChatGPT login changed during the session; stopped before sending.")
 
     def run_driver(self):
         # Never add the credential to os.environ, the workspace process or the RPC.
@@ -244,8 +275,7 @@ class Spike(agent.Agent):
         checkpoint = None
         try:
             while True:
-                if self.store.load().get("active") != self.account or not self.store.has_login():
-                    raise Stop("ChatGPT login changed during the session; stopped before requesting access.")
+                self.check_login()
                 if checkpoint is None:
                     access = self.store.access_token()
                 else:
@@ -258,7 +288,7 @@ class Spike(agent.Agent):
                 env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": access}
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(HERE), env, os.devnull)) as live:
                     result = self.drive(live, checkpoint)
-                if result["status"] != "refresh" or checkpoint is not None:
+                if result["status"] != "refresh":
                     return "done", self.answer(result)
                 checkpoint = result["checkpoint"]
         except auth.AuthError:
@@ -367,23 +397,41 @@ def list_sessions(binary):
         return json.loads(result["output"])
 
 
+def read_prompt(answer=None):
+    if answer is not None:
+        print(answer, flush=True)
+    while True:
+        if sys.stdin.isatty():
+            print("> ", end="", file=sys.stderr, flush=True)
+        try:
+            line = sys.stdin.readline()
+        except KeyboardInterrupt:
+            print(file=sys.stderr)
+            return None
+        if not line:
+            return None
+        if line.strip():
+            return line.strip()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("-p", metavar="TASK")
+    mode.add_argument("--chat", action="store_true", help="read one prompt per line until EOF")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
     mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
     mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
-    parser.add_argument("--resume", metavar="SESSION", help="continue a session with a new -p message")
+    parser.add_argument("--resume", metavar="SESSION", help="continue a session with -p or --chat")
     parser.add_argument("--allow-account-change", action="store_true",
                         help="allow --resume to send existing context to a different ChatGPT account")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args()
     if args.allow_account_change and args.resume is None:
         parser.error("--allow-account-change requires --resume")
-    if args.resume is not None and not (args.p and args.p.strip()):
-        parser.error("--resume requires a non-empty -p message")
+    if args.resume is not None and not (args.chat or (args.p and args.p.strip())):
+        parser.error("--resume requires --chat or a non-empty -p message")
     if args.turn is not None and (not (args.history or args.fork) or args.turn < 1):
         parser.error("--turn requires --history or --fork and a positive turn number")
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
@@ -417,16 +465,23 @@ def main():
                  "shell_environment_policy": {"inherit": "core"}}
     if args.resume is not None:
         directory = session_directory(args.resume)
-        worker = Spike(directory, store, followup=args.p.strip(), pins=overrides,
+    text = read_prompt() if args.chat else args.p.strip()
+    if text is None:
+        return 0
+    if args.resume is not None:
+        worker = Spike(directory, store, followup=text, pins=overrides,
                        allow_account_change=args.allow_account_change)
     else:
         directory = session.create(cwd, interactive=False, overrides=overrides)
         context = session.context_block(cwd, project=session.trust(cwd) is True)
-        (directory / "task.md").write_text(context + args.p.strip() + "\n", encoding="utf-8")
+        (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
         worker = Spike(directory, store)
+    if args.chat:
+        worker.next_prompt = read_prompt
     print(f"Session: {directory.name}", file=sys.stderr)
     rc = worker.run()
-    print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
+    if rc or not args.chat:
+        print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc
 
 
