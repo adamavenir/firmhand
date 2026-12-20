@@ -12,9 +12,9 @@ class HistoryError(Exception):
 
 
 class History:
-    def __init__(self, binary, directory):
+    def __init__(self, binary, directory, *, session=None):
         self.directory = directory
-        self.session = directory.name
+        self.session = session or directory.name
         self.live = mlldlive.LiveMlld([binary, "serve", "live", "--stdio"], str(directory),
                                       {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}, os.devnull)
         self.tape = None
@@ -82,14 +82,14 @@ class History:
             ]
         self.record(kind="event", type="firmhand.context", data=data)
 
-    def replay(self, script, turn):
+    def replay(self, script, turn, *, branch=None):
         checked = self.request("tape:verify", name="history", host="firmhand", session=self.session,
                                basePath=str(self.directory))
         if not checked.get("verified") or not checked.get("files"):
             raise HistoryError("Missing or invalid session tape")
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
-                              payload={"session": self.session, "turn": turn}, tape=False)
+                              payload={"session": self.session, "turn": turn, "branch": branch}, tape=False)
         data = json.loads(result["output"])
         if data.get("status") == "missing":
             raise HistoryError("No matching completed turn in this session")

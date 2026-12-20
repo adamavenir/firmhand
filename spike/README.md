@@ -48,6 +48,18 @@ This is offline. `history.mld` reads the native tape and returns `{turn, items}`
 `transcript.json`, using login credentials, calling a model or rerunning tools. Only turns with a completed
 checkpoint can be recovered. To see something removed by an edit, select a turn from before that edit.
 
+To continue from an earlier turn, fork the conversation offline. The command prints a new session ID:
+
+```sh
+python3 -I spike/run.py --fork SESSION --turn 3
+python3 -I spike/run.py --resume NEW_SESSION -p "Try another approach."
+```
+
+Omit `--turn` to fork the latest checkpoint. `history.mld` uses native tape `.fork()` to copy the prefix,
+including earlier turns and edits. The new session starts with the usage through that turn, a fresh cache ID,
+and a separate transcript. It keeps the original working directory, image snapshots and workspace policy ancestry.
+The policy history, unlike the conversation, is **not** rolled back. The original session remains usable.
+
 **TODO:** Revisit workspace snapshots and file restoration after the prototype. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 

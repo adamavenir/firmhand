@@ -925,3 +925,93 @@ def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == []
     store.has_login.assert_not_called()
     assert len(server.requests) == 1
+
+
+def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    image = tmp_path / "workspace" / "example.gif"
+    image.write_bytes(b"GIF89a")
+
+    def edit(self, args, number):
+        edited = {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": str(image)}]}
+        (self.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
+        return "finished"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", edit)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Original path.")], [fakes.say("New path.")]]
+    assert run.main() == 0
+    capsys.readouterr()
+    root = tmp_path / ".firmhand-next" / "sessions"
+    parent, = root.iterdir()
+    before = fakes.transcript(parent)
+    image.write_bytes(b"workspace changed since turn 1")
+    store.reset_mock()
+    store.has_login.return_value = False
+    monkeypatch.setattr(sys, "argv", ["run.py", "--fork", parent.name, "--turn", "1"])
+    assert run.main() == 0
+    child = root / capsys.readouterr().out.strip()
+    assert child != parent and child.is_dir()
+    assert fakes.meta(child)["turn"] == fakes.meta(child)["tool_calls"] == 1
+    assert fakes.meta(child)["input_tokens"] == 1000
+    assert fakes.meta(child)["session_id"] != fakes.meta(parent)["session_id"]
+    assert "Original path." not in json.dumps(fakes.transcript(child))
+    assert image.read_bytes() == b"workspace changed since turn 1"
+    assert not list((parent / ".llm" / "tapes").glob("branch-*"))
+    store.has_login.assert_not_called()
+    assert len(server.requests) == 2
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", child.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(child)
+    store.has_login.return_value = True
+    monkeypatch.setattr(run.Spike, "tool_mlld", Mock(side_effect=AssertionError("tool replayed")))
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", child.name, "-p", "Try something else."])
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "New path."
+    assert "Original path." not in json.dumps(server.requests[-1])
+    assert server.requests[-1]["input"][0]["content"][0]["image_url"].startswith("data:image/gif;base64,")
+    assert server.requests[-1]["prompt_cache_key"] != server.requests[0]["prompt_cache_key"]
+    assert fakes.meta(child)["input_tokens"] == 2002
+    assert before == fakes.transcript(parent)
+    for directory in (parent, child):
+        monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+        assert run.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"turn": 2, "items": fakes.transcript(directory)}
+
+
+def test_fork_missing_turn_leaves_no_session(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("Done.")]]
+    assert run.main() == 0
+    root = tmp_path / ".firmhand-next" / "sessions"
+    directory, = root.iterdir()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--fork", directory.name, "--turn", "2"])
+    with pytest.raises(run.HistoryError, match="No matching"):
+        run.main()
+    assert list(root.iterdir()) == [directory]
+
+
+def test_branch_across_runs_preserves_workspace_policy_parent(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    (tmp_path / "workspace" / "mlld-config.json").write_text("{}")
+    server.script = [[fakes.say("Start.")], [fakes.call("mlld", 1, source="const @n = 1\nshow @n")],
+                     [fakes.say("After tool.")],
+                     [fakes.call("mlld", 2, source="const @n = 2\nshow @n")], [fakes.say("Branched.")]]
+    assert run.main() == 0
+    root = tmp_path / ".firmhand-next" / "sessions"
+    parent, = root.iterdir()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", parent.name, "-p", "Next."])
+    assert run.main() == 0
+    parent_meta = fakes.meta(parent)
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--fork", parent.name])
+    assert run.main() == 0
+    branch = root / capsys.readouterr().out.strip()
+    assert fakes.transcript(branch) == fakes.transcript(parent)
+    assert fakes.meta(branch)["mlld_parent_session"] == parent_meta["mlld_session"]
+    assert fakes.meta(branch)["cost_usd"] == pytest.approx(parent_meta["cost_usd"], abs=0.000002)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", branch.name, "-p", "Continue."])
+    assert run.main() == 0
+    assert fakes.meta(branch)["mlld_session"] != parent_meta["mlld_session"]
+    assert fakes.meta(branch)["tool_calls"] == 2
+    assert fakes.meta(parent) == parent_meta
+    assert server.requests[-1]["input"][-2]["output"].startswith("2\n[exit 0")

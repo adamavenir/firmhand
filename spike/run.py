@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,7 +43,7 @@ class Spike(agent.Agent):
         meta = agent.read_json(self.state_dir / "meta.json", {})
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
-        with contextlib.closing(History(self.pins["mlld_bin"], self.h)) as history:
+        with conversation(self.pins["mlld_bin"], self.h) as history:
             restored = history.replay((HERE / "history.mld").read_text(encoding="utf-8"), None)
         if restored["turn"] != meta.get("turn"):
             raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
@@ -205,7 +206,7 @@ class Spike(agent.Agent):
 
     def run_turn(self, interactive=False):
         try:
-            with contextlib.closing(History(self.cfg["mlld_bin"], self.h)) as self.history:
+            with conversation(self.cfg["mlld_bin"], self.h) as self.history:
                 if self.followup is None:
                     self.history.open(self.items[0]["content"][0]["text"])
                 else:
@@ -259,6 +260,73 @@ def session_directory(name):
     return directory
 
 
+def conversation(binary, directory):
+    # Native forks copy the prefix byte-for-byte, including its original host session key.
+    info = agent.read_json(directory / "session.json", {})
+    key = info.get("history_session", directory.name)
+    if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
+        raise Stop("Invalid history session key")
+    return contextlib.closing(History(binary, directory, session=key))
+
+
+def copy_images(source, target, urls):
+    folder = source / imagefiles.DIRECTORY
+    for url in set(urls):
+        if not url.startswith(imagefiles.PREFIX):
+            continue
+        digest = url[len(imagefiles.PREFIX):]
+        if not re.fullmatch("[a-f0-9]{64}", digest) or folder.is_symlink() or (folder / digest).is_symlink():
+            raise Stop("Invalid image snapshot")
+        (target / imagefiles.DIRECTORY).mkdir(exist_ok=True)
+        shutil.copyfile(folder / digest, target / imagefiles.DIRECTORY / digest)
+
+
+def fork_session(binary, source, turn):
+    if agent.read_json(source / "session.json", {}).get("cwd") != str(Path.cwd()):
+        raise Stop("Fork from the original working directory.")
+    name = "branch-" + uuid.uuid4().hex
+    temporary = source / ".llm" / "tapes" / name
+    script = (HERE / "history.mld").read_text(encoding="utf-8")
+    parent = agent.Agent(source)
+    with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
+        try:
+            data = tape.replay(script, turn, branch=name)
+            return save_branch(source, tape.session, temporary, data)
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
+
+
+def save_branch(source, key, temporary, data):
+    target = session.create(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES})
+    try:
+        info = agent.read_json(target / "session.json", {})
+        info.update(history_session=key, forked_from=source.name, fork_turn=data["turn"])
+        agent.write_json(target / "session.json", info)
+        for filename in ("config.json", "prompt.md"):
+            shutil.copyfile(source / filename, target / filename)
+        tapes = target / ".llm" / "tapes"
+        tapes.mkdir(parents=True)
+        temporary.rename(tapes / "history")
+        branch = data["branch"]
+        copy_images(source, target, branch["images"])
+        with contextlib.closing(agent.Agent(target)) as child:
+            # Workspace policy history is never rewound, even when conversation context is.
+            meta = agent.read_json(source / ".state" / "meta.json", {})
+            for field in ("mlld_session", "mlld_parent_session", "mlld_store"):
+                if field in meta:
+                    child.meta[field] = meta[field]
+            session.fork_mlld(child.meta, source, target)
+            child.meta.update(data["totals"], turn=data["turn"], tool_calls=branch["tool_calls"], status="idle",
+                              cost_known=branch["cost_known"], cost_usd=round(branch["cost_usd"], 6))
+            child.items = data["items"]
+            child.save_transcript()
+            child.save_meta()
+        return target
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+
+
 def list_sessions(binary):
     root = Path.home() / ".firmhand-next" / "sessions"
     if not root.is_dir():
@@ -286,23 +354,28 @@ def main():
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
     mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
+    mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
     parser.add_argument("--resume", metavar="SESSION", help="continue a session with a new -p message")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args()
     if args.resume is not None and not (args.p and args.p.strip()):
         parser.error("--resume requires a non-empty -p message")
-    if args.turn is not None and (not args.history or args.turn < 1):
-        parser.error("--turn requires --history and a positive turn number")
+    if args.turn is not None and (not (args.history or args.fork) or args.turn < 1):
+        parser.error("--turn requires --history or --fork and a positive turn number")
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary:
         raise Stop("mlld is not installed")
     if args.sessions:
         print(json.dumps(list_sessions(binary), indent=2))
         return 0
+    if args.fork is not None:
+        os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
+        print(fork_session(binary, session_directory(args.fork), args.turn).name)
+        return 0
     if args.history is not None:
         directory = session_directory(args.history)
-        with contextlib.closing(History(binary, directory)) as history:
+        with conversation(binary, directory) as history:
             script = (HERE / "history.mld").read_text(encoding="utf-8")
             data = history.replay(script, args.turn)
             print(json.dumps({"turn": data["turn"], "items": data["items"]}, ensure_ascii=False, indent=2))

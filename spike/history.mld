@@ -18,7 +18,23 @@ exe @items(event, replies) = [
   => []
 ]
 
-exe @restore(session, turn) = [
+>> Native forks preserve event addresses and assistant payloads. Only count work through the selected checkpoint.
+exe @branch(query, end, name) = [
+  let @copy = @history.fork(@end, { ...@query, name: @name })
+  let @marks = @copy.select({ ...@query, type: "firmhand.context" })
+  let @costs = @marks.map(@item.payload.data.usage.cost)
+  let @tools = @copy.select({ ...@query, type: "tool_call" })
+  >> Keep images from earlier edits too, so a branch can itself be rewound.
+  let @snapshots = @marks.map(@item.payload.data.replace ?? []).flat()
+  let @parts = @snapshots.filter(@item.role == "user").map(@item.content).flat()
+  let @images = @parts.filter(@item.type == "input_image").map(@item.image_url)
+  => {
+    images: @images, tool_calls: @tools.length, cost_known: @costs.every(@item != null),
+    cost_usd: @costs.reduce(@acc + (@item ?? 0), 0)
+  }
+]
+
+exe @restore(session, turn, branchName) = [
   let @query = { host: "firmhand", session: @session }
   let @marks = @history.select({ ...@query, type: "firmhand.context" })
   let @end = @turn == null ? @marks.at(-1) : @marks.find(@item.payload.data.turn == @turn)
@@ -35,19 +51,21 @@ exe @restore(session, turn) = [
   let @hidden = for @event in @conversation.events if @event.payload.result_withheld == "secret" [
     => @event.payload.tool_use_id
   ]
-  let @state = {
+  let @branchInfo = @branchName ? @branch(@query, @end, @branchName) : null
+  let @restored = {
+    branch: @branchInfo,
     turn: @end.payload.data.turn, totals: @end.payload.data.usage.totals,
     interrupted: @tail.length > 0, withheld: @hidden
   }
   if @base && @base.session_id == @end.session_id && @base.id == @end.id [
-    => { ...@state, items: @end.payload.data.replace }
+    => { ...@restored, items: @end.payload.data.replace }
   ]
   let @range = { ...@query, before: @through, "after"?: @base ? `${@base.session_id}/${@base.id}` : null }
   let @events = @history.select(@range)
   let @parts = for @event in @events => @items(@event, @replies)
   let @prefix = @base.payload.data.replace ?? []
-  => { ...@state, items: [...@prefix, ...@parts.flat(), ...@end.payload.data.notes] }
+  => { ...@restored, items: [...@prefix, ...@parts.flat(), ...@end.payload.data.notes] }
 ]
 
-const @result = @restore(@input.sdk.session, @input.sdk.turn)
+const @result = @restore(@input.sdk.session, @input.sdk.turn, @input.sdk.branch)
 => @result
