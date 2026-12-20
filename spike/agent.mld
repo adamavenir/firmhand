@@ -1,4 +1,5 @@
 import { @complete, @digest } from "./openai.mld"
+import { @prepareTool } from "./tools.mld"
 
 >> The driver owns the transcript and executes scripts in a separate, uncredentialed interpreter.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
@@ -16,7 +17,8 @@ const @result = loop(endless) [
   @bridge.set({ event: { type: "response", turn: @turn, reply: @response.reply, answer: @response.answer } })
   if @response.reply.refusal != null => done { status: "refused" }
   for @call in @response.calls [
-    @bridge.set({ event: { type: "tool", turn: @turn, call: @call } })
+    let @prepared = @prepareTool(@call)
+    @bridge.set({ event: { type: "tool", turn: @turn, call_id: @call.call_id, ...@prepared } })
   ]
   let @more = @response.calls.length > 0 || @reply.status == "incomplete"
   @bridge.set({ event: { type: "commit", turn: @turn, more: @more } })

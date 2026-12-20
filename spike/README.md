@@ -19,6 +19,8 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 - `openai.mld` builds subscription requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
+- `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
+  in its original position without starting a workspace script.
 - `run.py` adapts OAuth, image snapshots, transcript storage, accounting and workspace execution.
   The trusted driver and workspace use separate live processes. Only the driver gets the access credential.
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
@@ -32,5 +34,5 @@ mlld validation warns about conditional state writes here. The bridge handles un
 The spike starts a new session per invocation (20 requests maximum). No resume, live steering, compaction, or automatic
 retry on HTTP errors. Credentials are refreshed if necessary at startup, not mid-run. The original CLI is unchanged.
 
-Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests and replies to Python's
-`Responses.body(plan=True)` and `Responses.digest()` and use a local fake provider, not a real login.
+Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
+to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.

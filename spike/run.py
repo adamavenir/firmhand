@@ -31,18 +31,12 @@ class Spike(agent.Agent):
     def tool(self, call):
         self.tool_number += 1
         self.meta["tool_calls"] += 1
-        name = call.get("name")
-        try:
-            args = json.loads(call["arguments"])
-        except (TypeError, ValueError):
-            result = f"{name}: arguments are not valid JSON"
+        if "error" in call:
+            result = call["error"]
         else:
-            result = agent.invalid_arguments(name, args)
-            if name != agent.TOOL:
-                result = f"unknown tool {name}"
-            if result is None:
-                print(args.get("description") or "Run mlld script", file=sys.stderr)
-                result = self.tool_mlld(args, self.tool_number)
+            args = call["args"]
+            print(args.get("description") or "Run mlld script", file=sys.stderr)
+            result = self.tool_mlld(args, self.tool_number)
         self.items.append(self.provider.tool_result(call["call_id"], result))
 
     def accept(self, event):
@@ -60,7 +54,7 @@ class Spike(agent.Agent):
                 detail = json.dumps(reply.get("incomplete_details"))
                 self.notes.append(f"[harness] the model response was cut off: {detail}")
         elif event["type"] == "tool":
-            self.tool(event["call"])
+            self.tool(event)
         elif event["type"] == "commit":
             self.load_transcript_if_edited(when="mid-turn")
             self.flush_notes()

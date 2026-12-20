@@ -1,4 +1,5 @@
 """Run the actual agent and workspace interpreters. The only HTTP server is local."""
+import json
 import os
 import secrets
 import shutil
@@ -78,6 +79,53 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 2
     assert not (tmp_path / "original" / "sessions").exists()
+
+
+def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    execute = Mock(return_value="ran")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    monkeypatch.setattr(run.agent, "invalid_arguments", Mock(side_effect=AssertionError("Python validated arguments")))
+    good = {"source": "show 42", "description": "Show the answer", "timeout_s": " 10 "}
+    calls = [
+        {**fakes.call("mlld", 1), "arguments": '{"source":"show 1",}'},
+        fakes.call("other", 2, source="show 2"),
+        fakes.call("mlld", 3, **good),
+        {**fakes.call("mlld", 4), "arguments": '{"source":'},
+        fakes.call("mlld", 5, source="show 5", timeout_s=86401),
+        fakes.call("mlld", 6, source="show 6", timeout_s=0),
+    ]
+    server.script = [calls, [fakes.say("Done")]]
+    assert run.main() == 0
+    execute.assert_called_once_with(good, 3)
+    outputs = [item for item in server.requests[1]["input"] if item["type"] == "function_call_output"]
+    assert [item["call_id"] for item in outputs] == [call["call_id"] for call in calls]
+    assert [item["output"] for item in outputs] == [
+        "mlld: arguments are not valid JSON", "unknown tool other", "ran", "mlld: arguments are not valid JSON",
+        "mlld: timeout_s must be between 1 and 86400 seconds, got 86401; the script was not run",
+        "mlld: timeout_s must be between 1 and 86400 seconds, got 0; the script was not run",
+    ]
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["tool_calls"] == len(calls)
+
+
+def test_native_tool_arguments_match_python(launch, monkeypatch):
+    server, _ = launch
+    arguments = [
+        None, [], "text", False, {}, {"source": 1}, {"description": "x" * 600}, {"source": ""},
+        *({"source": "show 1", "timeout_s": t} for t in [None, "", "10s", "2.5", {}, [], 1.5, True, "007", 86400]),
+    ]
+    calls = [{**fakes.call("mlld", i), "arguments": json.dumps(args)} for i, args in enumerate(arguments)]
+    server.script = [calls, [fakes.say("Done")]]
+    execute = Mock(return_value="ran")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    assert run.main() == 0
+    expected = [run.agent.invalid_arguments("mlld", args) for args in arguments]
+    outputs = [item["output"] for item in server.requests[1]["input"] if item["type"] == "function_call_output"]
+    assert outputs == [error or "ran" for error in expected]
+    assert [call.args[0] for call in execute.call_args_list] == [
+        args for args, error in zip(arguments, expected) if not error
+    ]
 
 
 def test_no_login_no_fallback(launch):

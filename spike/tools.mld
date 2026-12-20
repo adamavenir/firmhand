@@ -30,4 +30,38 @@ exe @mlldTool(user) = [
   }
 ]
 
-export { @mlldTool }
+>> Match the workspace runner's int(float(value)), including numeric strings and JSON booleans.
+exe @timeoutError(value) = [
+  if @value == null [ => null ]
+  let @digits = @value.isString() && @value.match(/^\s*[0-9]+\s*$/) != null
+  if !@value.isNumber() && !@value.isBoolean() && !@digits [
+    => "mlld: timeout_s must be a number of seconds; nothing was run"
+  ]
+  let @seconds = @value - (@value % 1)
+  if @seconds < 1 || @seconds > 86400 [
+    => `mlld: timeout_s must be between 1 and 86400 seconds, got ${@seconds}; the script was not run`
+  ]
+  => null
+]
+
+exe @prepareTool(call) = [
+  let @name = @call.name ?? "None"
+  let @raw = @call.arguments
+  let @invalid = { error: `${@name}: arguments are not valid JSON` }
+  if !@raw.isString() [ => @invalid ]
+  let @parsed = try @raw | @parse.strict
+  if !@parsed.ok [ => @invalid ]
+  if @name != "mlld" [ => { error: `unknown tool ${@name}` } ]
+  let @args = @parsed.value
+  if @typeof(@args) != "object" [ => { error: "mlld: arguments must be a JSON object; nothing was run" } ]
+  >> The schema requests a description, but the runner has a fallback when it is absent.
+  if !@args.source.isString() [
+    let @received = @raw.slice(0, 500)
+    => { error: `mlld: missing or invalid argument(s) source; nothing was run. Received: ${@received}` }
+  ]
+  let @error = @timeoutError(@args.timeout_s)
+  if @error [ => { error: @error } ]
+  => { args: @args }
+]
+
+export { @mlldTool, @prepareTool }
