@@ -26,11 +26,17 @@ exe @assemble(body) = [
   if !@done || @done.type == "[DONE]" [ => { status: "interrupted" } ]
   if @done.type == "error" || @done.type == "response.failed" [ => { status: "failed" } ]
   >> Only finalized output before the first terminal event may supply calls or encrypted reasoning.
-  let @items = @events.slice(0, @done.index)
-    .filter(@item && @item.type == "response.output_item.done" && @typeof(@item.item) == "object")
-  if !@items [ => @done.response ?? { status: "interrupted" } ]
+  let @frames = @events.slice(0, @done.index).filter(@item && @typeof(@item.item) == "object")
+  let @items = @frames.filter(@item.type == "response.output_item.done")
   let @indexed = for @frame in @items => { pos: (@frame.output_index ?? @mx.for.index) * 1, value: @frame.item }
-  => { ...@done.response, output: @indexed.sortBy(@item.pos).map(@item.value) }
+  let @output = @items ? @indexed.sortBy(@item.pos).map(@item.value) : @done.response.output
+  >> A stream that announced a tool but delivered only reasoning is not a retryable blank answer.
+  let @started = @frames.some(@item.type == "response.output_item.added" && @item.item.type == "function_call")
+  if @started && @done.type == "response.completed" && !@output.some(@item.type != "reasoning") [
+    => { status: "interrupted" }
+  ]
+  if !@items [ => @done.response ?? { status: "interrupted" } ]
+  => { ...@done.response, output: @output }
 ]
 
 exe @replayable(entry) = [

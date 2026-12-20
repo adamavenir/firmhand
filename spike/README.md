@@ -34,8 +34,10 @@ contain local images) replaces the live history with the saved version expanded 
 is outstanding at a time.
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
-The spike starts a new session per invocation (20 requests maximum). No resume, live steering, compaction, or automatic
-retry on HTTP errors. Credentials are refreshed if necessary at startup, not mid-run. The original CLI is unchanged.
+The spike starts a new session per invocation (20 requests maximum). A completed reply without text or calls
+gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
+No resume, live steering, compaction, or automatic retry on HTTP errors.
+Credentials are refreshed if necessary at startup, not mid-run. The original CLI is unchanged.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
 to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.

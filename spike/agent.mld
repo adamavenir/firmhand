@@ -21,10 +21,20 @@ const @result = loop(endless) [
     let @prepared = @prepareTool(@call)
     => { result: @toolResult(@call.call_id), ...@prepared }
   ]
-  let @more = @calls.length > 0 || @reply.status == "incomplete"
-  let @batch = { turn: @turn, reply: @response.reply, usage: @usage, calls: @calls, more: @more }
+  let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
+  let @empty = !@unfinished && @response.reply.refusal == null && @response.answer.trim().length == 0
+  let @blanks = @empty ? (@input.blanks ?? 0) + 1 : 0
+  >> An empty completion still costs tokens, but its reasoning must not change the next request.
+  let @output = @response.reply.output
+  let @kept = @empty ? @output.filter(@item.role == "user") : @output
+  let @more = @unfinished || (@empty && @blanks < 3)
+  let @batch = {
+    turn: @turn, reply: { ...@response.reply, output: @kept }, usage: @usage, calls: @calls,
+    more: @more, empty: @empty, answer: @empty ? "" : @response.answer
+  }
   @bridge.set({ batch: @batch })
   if @response.reply.refusal != null => done { status: "refused" }
+  if @blanks >= 3 => done { status: "empty" }
   if !@more => done { status: "done", answer: @response.answer }
   >> mlld 2.2 accepts a loop interval but does not sleep between iterations.
   let @ack = loop(endless) [
@@ -34,7 +44,8 @@ const @result = loop(endless) [
     continue
   ]
   >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
-  let @next = @ack.replace ?? [...@items, ...@response.reply.output, ...@ack.append]
-  continue { items: @next, totals: @usage.totals }
+  let @next = @ack.replace ?? [...@items, ...@kept, ...@ack.append]
+  if @empty [ let @delay = run cmd { /bin/sleep 0.2 } ]
+  continue { items: @next, totals: @usage.totals, blanks: @blanks }
 ]
 => @result

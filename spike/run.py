@@ -56,6 +56,8 @@ class Spike(agent.Agent):
         self.record_usage(reply, batch["usage"])
         if reply.get("refusal") is not None:
             raise Stop(self.handle_refusal(reply))
+        if batch["answer"]:
+            self.journal("assistant", text=batch["answer"])
         self.items.extend(reply["output"])
         host_start = len(self.items)
         if reply["status"] == "incomplete":
@@ -65,7 +67,8 @@ class Spike(agent.Agent):
             self.items.append(self.tool(number, call))
         self.load_transcript_if_edited(when="mid-turn")
         self.flush_notes()
-        self.append_note(self.status_line())
+        if not batch["empty"]:
+            self.append_note(self.status_line())
         self.save_transcript()
         self.save_meta()
         if not batch["more"]:
@@ -117,6 +120,8 @@ class Spike(agent.Agent):
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
         result = json.loads(frame["result"]["output"])
+        if result["status"] == "empty":
+            raise Stop("The model returned no text or tool calls in 3 consecutive responses; no final answer received")
         if result["status"] == "http_error":
             raise Stop(f"ChatGPT request failed (HTTP {result['code']})")
         if result["status"] != "done" or not result["answer"].strip():

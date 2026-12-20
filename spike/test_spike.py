@@ -461,3 +461,37 @@ def test_early_done_marker_never_dispatches_later_calls(launch, monkeypatch):
     assert run.main() == 1
     execute.assert_not_called()
     assert len(server.requests) == 1
+
+
+def test_empty_retries_preserve_history_and_reset_after_tool(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    tool = Mock(return_value="finished")
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    server.script = [[], [fakes.say("  ")], [fakes.call("mlld", 1, source="show 1")], [], [], [fakes.say("Done.")]]
+    assert run.main() == 0
+    tool.assert_called_once()
+    assert len(server.requests) == 6
+    for offset in (0, 3):
+        first, second, third = server.requests[offset:offset + 3]
+        assert first == second == third
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["model_calls"] == 6 and meta["output_tokens"] == 300
+    items = fakes.transcript(directory)
+    assert [i["id"] for i in items if i["type"] == "reasoning"] == ["rs2", "rs5"]
+    assert len(fakes.developer_texts(items)) == 2
+    rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
+    assert [row["text"] for row in rows if row["kind"] == "assistant"] == ["Done."]
+
+
+def test_three_empty_replies_stop_and_keep_new_user_message(launch, tmp_path):
+    server, _ = launch
+    extra = {"role": "user", "type": "message", "content": [{"type": "input_text", "text": "Another note."}]}
+    server.script = [[extra], [], [], [fakes.say("Not reached.")]]
+    assert run.main() == 1
+    assert len(server.requests) == 3
+    assert server.requests[1]["input"] == server.requests[0]["input"] + [extra]
+    assert server.requests[2] == server.requests[1]
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.transcript(directory) == server.requests[1]["input"]
+    assert "3 consecutive responses" in fakes.meta(directory)["finish_summary"]
