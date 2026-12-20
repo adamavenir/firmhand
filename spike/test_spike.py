@@ -791,3 +791,111 @@ def test_history_only_accepts_local_session_ids(launch, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["run.py", "--history", value])
         with pytest.raises(run.Stop, match="Unknown session"):
             run.main()
+
+
+def test_resume_from_tape_with_refresh(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    tool = Mock(return_value="from tool")
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    original = fakes.send_sse
+
+    def send(handler, events):
+        if len(server.requests) == 3:
+            return fakes.send_json(handler, 401, {"error": {"code": "expired"}})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("First.")], [], [fakes.say("Second.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert directory.name in capsys.readouterr().err
+    before = fakes.transcript(directory)
+    (directory / "transcript.json").unlink()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Explain."])
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "Second."
+    assert server.requests[2] == server.requests[3]
+    assert server.requests[2]["prompt_cache_key"] == server.requests[0]["prompt_cache_key"]
+    after = fakes.transcript(directory)
+    assert after[:len(before)] == before
+    assert server.requests[2]["input"][-1] == after[len(before)]
+    assert after[len(before)]["content"][0]["text"] == "Explain."
+    meta = fakes.meta(directory)
+    assert meta["turn"] == meta["model_calls"] == 3
+    assert meta["input_tokens"] == 3004 and meta["output_tokens"] == 150 and meta["tool_calls"] == 1
+    store.access_token.assert_called_with(force_refresh=True)
+    tool.assert_called_once()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out) == {"turn": 3, "items": after}
+
+
+def test_resume_rejects_wrong_workspace_and_damaged_tape(launch, tmp_path, monkeypatch):
+    server, store = launch
+    server.script = [[fakes.say("Done.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = fakes.transcript(directory)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Continue."])
+    store.reset_mock()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(run.Stop, match="original working directory"):
+        run.main()
+    monkeypatch.chdir(tmp_path / "workspace")
+    tape, = (directory / ".llm" / "tapes" / "history").glob("*.tape.jsonl")
+    tape.write_bytes(tape.read_bytes().replace(b"Compute a number.", b"Other task."))
+    with pytest.raises(run.HistoryError):
+        run.main()
+    assert before == fakes.transcript(directory)
+    assert len(server.requests) == 1
+    store.access_token.assert_not_called()
+
+
+def test_resume_preserves_context_edits_without_restoring_secret_results(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+
+    def tool(self, args, number):
+        self.tool_security = {"secret": True}
+        return "private example output"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("First.")], [fakes.say("Second.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    context = fakes.transcript(directory)
+    context[0]["content"][0]["text"] = "Edited."
+    (directory / "transcript.json").write_text(json.dumps({"items": context}))
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Explain."])
+    assert run.main() == 0
+    assert server.requests[2]["input"][0]["content"][0]["text"] == "Edited."
+    assert "private example output" not in json.dumps(server.requests[2])
+    assert "private example output" not in json.dumps(history_events(directory))
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)
+
+
+def test_resume_does_not_reintroduce_failed_followup(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.say("First.")], [], [fakes.say("Second.")]]
+    original = fakes.send_sse
+
+    def send(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 429, {})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    argv = ["run.py", "--resume", directory.name, "-p"]
+    monkeypatch.setattr(sys, "argv", argv + ["Unsent follow-up."])
+    assert run.main() == 1
+    monkeypatch.setattr(sys, "argv", argv + ["New request."])
+    assert run.main() == 0
+    assert "Unsent follow-up." not in json.dumps(server.requests[2])
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)

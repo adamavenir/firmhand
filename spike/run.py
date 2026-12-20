@@ -23,9 +23,51 @@ class Stop(Exception):
 
 
 class Spike(agent.Agent):
-    def __init__(self, directory, store):
+    def __init__(self, directory, store, *, followup=None, pins=None):
         super().__init__(directory)
         self.store = store
+        self.followup = followup
+        self.pins = pins or {}
+        self.previous = None
+        self.replace_pending = False
+        self.withheld = set()
+
+    def load_state(self):
+        if self.followup is None:
+            return super().load_state()
+        # Agent.start holds the session lock here. Check the tape before writing or running any tools.
+        info = agent.read_json(self.h / "session.json", {})
+        if info.get("cwd") != str(Path.cwd()):
+            raise Stop("Resume from the original working directory.")
+        meta = agent.read_json(self.state_dir / "meta.json", {})
+        if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
+            raise Stop("Missing or invalid session metadata.")
+        with contextlib.closing(History(self.pins["mlld_bin"], self.h)) as history:
+            restored = history.replay((HERE / "history.mld").read_text(encoding="utf-8"), None)
+        if restored["turn"] != meta.get("turn"):
+            raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
+        self.items = restored["items"]
+        self.previous = {"turn": restored["turn"], "totals": restored["totals"]}
+        self.withheld.update(restored["withheld"])
+        self.replace_pending = restored["interrupted"]
+        self.meta.update(meta)
+        self.meta.update(restored["totals"])
+        self.meta.update(status="running", finish_summary=None)
+        self.transcript_sha = meta.get("transcript_sha", "")
+        self.saved_len = len(self.items)
+        self.load_transcript_if_edited(when="between turns")
+        if self.edited_pending:
+            self.replace_pending = True
+            for item in self.items:
+                if item.get("type") == "function_call_output" and item.get("call_id") in self.withheld:
+                    item["output"] = "[withheld: secret]"
+        return True
+
+    def load_config(self):
+        super().load_config()
+        if self.followup is not None:
+            # Never let a saved config redirect the credentialed driver or change the workspace sandbox.
+            self.cfg.update(self.pins, workdir=str(Path.cwd()))
 
     def _run_mlld(self, *args, **kwargs):
         result = super()._run_mlld(*args, **kwargs)
@@ -88,7 +130,9 @@ class Spike(agent.Agent):
         self.save_meta()
         # User messages can include image paths that save_transcript freezes into snapshots.
         replace = self.edited_pending or any(item.get("role") == "user" for item in reply["output"])
-        self.history.checkpoint(batch, self.items[notes_start:], self.items if replace else None)
+        snapshot = self.items if replace or self.replace_pending else None
+        self.history.checkpoint(batch, self.items[notes_start:], snapshot)
+        self.replace_pending = False
         if not batch["more"]:
             return None
         if replace:
@@ -99,6 +143,7 @@ class Spike(agent.Agent):
         cfg = self.cfg
         rates = self._rates(0)
         return {
+            "previous": self.previous,
             "rates": rates,
             "long_above": int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
             "model": cfg["model"],
@@ -161,7 +206,15 @@ class Spike(agent.Agent):
     def run_turn(self, interactive=False):
         try:
             with contextlib.closing(History(self.cfg["mlld_bin"], self.h)) as self.history:
-                self.history.open(self.items[0]["content"][0]["text"])
+                if self.followup is None:
+                    self.history.open(self.items[0]["content"][0]["text"])
+                else:
+                    self.history.withheld.update(self.withheld)
+                    self.history.open(self.followup)
+                    self.items.append(self.provider.user([{"type": "input_text", "text": self.followup}]))
+                    self.journal("user", text=self.followup)
+                    self.save_transcript()
+                    self.save_meta()
                 return self.run_driver()
         except HistoryError as exc:
             return "error", str(exc)
@@ -194,29 +247,37 @@ class Spike(agent.Agent):
             return "error", str(exc)
 
 
+def session_directory(name):
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}", name):
+        raise Stop("Unknown session ID")
+    directory = Path.home() / ".firmhand-next" / "sessions" / name
+    if directory.is_symlink() or not directory.is_dir():
+        raise Stop("Unknown session ID")
+    return directory
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
+    parser.add_argument("--resume", metavar="SESSION", help="continue a session with a new -p message")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args()
+    if args.resume is not None and not (args.p and args.p.strip()):
+        parser.error("--resume requires a non-empty -p message")
     if args.turn is not None and (not args.history or args.turn < 1):
         parser.error("--turn requires --history and a positive turn number")
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary:
         raise Stop("mlld is not installed")
     if args.history is not None:
-        base = Path.home() / ".firmhand-next" / "sessions"
-        directory = base / args.history
-        if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}", args.history):
-            raise Stop("Unknown session ID")
-        if directory.is_symlink() or not directory.is_dir():
-            raise Stop("Unknown session ID")
+        directory = session_directory(args.history)
         with contextlib.closing(History(binary, directory)) as history:
             script = (HERE / "history.mld").read_text(encoding="utf-8")
-            print(json.dumps(history.replay(script, args.turn), ensure_ascii=False, indent=2))
+            data = history.replay(script, args.turn)
+            print(json.dumps({"turn": data["turn"], "items": data["items"]}, ensure_ascii=False, indent=2))
         return 0
     # OAuth refresh tokens rotate. Both versions must use the same lock and the same atomic credential file.
     store = auth.Store()
@@ -230,10 +291,15 @@ def main():
     overrides = {"auth": "chatgpt", "provider": providers.RESPONSES, "api_base": auth.RESOURCE,
                  "mlld_bin": str(Path(binary).absolute()), "max_turns": 20, "mlld_box": "on",
                  "shell_environment_policy": {"inherit": "core"}}
-    directory = session.create(cwd, interactive=False, overrides=overrides)
-    context = session.context_block(cwd, project=session.trust(cwd) is True)
-    (directory / "task.md").write_text(context + args.p.strip() + "\n", encoding="utf-8")
-    worker = Spike(directory, store)
+    if args.resume is not None:
+        directory = session_directory(args.resume)
+        worker = Spike(directory, store, followup=args.p.strip(), pins=overrides)
+    else:
+        directory = session.create(cwd, interactive=False, overrides=overrides)
+        context = session.context_block(cwd, project=session.trust(cwd) is True)
+        (directory / "task.md").write_text(context + args.p.strip() + "\n", encoding="utf-8")
+        worker = Spike(directory, store)
+    print(f"Session: {directory.name}", file=sys.stderr)
     hooks.attach(worker, directory, cwd)
     rc = worker.run()
     print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
@@ -243,5 +309,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (Stop, HistoryError, auth.AuthError, OSError) as error:
+    except (Stop, HistoryError, agent.SessionBusy, auth.AuthError, OSError) as error:
         sys.exit(str(error))

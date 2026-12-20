@@ -5,6 +5,7 @@ From the `next` worktree, with Python 3.10+ and mlld 2.2 on PATH:
 ```sh
 python3 -I spike/run.py --check
 python3 -I spike/run.py -p "Read README.md and summarize this project."
+python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 ```
 
 `--check` is offline. `-p` uses ChatGPT plan usage and runs model-written scripts in the caller's working directory.
@@ -56,12 +57,17 @@ model output and Python returns just the tool results and harness notes. A mid-t
 update is outstanding at a time.
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
-The spike starts a new session per invocation (20 requests maximum). A completed reply without text or calls
+The launcher prints the session ID on stderr. Run `--resume SESSION -p "..."` from the original directory to
+continue the latest completed turn. Resume verifies the tape, restores context (even without `transcript.json`),
+accepts edits to the working copy, and keeps the same cache ID, cumulative usage and turn numbering. It does not
+rerun tools or restore files. Keep the session metadata and image snapshots alongside the tape.
+
+Each invocation allows up to 20 requests. A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
 On HTTP 401, mlld can request one credential refresh per invocation. The host checks for an account change,
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
 rejected request counts toward the cap. This does not rerun completed tools. Other HTTP errors stop the run.
-There is no cross-invocation resume, live steering or automatic compaction. The original CLI is unchanged.
+There is no live steering or automatic compaction. The original CLI is unchanged.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
 to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.

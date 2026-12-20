@@ -30,12 +30,23 @@ exe @restore(session, turn) = [
   let @edits = @marks.filter(@item.payload.data.turn <= @end.payload.data.turn)
     .filter(@item.payload.data.replace != null)
   let @base = @edits.length > 0 ? @edits.at(-1) : null
-  if @base && @base.id == @end.id [ => { turn: @end.payload.data.turn, items: @end.payload.data.replace } ]
+  >> A failed follow-up can leave an uncommitted message. Exclude it at the next checkpoint too.
+  let @tail = @history.select({ ...@query, after: @through, type: "message", limit: 1 })
+  let @hidden = for @event in @conversation.events if @event.payload.result_withheld == "secret" [
+    => @event.payload.tool_use_id
+  ]
+  let @state = {
+    turn: @end.payload.data.turn, totals: @end.payload.data.usage.totals,
+    interrupted: @tail.length > 0, withheld: @hidden
+  }
+  if @base && @base.session_id == @end.session_id && @base.id == @end.id [
+    => { ...@state, items: @end.payload.data.replace }
+  ]
   let @range = { ...@query, before: @through, "after"?: @base ? `${@base.session_id}/${@base.id}` : null }
   let @events = @history.select(@range)
   let @parts = for @event in @events => @items(@event, @replies)
   let @prefix = @base.payload.data.replace ?? []
-  => { turn: @end.payload.data.turn, items: [...@prefix, ...@parts.flat(), ...@end.payload.data.notes] }
+  => { ...@state, items: [...@prefix, ...@parts.flat(), ...@end.payload.data.notes] }
 ]
 
 const @result = @restore(@input.sdk.session, @input.sdk.turn)
