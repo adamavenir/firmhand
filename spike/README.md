@@ -27,6 +27,14 @@ installation if needed. There is no API-key fallback. Separate settings and sess
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
 
+`transcript.json` is editable working context, not a deletion mechanism. A separate, credential-free mlld process
+records the session under `.llm/tapes/history/` in the session directory, never the workspace. It records the initial
+user message, accepted assistant items, calls and results, and a `firmhand.context` checkpoint with usage and notes
+for each completed turn. An edit adds a replacement checkpoint instead of rewriting prior events. Image snapshots
+remain in the session directory. Refused output is not recorded. Tool results marked secret are withheld on the tape.
+The tape is local and unsigned by default; treat it as private, untrusted data. Keep the entire session together.
+This tape is independent of workspace policy checks. A history write failure stops the run.
+
 Each model turn produces one state write with usage, transcript items and the ordered batch of validated calls.
 Python sends the settings and starting transcript once per driver. On each non-final turn, mlld appends the
 model output and Python returns just the tool results and harness notes. A mid-turn edit or a new user message

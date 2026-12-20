@@ -10,8 +10,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "src"))
+sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
 
+from spike_history import History, HistoryError
 from firmhand import hooks, session
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
@@ -25,7 +26,16 @@ class Spike(agent.Agent):
         super().__init__(directory)
         self.store = store
 
+    def _run_mlld(self, *args, **kwargs):
+        result = super()._run_mlld(*args, **kwargs)
+        self.tool_security = result.get("security") or {}
+        self.tool_failed = result["status"] != "ok"
+        return result
+
     def tool(self, number, call):
+        self.history.call(call)
+        self.tool_security = {}
+        self.tool_failed = "error" in call
         self.meta["tool_calls"] += 1
         if "error" in call:
             result = call["error"]
@@ -33,7 +43,9 @@ class Spike(agent.Agent):
             args = call["args"]
             print(args.get("description") or "Run mlld script", file=sys.stderr)
             result = self.tool_mlld(args, number)
-        return {**call["result"], "output": result}
+        item = {**call["result"], "output": result}
+        self.history.result(item, self.tool_failed, self.tool_security)
+        return item
 
     def record_usage(self, reply, usage):
         self.meta.update(usage["totals"])
@@ -56,6 +68,7 @@ class Spike(agent.Agent):
         self.record_usage(reply, batch["usage"])
         if reply.get("refusal") is not None:
             raise Stop(self.handle_refusal(reply))
+        self.history.assistant(batch, self.cfg["model"])
         if batch["answer"]:
             self.journal("assistant", text=batch["answer"])
         self.items.extend(reply["output"])
@@ -66,15 +79,18 @@ class Spike(agent.Agent):
         for number, call in enumerate(batch["calls"], 1):
             self.items.append(self.tool(number, call))
         self.load_transcript_if_edited(when="mid-turn")
+        notes_start = len(self.items)
         self.flush_notes()
         if not batch["empty"]:
             self.append_note(self.status_line())
         self.save_transcript()
         self.save_meta()
+        # User messages can include image paths that save_transcript freezes into snapshots.
+        replace = self.edited_pending or any(item.get("role") == "user" for item in reply["output"])
+        self.history.checkpoint(batch, self.items[notes_start:], self.items if replace else None)
         if not batch["more"]:
             return None
-        # User messages can include image paths that save_transcript freezes into snapshots.
-        if self.edited_pending or any(item.get("role") == "user" for item in reply["output"]):
+        if replace:
             return {"turn": turn, "replace": self.transcript()}
         return {"turn": turn, "append": self.items[host_start:]}
 
@@ -142,6 +158,14 @@ class Spike(agent.Agent):
         return result["answer"]
 
     def run_turn(self, interactive=False):
+        try:
+            with contextlib.closing(History(self.cfg["mlld_bin"], self.h)) as self.history:
+                self.history.open(self.items[0]["content"][0]["text"])
+                return self.run_driver()
+        except HistoryError as exc:
+            return "error", str(exc)
+
+    def run_driver(self):
         # Never add the credential to os.environ, the workspace process or the RPC.
         self.meta["auth"] = "chatgpt"
         account = self.store.load().get("active")

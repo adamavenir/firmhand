@@ -1,4 +1,5 @@
 """Run the actual agent and workspace interpreters. The only HTTP server is local."""
+import contextlib
 import json
 import os
 import secrets
@@ -630,3 +631,88 @@ def test_refresh_error_does_not_persist_auth_details(launch, tmp_path, monkeypat
     out, err = capsys.readouterr()
     assert marker not in out + err
     assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+
+
+def history_events(directory, conversation=False):
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], directory)) as history:
+        query = {"conversation": "main"} if conversation else {}
+        result = history.request("tape:read", name="history", host="firmhand", session=directory.name,
+                                 base_path=str(directory), **query)
+    return [row["event"] for row in result["events"]]
+
+
+def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 401, {"error": "expired"})
+        original(handler, events)
+
+    def tool(self, args, number):
+        if self.meta["turn"] == 2:
+            (self.h / "transcript.json").write_text('{"items": []}')
+            return "remaining result"
+        return "earlier result"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("First"), fakes.call("mlld", 1, source="show 1")], [],
+                     [fakes.call("mlld", 2, source="show 2")], [fakes.say("Last")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert not (tmp_path / "workspace" / ".llm" / "tapes" / "history").exists()
+    assert "earlier result" not in json.dumps(server.requests[-1]["input"])
+    assert "earlier result" not in json.dumps(fakes.transcript(directory))
+    events = history_events(directory, conversation=True)
+    assert [e["type"] for e in events] == ["message", "assistant_turn", "tool_call", "tool_result",
+                                          "assistant_turn", "tool_call", "tool_result", "assistant_turn"]
+    assert events[0]["payload"]["text"].endswith("Compute a number.\n")
+    assert events[1]["payload"]["tool_use_ids"] == ["call_mlld_1"]
+    assert json.loads(events[1]["payload"]["message"])[0]["encrypted_content"] == "enc0"
+    assert events[2]["payload"]["args"] == {"source": "show 1"}
+    assert events[3]["payload"]["raw_value"]["data"] == "earlier result"
+    checkpoints = [e["payload"]["data"] for e in history_events(directory) if e["type"] == "firmhand.context"]
+    assert [c["turn"] for c in checkpoints] == [1, 2, 3]
+    assert ["replace" in c for c in checkpoints] == [False, True, False]
+    assert checkpoints[-1]["usage"]["totals"]["model_calls"] == 3
+
+
+def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    record = run.History.record
+    execute = Mock(side_effect=AssertionError("ran a tool after a failed tape write"))
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+
+    def fail(self, **fields):
+        if fields["kind"] == "tool_call":
+            raise run.HistoryError("Cannot write history")
+        record(self, **fields)
+
+    monkeypatch.setattr(run.History, "record", fail)
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    execute.assert_not_called()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["finish_summary"] == "Cannot write history"
+    assert history_events(directory)[-1]["type"] == "session_end"
+
+
+def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, monkeypatch):
+    server, _ = launch
+
+    def tool(self, args, number):
+        self.tool_security = {"secret": True}
+        (self.h / "transcript.json").write_text('{"items": []}')
+        return "private example output"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    events = history_events(directory)
+    assert "private example output" not in json.dumps(events)
+    assert ".secret" in next(e["payload"]["asserted_labels"] for e in events if e["type"] == "tool_result")
+    assert all(b"private example output" not in p.read_bytes() for p in (directory / ".llm").rglob("*") if p.is_file())
