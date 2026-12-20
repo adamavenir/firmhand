@@ -39,12 +39,26 @@ class Spike(agent.Agent):
             result = self.tool_mlld(args, self.tool_number)
         self.items.append(self.provider.tool_result(call["call_id"], result))
 
+    def record_usage(self, reply, usage):
+        self.meta.update(usage["totals"])
+        self.context_est = None
+        cost = usage["cost"]
+        if cost is None:
+            self.meta["cost_known"] = False
+        else:
+            self.meta["cost_usd"] = round(self.meta["cost_usd"] + cost, 6)
+        latency = float(reply.get("_latency_s") or 0)
+        self.meta["model_latency_s"] = round(self.meta["model_latency_s"] + latency, 1)
+        self.journal("model_call", request=self._req, model=reply.get("model"), request_model=str(self.cfg["model"]),
+                     status=reply["status"], **usage["tokens"], cost_usd=round(cost, 6) if cost is not None else None,
+                     latency_s=round(latency, 1), incomplete=reply.get("incomplete_details"))
+
     def accept(self, event):
         if event["type"] == "response":
             self.meta["turn"] = event["turn"]
             self.edited_pending = False
             reply = event["reply"]
-            self.account(reply)
+            self.record_usage(reply, event["usage"])
             if reply.get("refusal") is not None:
                 raise Stop(self.handle_refusal(reply))
             self.answer = event["answer"]
@@ -75,7 +89,10 @@ class Spike(agent.Agent):
 
     def settings(self):
         cfg = self.cfg
+        rates = self._rates(0)
         return {
+            "rates": rates,
+            "long_above": int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
             "model": providers.deployment(cfg["model"], cfg.get("accounts")),
             "prompt": self.prompt,
             "user": self.user,

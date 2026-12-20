@@ -25,6 +25,7 @@ def launch(tmp_path, monkeypatch):
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
+    shutil.copy(run.HERE / "usage.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
     source = (run.HERE / "openai.mld").read_text()
     source = source.replace("https://api.openai.com", server.url).replace("api.openai.com", "127.0.0.1")
@@ -150,6 +151,7 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
     assert sum("loaded your edited transcript" in text for text in fakes.developer_texts(history)) == 1
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert fakes.transcript(directory)[0]["content"][0]["image_url"].startswith(run.imagefiles.PREFIX)
+    assert fakes.meta(directory)["input_tokens"] == 4006
 
 
 def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatch):
@@ -217,6 +219,7 @@ def test_refused_reply_never_runs_its_tools(launch, tmp_path):
     assert not (tmp_path / "workspace" / "forbidden").exists()
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert [item.get("role") for item in fakes.transcript(directory)] == ["user"]
+    assert fakes.meta(directory)["input_tokens"] == 1000
 
 
 def test_subscription_sse_without_content_type(launch, monkeypatch, updates):
@@ -351,3 +354,53 @@ def test_native_refusal_discards_pending_calls(provider_call, top_level):
     assert result["reply"]["refusal"] == reply.get("refusal", {"type": "refusal"})
     assert result["calls"] == []
     assert result["answer"] == ""
+
+
+@pytest.mark.parametrize("rates", [
+    {"input": 0.001, "cached_input": 0.0001, "output": 0.003, "long_above": 1000,
+     "long": {"input": 0.002, "cached_input": 0.0003, "cache_write": 0.005, "output": 0.006}},
+    {},
+])
+def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
+    server, _ = launch
+    reference = run.agent.Agent(tmp_path / "reference")
+    original = fakes.send_sse
+    load = run.Spike.load_config
+
+    def configure(self):
+        load(self)
+        self.cfg.update(pricing_per_token=rates, model="test-custom")
+        reference.cfg.update(self.cfg)
+
+    def send(handler, events):
+        frames = list(events)
+        reply = frames[-1]["response"]
+        reference.meta["turn"] += 1
+        if reference.meta["turn"] == 3:
+            del reply["usage"]
+        else:
+            reply["usage"]["input_tokens_details"]["cache_write_tokens"] = 5
+            reply["usage"]["cost_usd"] = 0.1234567
+        reference.account(reply)
+        original(handler, frames)
+
+    monkeypatch.setattr(run.Spike, "load_config", configure)
+    monkeypatch.setattr(run.Spike, "account", Mock(side_effect=AssertionError("Python counted tokens")))
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("other", 1)], [fakes.call("other", 2)], [fakes.say("Done.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    for key in ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens", "cache_write_tokens",
+                "model_calls", "last_context_tokens", "model_latency_s", "cost_known", "cost_usd"):
+        assert meta[key] == reference.meta[key], key
+
+    def calls(folder):
+        journal = (folder / "log" / "journal.jsonl").read_text().splitlines()
+        rows = [json.loads(line) for line in journal]
+        return [{k: v for k, v in r.items() if k != "ts"} for r in rows if r["kind"] == "model_call"]
+
+    assert calls(directory) == calls(reference.h)
+    notes = fakes.developer_texts(fakes.transcript(directory))
+    assert "total in 2,001 (cached 1,800) out 100" in notes[1]
+    assert (" | $" in notes[-1]) == bool(rates)

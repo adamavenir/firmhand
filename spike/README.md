@@ -21,7 +21,8 @@ installation if needed. There is no API-key fallback. Separate settings and sess
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
-- `run.py` mirrors the transcript to disk and handles OAuth, image snapshots, accounting and workspace execution.
+- `usage.mld` tracks session token totals and prices each request using the configured rates or reported cost.
+- `run.py` mirrors the transcript to disk, records the journal and handles OAuth, images and workspace execution.
   The trusted driver and workspace use separate live processes. Only the driver gets the access credential.
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.

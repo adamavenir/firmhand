@@ -57,6 +57,19 @@ exe @messageText(parts) = [
   => @parts.filter(@item.isObject() && @types.includes(@item.type)).map(@item.text ?? "").join("")
 ]
 
+exe @count(value) = [
+  let @n = @value ?? 0
+  => @n - (@n % 1)
+]
+
+exe @tokenUsage(usage) = {
+  input_tokens: @count(@usage.input_tokens),
+  cached_tokens: @count(@usage.input_tokens_details.cached_tokens),
+  cache_write_tokens: @count(@usage.input_tokens_details.cache_write_tokens),
+  output_tokens: @count(@usage.output_tokens),
+  reasoning_tokens: @count(@usage.output_tokens_details.reasoning_tokens)
+}
+
 exe @digest(reply) = [
   let @output = @reply.output ?? []
   let @messages = @output.filter(@item.type == "message")
@@ -112,4 +125,4 @@ exe @complete(cfg, items) = [
   => @assemble(@r.body)
 ]
 
-export { @complete, @assemble, @body, @digest }
+export { @complete, @assemble, @body, @digest, @tokenUsage }

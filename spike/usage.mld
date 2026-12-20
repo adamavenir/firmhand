@@ -1,0 +1,18 @@
+>> The long-context tier is chosen per request, never from the cumulative token count.
+exe @price(tokens, rates, threshold, reported) = [
+  if !@rates [ => @reported.isNumber() ? @reported : null ]
+  let @tier = @rates.long && @tokens.input_tokens > @threshold ? @rates.long : @rates
+  let @plain = @tokens.input_tokens - @tokens.cached_tokens - @tokens.cache_write_tokens
+  let @read = (@plain > 0 ? @plain : 0) * (@tier.input ?? 0) + @tokens.cached_tokens * (@tier.cached_input ?? 0)
+  let @written = @tokens.cache_write_tokens * (@tier.cache_write ?? @tier.input ?? 0)
+  => @read + @written + @tokens.output_tokens * (@tier.output ?? 0)
+]
+
+exe @account(previous, tokens, cfg, reported) = [
+  let @sums = @tokens.mx.keys.reduce({ ...@acc, [@item]: (@previous[@item] ?? 0) + @tokens[@item] }, {})
+  let @totals = { ...@sums, model_calls: (@previous.model_calls ?? 0) + 1, last_context_tokens: @tokens.input_tokens }
+  let @cost = @price(@tokens, @cfg.rates, @cfg.long_above, @reported)
+  => { tokens: @tokens, totals: @totals, cost: @cost }
+]
+
+export { @account }

@@ -1,4 +1,5 @@
-import { @complete, @digest } from "./openai.mld"
+import { @complete, @digest, @tokenUsage } from "./openai.mld"
+import { @account } from "./usage.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -9,12 +10,15 @@ const @cfg = @input.sdk
 const @result = loop(endless) [
   let @turn = @mx.loop.iteration
   if @turn > @cfg.limit => done { status: "limit" }
-  let @items = @input ?? @cfg.items
+  let @items = @input.items ?? @cfg.items
   let @reply = @complete(@cfg, @items)
   if @reply.status == "http_error" => done @reply
   if @reply.status != "completed" && @reply.status != "incomplete" => done { status: "failure" }
   let @response = @digest(@reply)
-  @bridge.set({ event: { type: "response", turn: @turn, reply: @response.reply, answer: @response.answer } })
+  let @tokens = @tokenUsage(@reply.usage)
+  let @usage = @account(@input.totals, @tokens, @cfg, @reply.usage.cost_usd)
+  let @event = { type: "response", turn: @turn, reply: @response.reply, answer: @response.answer, usage: @usage }
+  @bridge.set({ event: @event })
   if @response.reply.refusal != null => done { status: "refused" }
   for @call in @response.calls [
     let @prepared = @prepareTool(@call)
@@ -31,8 +35,7 @@ const @result = loop(endless) [
     continue
   ]
   >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
-  if @ack.replace != null => continue @ack.replace
-  let @next = [...@items, ...@response.reply.output, ...@ack.append]
-  continue @next
+  let @next = @ack.replace ?? [...@items, ...@response.reply.output, ...@ack.append]
+  continue { items: @next, totals: @usage.totals }
 ]
 => @result
