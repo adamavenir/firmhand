@@ -46,8 +46,9 @@ exe @restore(session, turn, branchName) = [
   let @edits = @marks.filter(@item.payload.data.turn <= @end.payload.data.turn)
     .filter(@item.payload.data.replace != null)
   let @base = @edits.length > 0 ? @edits.at(-1) : null
-  >> A failed follow-up can leave an uncommitted message. Exclude it at the next checkpoint too.
-  let @tail = @history.select({ ...@query, after: @through, type: "message", limit: 1 })
+  >> An interruption can leave a new prompt or an assistant with unmatched calls after the checkpoint.
+  let @tail = @history.select({ ...@query, after: @through })
+  let @unfinished = @tail.some(@item.type == "message" || @item.type == "assistant_turn")
   let @hidden = for @event in @conversation.events if @event.payload.result_withheld == "secret" [
     => @event.payload.tool_use_id
   ]
@@ -55,7 +56,7 @@ exe @restore(session, turn, branchName) = [
   let @restored = {
     branch: @branchInfo, account_tag: @end.payload.data.account_tag,
     turn: @end.payload.data.turn, totals: @end.payload.data.usage.totals,
-    interrupted: @tail.length > 0, withheld: @hidden
+    interrupted: @unfinished, withheld: @hidden
   }
   if @base && @base.session_id == @end.session_id && @base.id == @end.id [
     => { ...@restored, items: @end.payload.data.replace }

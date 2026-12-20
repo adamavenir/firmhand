@@ -506,7 +506,11 @@ def main():
     if args.chat:
         worker.next_prompt = read_prompt
     print(f"Session: {directory.name}", file=sys.stderr)
-    rc = worker.run()
+    try:
+        rc = worker.run()
+    except KeyboardInterrupt:
+        print("Interrupted. Check workspace files before continuing; scripts may have made changes.", file=sys.stderr)
+        return 130
     if rc or not args.chat:
         print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc

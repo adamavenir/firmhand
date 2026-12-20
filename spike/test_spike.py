@@ -5,9 +5,11 @@ import json
 import os
 import secrets
 import shutil
+import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -1259,3 +1261,75 @@ def test_chat_rejects_other_asks_before_reading_input(launch, tmp_path, source):
     with pytest.raises(run.Stop, match="Unexpected question"):
         worker.prompt_reply(ask, ("Answer.", {"turn": 1}))
     worker.next_prompt.assert_not_called()
+
+
+def test_abrupt_chat_exit_recovers_completed_prompts(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("One.")], [fakes.call("mlld", 1, source='show "ok"')],
+                     [fakes.say("Two.")], [fakes.say("Three.")], [fakes.say("Recovered.")]]
+    # Keep the input pipe open: terminating an idle launcher must not rely on EOF or Python cleanup.
+    script = """
+import secrets, sys
+from pathlib import Path
+from unittest.mock import Mock
+sys.path.insert(0, sys.argv[1])
+import run
+run.HERE = Path(sys.argv[2])
+assert 'https://' not in (run.HERE / 'openai.mld').read_text()
+store = Mock()
+value = secrets.token_urlsafe()
+store.load.return_value = {'active': 'original', 'accounts': {'original': {'access_token': value}}}
+store.has_login.return_value = True
+store.access_token.return_value = value
+run.auth.Store = lambda: store
+sys.argv = ['run.py', '--chat']
+sys.exit(run.main())
+"""
+    output = tmp_path / "answers"
+    cmd = [sys.executable, "-I", "-c", script, str(Path(run.__file__).parent), str(run.HERE)]
+    with output.open("wb") as out, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out) as proc:
+        try:
+            proc.stdin.write(b"First?\nSecond?\nThird?\n")
+            proc.stdin.flush()
+            deadline = time.monotonic() + 15
+            while b"Three." not in output.read_bytes() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert output.read_text().splitlines() == ["One.", "Two.", "Three."]
+            assert proc.poll() is None
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = fakes.transcript(directory)
+    (directory / "transcript.json").unlink()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Fourth?"])
+    assert run.main() == 0
+    assert fakes.transcript(directory)[:len(before)] == before
+    assert len(server.requests) == 5 and fakes.meta(directory)["tool_calls"] == 1
+
+
+def test_interrupted_tool_not_reintroduced_on_later_replay(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source='show "one"')], [fakes.call("mlld", 2, source='show "two"')],
+                     [fakes.say("Resumed.")]]
+    marker = tmp_path / "workspace" / "output"
+
+    def tool(self, args, number):
+        if self.meta["turn"] == 1:
+            return "First finished."
+        marker.write_text("interrupted")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    assert chat(monkeypatch, "Do both.\n") == 130
+    assert "scripts may have made changes" in capsys.readouterr().err
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert marker.read_text() == "interrupted"
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review the changes."])
+    assert run.main() == 0
+    assert "call_mlld_2" not in json.dumps(server.requests[-1])
+    assert "call_mlld_2" in json.dumps(history_events(directory))
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)

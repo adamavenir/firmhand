@@ -20,6 +20,10 @@ limit). Only the fixed chat question gets an answer, never a guard or policy rev
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
 ends the run. The driver restarts on credential refresh, not between prompts.
 
+Ctrl-C during a request or tool exits with status 130. An interrupted script may already have changed files.
+Inspect the workspace before continuing. Replay only includes completed checkpoints, never a partial batch of
+calls. A session that stopped before its first checkpoint has no completed turn to resume.
+
 The launcher uses the active subscription from the original Firmhand login. It shares the OAuth refresh lock and
 credential store because refresh tokens rotate. **Do not copy auth.json.** Run `firmhand login` in the original
 installation if needed. There is no API-key fallback. Separate settings and sessions live in `~/.firmhand-next`;
