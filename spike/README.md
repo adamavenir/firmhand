@@ -5,6 +5,7 @@ From the `next` worktree, with Python 3.10+ and mlld 2.2 on PATH:
 ```sh
 python3 -I spike/run.py --check
 python3 -I spike/run.py -p "Read README.md and summarize this project."
+python3 -I spike/run.py --sessions
 python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 ```
 
@@ -57,7 +58,8 @@ model output and Python returns just the tool results and harness notes. A mid-t
 update is outstanding at a time.
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
-The launcher prints the session ID on stderr. Run `--resume SESSION -p "..."` from the original directory to
+The launcher prints the session ID on stderr. `--sessions` lists IDs, turns and status for the current working
+folder, most recently updated first. It reads local metadata only, without a login or conversation text. Run `--resume SESSION -p "..."` from the original directory to
 continue the latest completed turn. Resume verifies the tape, restores context (even without `transcript.json`),
 accepts edits to the working copy, and keeps the same cache ID, cumulative usage and turn numbering. It does not
 rerun tools or restore files. Keep the session metadata and image snapshots alongside the tape.

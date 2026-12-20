@@ -247,8 +247,11 @@ class Spike(agent.Agent):
             return "error", str(exc)
 
 
+SESSION_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}")
+
+
 def session_directory(name):
-    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}", name):
+    if not SESSION_ID.fullmatch(name):
         raise Stop("Unknown session ID")
     directory = Path.home() / ".firmhand-next" / "sessions" / name
     if directory.is_symlink() or not directory.is_dir():
@@ -256,11 +259,33 @@ def session_directory(name):
     return directory
 
 
+def list_sessions(binary):
+    root = Path.home() / ".firmhand-next" / "sessions"
+    if not root.is_dir():
+        return []
+    candidates = []
+    for directory in root.iterdir():
+        if directory.is_symlink() or not SESSION_ID.fullmatch(directory.name):
+            continue
+        meta = directory / ".state" / "meta.json"
+        with contextlib.suppress(OSError):
+            candidates.append((meta.stat().st_mtime_ns, directory.name))
+    if not candidates:
+        return []
+    ids = [name for _, name in sorted(candidates, reverse=True)]
+    with contextlib.closing(History(binary, root)) as reader:
+        script = (HERE / "sessions.mld").read_text(encoding="utf-8")
+        result = reader.request("process", script=script, filePath=str(root / "sessions.mld"),
+                                payload={"ids": ids, "cwd": str(Path.cwd())}, tape=False)
+        return json.loads(result["output"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
+    mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
     parser.add_argument("--resume", metavar="SESSION", help="continue a session with a new -p message")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
@@ -272,6 +297,9 @@ def main():
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary:
         raise Stop("mlld is not installed")
+    if args.sessions:
+        print(json.dumps(list_sessions(binary), indent=2))
+        return 0
     if args.history is not None:
         directory = session_directory(args.history)
         with contextlib.closing(History(binary, directory)) as history:

@@ -1,0 +1,15 @@
+>> Read only metadata. The host supplies local directory names in last-updated order.
+exe @lookup(id, cwd) = [
+  let @info = <@id/session.json>
+  if @info.cwd != @cwd || @info.id != @id [ => null ]
+  let @meta = <@id/.state/meta.json>
+  if !@meta.turn.isNumber() || @meta.turn < 1 [ => null ]
+  => { id: @id, turn: @meta.turn, status: @meta.status }
+]
+
+const @sessions = for @id in @input.sdk.ids [
+  let @row = try @lookup(@id, @input.sdk.cwd)
+  if !@row.ok || !@row.value => skip
+  => @row.value
+]
+=> @sessions

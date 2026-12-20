@@ -28,6 +28,7 @@ def launch(tmp_path, monkeypatch):
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
     shutil.copy(run.HERE / "history.mld", root)
+    shutil.copy(run.HERE / "sessions.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
     shutil.copy(run.HERE / "usage.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
@@ -899,3 +900,28 @@ def test_resume_does_not_reintroduce_failed_followup(launch, tmp_path, monkeypat
     monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
     assert run.main() == 0
     assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)
+
+
+def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    server.script = [[fakes.say("Private answer.")]]
+    assert run.main() == 0
+    capsys.readouterr()
+    root = tmp_path / ".firmhand-next" / "sessions"
+    directory, = root.iterdir()
+    (directory / "transcript.json").unlink()
+    (root / "20000101-100000-123456").symlink_to(directory, target_is_directory=True)
+    damaged = root / "20000101-100001-123456"
+    (damaged / ".state").mkdir(parents=True)
+    (damaged / ".state" / "meta.json").write_text("not valid")
+    (damaged / "session.json").write_text(json.dumps({"cwd": os.getcwd(), "id": damaged.name}))
+    store.reset_mock()
+    store.has_login.return_value = False
+    monkeypatch.setattr(sys, "argv", ["run.py", "--sessions"])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out) == [{"id": directory.name, "turn": 1, "status": "done"}]
+    monkeypatch.chdir(tmp_path)
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out) == []
+    store.has_login.assert_not_called()
+    assert len(server.requests) == 1
