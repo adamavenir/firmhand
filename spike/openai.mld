@@ -8,24 +8,29 @@ secret @subscription = {
 exe @event(block, index) = [
   let @lines = @block.split("\n")
   let @data = @lines.filter(@item.startsWith("data:")).map(@item.slice(5).trim()).join("\n")
-  if !@data || @data == "[DONE]" [ => null ]
-  let @value = @data | @parse.strict
-  let @name = @lines.find(@item.startsWith("event:"))
-  => { ...@value, index: @index, type: @value.type ?? (@name ?? "").slice(6).trim() }
+  if @data.trim() == "[DONE]" [ => { type: "[DONE]", index: @index } ]
+  if !@data [ => null ]
+  let @parsed = try @data | @parse.strict
+  if !@parsed.ok || @typeof(@parsed.value) != "object" [ => null ]
+  let @name = @lines.reverse().find(@item.startsWith("event:"))
+  let @kind = @parsed.value.type ? @parsed.value.type : (@name ?? "").slice(6).trim()
+  => { ...@parsed.value, index: @index, type: @kind }
 ]
 
 exe @assemble(body) = [
   if @body.isObject() [ => @body ]
   let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
   let @events = for @block in @blocks => @event(@block, @mx.for.index)
-  let @terminal = ["response.completed", "response.incomplete", "response.failed", "error"]
+  let @terminal = ["response.completed", "response.incomplete", "response.failed", "error", "[DONE]"]
   let @done = @events.find(@item && @terminal.includes(@item.type))
-  if !@done [ => { status: "interrupted" } ]
+  if !@done || @done.type == "[DONE]" [ => { status: "interrupted" } ]
   if @done.type == "error" || @done.type == "response.failed" [ => { status: "failed" } ]
-  >> Stop at the first terminal event; trailing frames must never start a tool.
-  let @items = @events.slice(0, @done.index).filter(@item && @item.type == "response.output_item.done")
-  let @ordered = @items.sortBy(@item.output_index ?? 0).map(@item.item)
-  => { ...@done.response, output: @ordered.length ? @ordered : @done.response.output }
+  >> Only finalized output before the first terminal event may supply calls or encrypted reasoning.
+  let @items = @events.slice(0, @done.index)
+    .filter(@item && @item.type == "response.output_item.done" && @typeof(@item.item) == "object")
+  if !@items [ => @done.response ?? { status: "interrupted" } ]
+  let @indexed = for @frame in @items => { pos: (@frame.output_index ?? @mx.for.index) * 1, value: @frame.item }
+  => { ...@done.response, output: @indexed.sortBy(@item.pos).map(@item.value) }
 ]
 
 exe @replayable(entry) = [

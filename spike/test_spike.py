@@ -414,3 +414,43 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
     notes = fakes.developer_texts(fakes.transcript(directory))
     assert "total in 2,001 (cached 1,800) out 100" in notes[1]
     assert (" | $" in notes[-1]) == bool(rates)
+
+
+def test_native_stream_matches_python(provider_call):
+    def frame(kind, **fields):
+        return f"event: {kind}\r\ndata: {json.dumps(fields)}\r\n\r\n"
+
+    item = "response.output_item.done"
+    reply = {"status": "completed", "usage": {"input_tokens": 1}, "output": [fakes.say("fallback")]}
+    terminal = frame("response.completed", response=reply)
+    stream = (
+        ": heartbeat\r\n\r\ndata: not json\r\n\r\n"
+        + frame(item, item=None)
+        + frame(item, item=fakes.say("last"), output_index="10")
+        + frame(item, item=fakes.say("middle"))
+        + frame(item, item=fakes.say("first"), output_index=0)
+        + frame("response.output_item.added", item=fakes.call("mlld", 1, source="show 1"))
+        + terminal + frame(item, item=fakes.call("mlld", 2, source="show 2"))
+    )
+    for body in [stream, terminal, terminal.replace(', "output":', ',\r\ndata: "output":').strip()]:
+        expected = run.providers.read_stream(body.encode().splitlines(keepends=True))
+        assert provider_call("assemble", body=body) == expected
+
+
+def test_early_done_marker_never_dispatches_later_calls(launch, monkeypatch):
+    server, _ = launch
+    execute = Mock(side_effect=AssertionError("tool after end of stream"))
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+
+    def send(handler, events):
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b"data: [DONE]\n\n")
+        for event in events:
+            handler.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    assert run.main() == 1
+    execute.assert_not_called()
+    assert len(server.requests) == 1
