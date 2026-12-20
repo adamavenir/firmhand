@@ -8,21 +8,28 @@ state external .untrusted @bridge = { batch: object?, ack: object }
 
 const @cfg = @input.sdk
 const @result = loop(endless) [
-  let @turn = @mx.loop.iteration
-  if @turn > @cfg.limit => done { status: "limit" }
-  let @items = @input.items ?? @cfg.items
+  let @turn = (@cfg.checkpoint.offset ?? 0) + @mx.loop.iteration
+  let @attempt = @turn + (@cfg.checkpoint ? 1 : 0)
+  if @attempt > @cfg.limit => done { status: "limit" }
+  let @prior = @input ?? @cfg.checkpoint
+  let @items = @prior.items ?? @cfg.items
   let @reply = @complete(@cfg, @items)
+  >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
+  if @reply.status == "failed" && @reply.http == 401 && !@cfg.checkpoint && @attempt < @cfg.limit [
+    let @saved = { offset: @turn - 1, totals: @prior.totals, blanks: @prior.blanks }
+    done { status: "refresh", checkpoint: @saved }
+  ]
   if @reply.status != "completed" && @reply.status != "incomplete" => done @reply
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
-  let @usage = @account(@input.totals, @tokens, @cfg, @reply.usage.cost_usd)
+  let @usage = @account(@prior.totals, @tokens, @cfg, @reply.usage.cost_usd)
   let @calls = for @call in @response.calls [
     let @prepared = @prepareTool(@call)
     => { result: @toolResult(@call.call_id), ...@prepared }
   ]
   let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
   let @empty = !@unfinished && @response.reply.refusal == null && @response.answer.trim().length == 0
-  let @blanks = @empty ? (@input.blanks ?? 0) + 1 : 0
+  let @blanks = @empty ? (@prior.blanks ?? 0) + 1 : 0
   >> An empty completion still costs tokens, but its reasoning must not change the next request.
   let @output = @response.reply.output
   let @kept = @empty ? @output.filter(@item.role == "user") : @output

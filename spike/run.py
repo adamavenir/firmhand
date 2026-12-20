@@ -100,7 +100,7 @@ class Spike(agent.Agent):
     def transcript(self):
         return imagefiles.outgoing(self, self.provider.name)
 
-    def drive(self, live):
+    def drive(self, live, checkpoint):
         def receive(frame):
             if frame["type"] != "state:write":
                 return
@@ -112,14 +112,17 @@ class Spike(agent.Agent):
                 if "error" in updated:
                     raise Stop("Cannot deliver tool results to agent.mld")
 
-        payload = {**self.settings(), "items": self.transcript()}
+        payload = {**self.settings(), "items": self.transcript(), "checkpoint": checkpoint}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False)
         frame = req.wait(3600, receive)
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
-        result = json.loads(frame["result"]["output"])
+        return json.loads(frame["result"]["output"])
+
+    @staticmethod
+    def answer(result):
         if result["status"] == "empty":
             raise Stop("The model returned no text or tool calls in 3 consecutive responses; no final answer received")
         if result["status"] == "usage_limit":
@@ -128,6 +131,8 @@ class Spike(agent.Agent):
             raise Stop("The conversation no longer fits the context window.")
         if result["status"] == "rate_limit":
             raise Stop("ChatGPT rate limit reached. Try again later.")
+        if result.get("http") == 401:
+            raise Stop("ChatGPT rejected the login. Run `firmhand login` in the original installation.")
         if result.get("http"):
             raise Stop(f"ChatGPT request failed (HTTP {result['http']})")
         if result["status"] == "interrupted":
@@ -137,15 +142,31 @@ class Spike(agent.Agent):
         return result["answer"]
 
     def run_turn(self, interactive=False):
-        # This process runs packaged code only. Never add its credential to os.environ, the tool process or the RPC.
-        env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": self.store.access_token()}
+        # Never add the credential to os.environ, the workspace process or the RPC.
         self.meta["auth"] = "chatgpt"
-        live = mlldlive.LiveMlld([self.cfg["mlld_bin"], "serve", "live", "--stdio"], str(HERE), env, os.devnull)
-        with contextlib.closing(live):
-            try:
-                return "done", self.drive(live)
-            except Stop as exc:
-                return "error", str(exc)
+        account = self.store.load().get("active")
+        argv = [self.cfg["mlld_bin"], "serve", "live", "--stdio"]
+        checkpoint = None
+        try:
+            while True:
+                if checkpoint is None:
+                    access = self.store.access_token()
+                else:
+                    if self.store.load().get("active") != account or not self.store.has_login():
+                        raise Stop("ChatGPT login changed during the session; stopped before retrying.")
+                    access = self.store.access_token(force_refresh=True)
+                if self.store.load().get("active") != account:
+                    raise Stop("ChatGPT login changed during the session; stopped before sending.")
+                env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": access}
+                with contextlib.closing(mlldlive.LiveMlld(argv, str(HERE), env, os.devnull)) as live:
+                    result = self.drive(live, checkpoint)
+                if result["status"] != "refresh" or checkpoint is not None:
+                    return "done", self.answer(result)
+                checkpoint = result["checkpoint"]
+        except auth.AuthError:
+            return "error", "Could not refresh ChatGPT login. Check the connection or run `firmhand login`."
+        except Stop as exc:
+            return "error", str(exc)
 
 
 def main():

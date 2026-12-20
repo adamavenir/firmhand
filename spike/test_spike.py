@@ -44,7 +44,8 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run.py", "-p", "Compute a number."])
     store = Mock()
     store.has_login.return_value = True
-    store.access_token.side_effect = lambda: secrets.token_urlsafe()
+    store.load.return_value = {"active": "original"}
+    store.access_token.side_effect = lambda **kwargs: secrets.token_urlsafe()
     monkeypatch.setattr(run.auth, "Store", Mock(return_value=store))
     try:
         yield server, store
@@ -556,6 +557,76 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
     assert len(server.requests) == 1
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert expected in fakes.meta(directory)["finish_summary"]
+    out, err = capsys.readouterr()
+    assert marker not in out + err
+    assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+
+
+def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
+    server, store = launch
+    original = fakes.send_sse
+    execute = Mock(return_value="tool result")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+
+    def send(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 401, {"error": {"code": "expired"}})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Finished.")]]
+    assert run.main() == 0
+    execute.assert_called_once()
+    assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
+    assert store.access_token.call_count == 2
+    store.access_token.assert_called_with(force_refresh=True)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["turn"] == meta["model_calls"] == 2
+    assert meta["input_tokens"] == 2002 and meta["tool_calls"] == 1
+    assert len(fakes.developer_texts(fakes.transcript(directory))) == 2
+
+
+@pytest.mark.parametrize("change", ["repeat", "switch", "blanks", "limit"])
+def test_refresh_is_bounded(launch, tmp_path, monkeypatch, change):
+    server, store = launch
+    original = fakes.send_sse
+    if change == "limit":
+        settings = run.Spike.settings
+        monkeypatch.setattr(run.Spike, "settings", lambda self: {**settings(self), "limit": 1})
+
+    def send(handler, events):
+        if change == "switch":
+            store.load.return_value = {"active": "another"}
+        if change == "blanks" and len(server.requests) != 3:
+            return original(handler, events)
+        fakes.send_json(handler, 401, {"error": "expired"})
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[], [], [], [], [fakes.say("Not reached")]]
+    assert run.main() == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    message = fakes.meta(directory)["finish_summary"]
+    if change == "blanks":
+        assert len(server.requests) == 4 and "3 consecutive responses" in message
+    elif change == "repeat":
+        assert len(server.requests) == 2 and "firmhand login" in message
+    else:
+        assert len(server.requests) == 1
+        store.access_token.assert_called_once_with()
+        if change == "switch":
+            assert "login changed" in message
+
+
+def test_refresh_error_does_not_persist_auth_details(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    marker = "untrusted refresh error"
+    store.access_token.side_effect = [secrets.token_urlsafe(), run.auth.AuthError(marker)]
+    monkeypatch.setattr(fakes, "send_sse", lambda handler, events: fakes.send_json(handler, 401, {}))
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert "firmhand login" in fakes.meta(directory)["finish_summary"]
     out, err = capsys.readouterr()
     assert marker not in out + err
     assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())

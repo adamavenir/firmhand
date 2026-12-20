@@ -28,16 +28,18 @@ installation if needed. There is no API-key fallback. Separate settings and sess
   from all files readable by your account. The driver requests no run tape.
 
 Each model turn produces one state write with usage, transcript items and the ordered batch of validated calls.
-Python sends the settings and starting transcript once. On each non-final turn, mlld appends the model output
-and Python returns just the tool results and harness notes. A mid-turn edit or a new user message (which can
-contain local images) replaces the live history with the saved version expanded for the provider. Only one update
-is outstanding at a time.
+Python sends the settings and starting transcript once per driver. On each non-final turn, mlld appends the
+model output and Python returns just the tool results and harness notes. A mid-turn edit or a new user message
+(which can contain local images) replaces the live history with the saved version expanded for the provider. Only one
+update is outstanding at a time.
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
 The spike starts a new session per invocation (20 requests maximum). A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
-No resume, live steering, compaction, or automatic retry on HTTP errors.
-Credentials are refreshed if necessary at startup, not mid-run. The original CLI is unchanged.
+On HTTP 401, mlld can request one credential refresh per invocation. The host checks for an account change,
+refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
+rejected request counts toward the cap. This does not rerun completed tools. Other HTTP errors stop the run.
+There is no cross-invocation resume, live steering or automatic compaction. The original CLI is unchanged.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
 to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.
