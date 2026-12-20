@@ -4,6 +4,7 @@ import os
 import secrets
 import shutil
 import sys
+import time
 import uuid
 from unittest.mock import Mock
 
@@ -409,13 +410,14 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     meta = fakes.meta(directory)
     for key in ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens", "cache_write_tokens",
-                "model_calls", "last_context_tokens", "model_latency_s", "cost_known", "cost_usd"):
+                "model_calls", "last_context_tokens", "cost_known", "cost_usd"):
         assert meta[key] == reference.meta[key], key
 
     def calls(folder):
         journal = (folder / "log" / "journal.jsonl").read_text().splitlines()
         rows = [json.loads(line) for line in journal]
-        return [{k: v for k, v in r.items() if k != "ts"} for r in rows if r["kind"] == "model_call"]
+        return [{k: v for k, v in r.items() if k not in ("ts", "latency_s")} for r in rows
+                if r["kind"] == "model_call"]
 
     assert calls(directory) == calls(reference.h)
     notes = fakes.developer_texts(fakes.transcript(directory))
@@ -495,3 +497,23 @@ def test_three_empty_replies_stop_and_keep_new_user_message(launch, tmp_path):
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert fakes.transcript(directory) == server.requests[1]["input"]
     assert "3 consecutive responses" in fakes.meta(directory)["finish_summary"]
+
+
+def test_http_latency_measured_locally(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        frames = list(events)
+        frames[-1]["response"]["_latency_s"] = 9999
+        time.sleep(0.15)
+        original(handler, frames)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("Ready.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    latency = fakes.meta(directory)["model_latency_s"]
+    assert 0.1 <= latency < 9999
+    rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
+    assert [row["latency_s"] for row in rows if row["kind"] == "model_call"] == [latency]

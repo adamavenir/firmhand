@@ -145,9 +145,13 @@ exe @complete(cfg, items) = [
   let @headers = @cfg.prompt_cache_key ? { ...@base, session_id: @id } : @base
   let @options = { method: "POST", headers: @headers, body: @body(@cfg, @items) }
   let @url = "https://api.openai.com/v1/responses"
+  let @start = @now.parseTime()
   let @r = @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
+  let @end = @now.parseTime()
   if !@r.ok [ => { status: "http_error", code: @r.status } ]
-  => @assemble(@r.body)
+  let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
+  let @reply = @assemble(@r.body)
+  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
 export { @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }
