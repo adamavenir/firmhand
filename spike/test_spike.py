@@ -1126,12 +1126,15 @@ def chat(monkeypatch, lines, *args):
 def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeypatch, capsys):
     server, store = launch
     executions = []
+    answers = []
     request = run.mlldlive.LiveMlld.request
 
     def record(self, method, **params):
         req = request(self, method, **params)
         if method == "execute" and params.get("filepath", "").endswith("agent.mld"):
             executions.append(req.proc)
+        if method == "ask:answer":
+            answers.append(params.get("text", params.get("chosen")))
         return req
 
     monkeypatch.setattr(run.mlldlive.LiveMlld, "request", record)
@@ -1145,9 +1148,9 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     assert len(executions) == 1 and executions[0].poll() is not None
     store.access_token.assert_called_once()
     assert len(server.requests) == 5
-    assert [u["turn"] for u in updates] == [1, 2, 3, 4, 5]
-    assert updates[-1] == {"turn": 5, "stop": True}
-    assert [u["append"][-1]["content"][0]["text"] for u in updates[1:4:2]] == ["Second?", "Third?"]
+    assert [u["turn"] for u in updates] == [1, 2, 3, 4]
+    assert answers == ["Second?", "Third?", "1"]
+    assert all(len(u["append"]) == 1 for u in updates[1:4:2])
     assert all("replace" not in u for u in updates)
     items = server.requests[-1]["input"]
     users = [i["content"][0]["text"] for i in items if i.get("role") == "user"]
@@ -1202,7 +1205,7 @@ def test_chat_edits_while_waiting_apply_once(launch, tmp_path, monkeypatch, upda
 
     monkeypatch.setattr(run, "read_prompt", edit)
     assert chat(monkeypatch, "One\nTwo\nThree\n") == 0
-    assert [set(u) for u in updates] == [{"turn", "replace"}, {"turn", "append"}, {"turn", "stop"}]
+    assert [set(u) for u in updates] == [{"turn", "replace"}, {"turn", "append"}]
     assert len(server.requests[1]["input"]) == 1
     assert server.requests[1]["input"][0]["content"][0]["text"] == "Two"
     assert "Forget me." not in json.dumps(server.requests[2])
@@ -1235,3 +1238,24 @@ def test_chat_eof_before_first_message(launch, tmp_path, monkeypatch):
     assert not (tmp_path / ".firmhand-next" / "sessions").exists()
     assert not server.requests
     store.access_token.assert_not_called()
+
+
+def test_chat_text_cannot_select_a_menu_option(launch, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.say("Next.")]] * 3
+    assert chat(monkeypatch, "Hello\n1\nEnd chat\n") == 0
+    assert capsys.readouterr().out.splitlines() == ["Next."] * 3
+    assert [r["input"][-1]["content"][0]["text"] for r in server.requests[1:]] == ["1", "End chat"]
+
+
+@pytest.mark.parametrize("source", ["guard", "policy", "activation", "person"])
+def test_chat_rejects_other_asks_before_reading_input(launch, tmp_path, source):
+    _, store = launch
+    worker = run.Spike(tmp_path / "session", store)
+    worker.next_prompt = Mock(side_effect=AssertionError("prompted for unrelated input"))
+    ask = {"source": source, "menu": "developer", "freeText": True,
+           "question": [{"text": "Next message", "agentWritten": source == "person"}],
+           "options": [{"id": "1", "label": "End chat", "agentWritten": False}]}
+    with pytest.raises(run.Stop, match="Unexpected question"):
+        worker.prompt_reply(ask, ("Answer.", {"turn": 1}))
+    worker.next_prompt.assert_not_called()

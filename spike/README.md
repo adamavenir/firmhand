@@ -15,8 +15,9 @@ Run the launcher from a trusted installation. To work in another folder, invoke 
 
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
-after its checkpoint and keeps the same mlld execution waiting for another prompt. Ordinary follow-ups send just
-the new items over live stdio. A transcript edit replaces the context; restarting uses the tape. A provider error
+after its checkpoint. `agent.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
+limit). Only the fixed chat question gets an answer, never a guard or policy review. Ordinary follow-ups send
+only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
 ends the run. The driver restarts on credential refresh, not between prompts.
 
 The launcher uses the active subscription from the original Firmhand login. It shares the OAuth refresh lock and

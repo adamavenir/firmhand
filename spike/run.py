@@ -153,18 +153,8 @@ class Spike(agent.Agent):
         snapshot = self.items if replace or self.replace_pending else None
         self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history))
         self.replace_pending = False
-        if not batch["more"]:
-            if self.next_prompt is None or batch["empty"]:
-                return None
-            text = self.next_prompt(batch["answer"])
-            if text is None:
-                return {"turn": turn, "stop": True}
-            self.check_login()
-            self.load_transcript_if_edited(when="between turns")
-            self.replace_pending = self.edited_pending
-            self.history.user(text)
-            self.append_user(text)
-            replace = replace or self.edited_pending
+        if not batch["more"] and (self.next_prompt is None or batch["empty"]):
+            return None
         if replace:
             return {"turn": turn, "replace": self.transcript()}
         return {"turn": turn, "append": self.items[host_start:]}
@@ -193,6 +183,26 @@ class Spike(agent.Agent):
     def transcript(self):
         return imagefiles.outgoing(self, self.provider.name)
 
+    def prompt_reply(self, ask, pending):
+        # Never treat a review, permission request, or model-written question as the chat input channel.
+        if (not pending or ask.get("source") != "person" or ask.get("menu") != "developer" or not ask.get("freeText")
+                or ask.get("question") != [{"text": "Next message", "agentWritten": False}]
+                or ask.get("options") != [{"id": "1", "label": "End chat", "agentWritten": False}]):
+            raise Stop("Unexpected question from agent.mld")
+        answer, ack = pending
+        text = self.next_prompt(answer)
+        if text is None:
+            return None, {"chosen": "1"}
+        self.check_login()
+        self.load_transcript_if_edited(when="between turns")
+        self.replace_pending = self.edited_pending
+        self.history.user(text)
+        self.append_user(text)
+        if self.edited_pending:
+            # mlld appends the free-text answer itself after adopting the revised prefix.
+            ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
+        return ack, {"text": text}
+
     def drive(self, live, checkpoint):
         deadline = time.monotonic() + 3600
 
@@ -200,25 +210,42 @@ class Spike(agent.Agent):
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
+        pending = None
+
+        def update(ack):
+            updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
+            if "error" in updated:
+                raise Stop("Cannot deliver the updated context to agent.mld")
+
         def receive(frame):
-            nonlocal deadline
+            nonlocal deadline, pending
+            if frame["type"] == "guard_ask":
+                ask = frame["guard_ask"]
+                ack, reply = self.prompt_reply(ask, pending)
+                pending = None
+                if ack is not None:
+                    update(ack)
+                deadline = time.monotonic() + 3600
+                result = live.request("ask:answer", requestId=req.id, askId=ask["askId"], **reply).wait(10)
+                if "error" in result:
+                    raise Stop("Cannot deliver chat input to agent.mld")
+                return
             if frame["type"] != "state:write":
                 return
-            if frame["write"]["path"] != "batch":
+            if pending or frame["write"]["path"] != "batch":
                 raise Stop("Unexpected state write from agent.mld")
             batch = frame["write"]["value"]
             ack = self.accept(batch)
-            if not batch["more"]:
-                # Waiting at the prompt does not count against the next request budget.
-                deadline = time.monotonic() + 3600
             if ack is not None:
-                updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
-                if "error" in updated:
-                    raise Stop("Cannot deliver tool results to agent.mld")
+                if batch["more"]:
+                    update(ack)
+                else:
+                    pending = batch["answer"], ack
 
+        prompts = {"asks": "host", "askTimeoutMs": 86_400_000} if self.next_prompt else {}
         payload = {**self.settings(), "items": self.transcript(), "checkpoint": checkpoint}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
-                           state={"ack": {"turn": 0}}, tape=False)
+                           state={"ack": {"turn": 0}}, tape=False, **prompts)
         frame = req.wait(float("inf"), receive, check_timeout)
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.

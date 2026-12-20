@@ -6,6 +6,12 @@ import { @prepareTool } from "./tools.mld"
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = { batch: object?, ack: object }
 
+>> Wait for the next message without polling external state while the user is thinking.
+exe @prompt() = match ask "Next message" [
+  "End chat" => null
+  * => @mx.answer.text
+]
+
 const @cfg = @input.sdk
 const @result = loop(endless) [
   >> Turn and usage are session-wide. The request budget and login retry belong to one user prompt.
@@ -45,6 +51,8 @@ const @result = loop(endless) [
   if @response.reply.refusal != null => done { status: "refused" }
   if @blanks >= 3 => done { status: "empty" }
   if !@more && !@cfg.chat => done { status: "done", answer: @response.answer }
+  let @message = @more ? null : @prompt()
+  if !@more && @message == null => done { status: "done", answer: @response.answer }
   >> mlld 2.2 accepts a loop interval but does not sleep between iterations.
   let @ack = loop(endless) [
     let @current = @bridge.ack
@@ -52,9 +60,10 @@ const @result = loop(endless) [
     let @pause = run cmd { /bin/sleep 0.1 }
     continue
   ]
-  if @ack.stop => done { status: "done", answer: @response.answer }
   >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
-  let @next = @ack.replace ?? [...@items, ...@kept, ...@ack.append]
+  let @context = @ack.replace ?? [...@items, ...@kept, ...@ack.append]
+  let @user = { type: "message", role: "user", content: [{ type: "input_text", text: @message }] }
+  let @next = @more ? @context : [...@context, @user]
   if @empty [ let @delay = run cmd { /bin/sleep 0.2 } ]
   continue {
     items: @next, turn: @turn, totals: @usage.totals, blanks: @blanks,
