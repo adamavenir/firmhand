@@ -35,6 +35,17 @@ remain in the session directory. Refused output is not recorded. Tool results ma
 The tape is local and unsigned by default; treat it as private, untrusted data. Keep the entire session together.
 This tape is independent of workspace policy checks. A history write failure stops the run.
 
+To recover the working context as of a completed turn, use the session directory name from
+`~/.firmhand-next/sessions/` (omit `--turn` for the last completed turn):
+
+```sh
+python3 -I spike/run.py --history SESSION --turn 1 > recovered.json
+```
+
+This is offline. `history.mld` reads the native tape and returns `{turn, items}` without loading or modifying
+`transcript.json`, using login credentials, calling a model or rerunning tools. Only turns with a completed
+checkpoint can be recovered. To see something removed by an edit, select a turn from before that edit.
+
 Each model turn produces one state write with usage, transcript items and the ordered batch of validated calls.
 Python sends the settings and starting transcript once per driver. On each non-final turn, mlld appends the
 model output and Python returns just the tool results and harness notes. A mid-turn edit or a new user message

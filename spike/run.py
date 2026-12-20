@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -198,14 +199,29 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
+    mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
+    parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args()
+    if args.turn is not None and (not args.history or args.turn < 1):
+        parser.error("--turn requires --history and a positive turn number")
+    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
+    if not binary:
+        raise Stop("mlld is not installed")
+    if args.history is not None:
+        base = Path.home() / ".firmhand-next" / "sessions"
+        directory = base / args.history
+        if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}", args.history):
+            raise Stop("Unknown session ID")
+        if directory.is_symlink() or not directory.is_dir():
+            raise Stop("Unknown session ID")
+        with contextlib.closing(History(binary, directory)) as history:
+            script = (HERE / "history.mld").read_text(encoding="utf-8")
+            print(json.dumps(history.replay(script, args.turn), ensure_ascii=False, indent=2))
+        return 0
     # OAuth refresh tokens rotate. Both versions must use the same lock and the same atomic credential file.
     store = auth.Store()
     if not store.has_login():
         raise Stop("No ChatGPT subscription login. Run `firmhand login` in the original installation.")
-    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
-    if not binary:
-        raise Stop("mlld is not installed")
     if args.check:
         print("ChatGPT subscription login found; mlld available (offline check).")
         return 0
@@ -227,5 +243,5 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (Stop, auth.AuthError, OSError) as error:
+    except (Stop, HistoryError, auth.AuthError, OSError) as error:
         sys.exit(str(error))

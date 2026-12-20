@@ -27,6 +27,7 @@ def launch(tmp_path, monkeypatch):
     root = tmp_path / "driver"
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
+    shutil.copy(run.HERE / "history.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
     shutil.copy(run.HERE / "usage.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
@@ -716,3 +717,77 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     assert "private example output" not in json.dumps(events)
     assert ".secret" in next(e["payload"]["asserted_labels"] for e in events if e["type"] == "tool_result")
     assert all(b"private example output" not in p.read_bytes() for p in (directory / ".llm").rglob("*") if p.is_file())
+
+
+def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    snapshots = []
+    accept = run.Spike.accept
+
+    def remember(self, batch):
+        result = accept(self, batch)
+        snapshots.append(fakes.transcript(self.h))
+        return result
+
+    def tool(self, args, number):
+        if self.meta["turn"] == 2:
+            (self.h / "transcript.json").write_text('{"items": []}')
+        return "completed script"
+
+    monkeypatch.setattr(run.Spike, "accept", remember)
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    server.script = [[fakes.call("other", 1), fakes.call("mlld", 2, source="show 1")],
+                     [fakes.call("mlld", 3, source="show 2")], [fakes.say("Done.")]]
+    assert run.main() == 0
+    capsys.readouterr()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    store.reset_mock()
+    store.has_login.return_value = False
+    argv = ["run.py", "--history", directory.name]
+    for turn in (1, 2, 3, None):
+        monkeypatch.setattr(sys, "argv", argv + (["--turn", str(turn)] if turn else []))
+        assert run.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"turn": turn or 3, "items": snapshots[(turn or 3) - 1]}
+    monkeypatch.setattr(sys, "argv", argv + ["--turn", "4"])
+    with pytest.raises(run.HistoryError, match="No matching"):
+        run.main()
+    assert not (directory / "transcript.json").exists()
+    assert len(server.requests) == 3
+    store.has_login.assert_not_called()
+    store.access_token.assert_not_called()
+
+
+def test_history_rejects_corrupt_tape_and_ignores_unfinished_turn(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.call("other", 1)], [fakes.say("Interrupted.")]]
+    checkpoint = run.History.checkpoint
+
+    def interrupted(self, batch, *args):
+        if batch["turn"] == 2:
+            raise run.HistoryError("interrupted")
+        checkpoint(self, batch, *args)
+
+    monkeypatch.setattr(run.History, "checkpoint", interrupted)
+    assert run.main() == 1
+    capsys.readouterr()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["turn"] == 1 and "Interrupted." not in json.dumps(output)
+    tape, = (directory / ".llm" / "tapes" / "history").glob("*.tape.jsonl")
+    original = tape.read_bytes()
+    damaged = original.replace(b"Compute a number.", b"Something else.")
+    assert original != damaged
+    tape.write_bytes(damaged)
+    with pytest.raises(run.HistoryError):
+        run.main()
+    assert not capsys.readouterr().out
+
+
+def test_history_only_accepts_local_session_ids(launch, monkeypatch):
+    for value in ("..", ".", "", "old/session", "/tmp", "../20261218-150758-abcdef"):
+        monkeypatch.setattr(sys, "argv", ["run.py", "--history", value])
+        with pytest.raises(run.Stop, match="Unknown session"):
+            run.main()

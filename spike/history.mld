@@ -1,0 +1,42 @@
+>> Rebuild a committed working context. Never execute recorded tools or trust edits as host events.
+tape @history = { name: "history" }
+
+exe @items(event, replies) = [
+  let @entry = @event.payload
+  if @event.type == "message" [
+    => [{ type: "message", role: "user", content: [{ type: "input_text", text: @entry.text }] }]
+  ]
+  if @event.type == "assistant_turn" [
+    let @message = @replies[@entry.turn_id].payload.message
+    => @message | @parse.strict
+  ]
+  if @event.type == "tool_result" || @event.type == "tool_failed" [
+    let @text = @event.type == "tool_failed" ? @entry.error : @entry.raw_value.data
+    => [{ type: "function_call_output", call_id: @entry.tool_use_id, output: @text }]
+  ]
+  if @event.type == "firmhand.context" [ => @entry.data.notes ]
+  => []
+]
+
+exe @restore(session, turn) = [
+  let @query = { host: "firmhand", session: @session }
+  let @marks = @history.select({ ...@query, type: "firmhand.context" })
+  let @end = @turn == null ? @marks.at(-1) : @marks.find(@item.payload.data.turn == @turn)
+  if !@end [ => { status: "missing" } ]
+  let @through = `${@end.session_id}/${@end.id}`
+  let @conversation = @history.conversation({ ...@query, conversation: "main", through: @through })
+  let @replies = @conversation.events.filter(@item.type == "assistant_turn")
+  >> A replacement already includes its own turn and all the notes for it.
+  let @edits = @marks.filter(@item.payload.data.turn <= @end.payload.data.turn)
+    .filter(@item.payload.data.replace != null)
+  let @base = @edits.length > 0 ? @edits.at(-1) : null
+  if @base && @base.id == @end.id [ => { turn: @end.payload.data.turn, items: @end.payload.data.replace } ]
+  let @range = { ...@query, before: @through, "after"?: @base ? `${@base.session_id}/${@base.id}` : null }
+  let @events = @history.select(@range)
+  let @parts = for @event in @events => @items(@event, @replies)
+  let @prefix = @base.payload.data.replace ?? []
+  => { turn: @end.payload.data.turn, items: [...@prefix, ...@parts.flat(), ...@end.payload.data.notes] }
+]
+
+const @result = @restore(@input.sdk.session, @input.sdk.turn)
+=> @result

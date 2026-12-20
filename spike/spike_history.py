@@ -81,3 +81,16 @@ class History:
                 for item in replacement
             ]
         self.record(kind="event", type="firmhand.context", data=data)
+
+    def replay(self, script, turn):
+        checked = self.request("tape:verify", name="history", host="firmhand", session=self.session,
+                               basePath=str(self.directory))
+        if not checked.get("verified") or not checked.get("files"):
+            raise HistoryError("Missing or invalid session tape")
+        # Only the packaged script is executable. The virtual path resolves the tape within this session.
+        result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
+                              payload={"session": self.session, "turn": turn}, tape=False)
+        data = json.loads(result["output"])
+        if data.get("status") == "missing":
+            raise HistoryError("No matching completed turn in this session")
+        return data
