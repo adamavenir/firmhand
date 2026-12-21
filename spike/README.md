@@ -100,6 +100,9 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
 - `usage.mld` tracks session token totals and prices each request using the configured rates or reported cost.
+- `recording.mld` constructs user, assistant, tool and checkpoint records for `history.mld` to replay.
+  `spike_history.py` withholds protected values before calling the packaged module with `noEffects` in the
+  credential-free history process. Only the host writes the returned batch, in one `tape:record` operation.
 - `run.py` mirrors the transcript to disk, records the journal and handles OAuth, images and workspace execution.
   The trusted driver and workspace use separate live processes. Only the driver gets the access credential.
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
@@ -183,7 +186,7 @@ gets up to two retries, counting usage but not adding blank messages. Refusals a
 On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
 rejected request counts toward the cap. This does not rerun completed tools. Other HTTP errors stop the run.
-There is no automatic compaction. The original CLI is unchanged.
+There is no automatic compaction.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
 to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.

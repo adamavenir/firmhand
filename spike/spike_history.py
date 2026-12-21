@@ -1,11 +1,14 @@
 """Host side of the private conversation tape, separate from workspace policy checks."""
 from __future__ import annotations
 
-import contextlib
 import json
 import os
+from pathlib import Path
 
 from firmhand.runtime import mlldlive
+
+
+RECORDING = Path(__file__).resolve().with_name("recording.mld")
 
 
 class HistoryError(Exception):
@@ -20,7 +23,6 @@ class History:
                                       {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}, os.devnull)
         self.tape = None
         self.withheld = set()
-        self.pending = None
 
     def request(self, method, **params):
         try:
@@ -40,7 +42,7 @@ class History:
             self.user(text)
 
     def user(self, text):
-        self.record(kind="user", conversation="main", text=text)
+        self.write("userRecord", text=text)
 
     def close(self):
         try:
@@ -49,32 +51,19 @@ class History:
         finally:
             self.live.close()
 
-    @contextlib.contextmanager
-    def atomic(self):
-        if self.pending is not None:
-            raise HistoryError("Nested history writes")
-        self.pending = []
-        try:
-            yield
-            self.request("tape:record", tape=self.tape, records=self.pending)
-        finally:
-            self.pending = None
+    def write(self, function, **args):
+        # Never resolve executable code relative to the session directory. The same pure module serves every turn.
+        response = self.request("call", module=str(RECORDING), function=function, args=args, noEffects=True)
+        records = response.get("value")
+        if not isinstance(records, list) or not records:
+            raise HistoryError("Missing conversation records")
+        self.record(records)
 
-    def record(self, **fields):
-        if self.pending is not None:
-            self.pending.append(fields)
-        else:
-            self.request("tape:record", tape=self.tape, **fields)
-
-    def assistant(self, batch, model):
-        reply = batch["reply"]
-        self.record(kind="assistant", conversation="main", model=reply.get("model") or model,
-                    message=json.dumps(reply["output"], ensure_ascii=False), toolUseIds=batch["calls"],
-                    stopReason=reply["status"])
+    def record(self, records):
+        self.request("tape:record", tape=self.tape, records=records)
 
     def call(self, call):
-        self.record(kind="tool_call", tool=mlldlive.HostSession.TOOL, toolUseId=call["result"]["call_id"],
-                    args=call.get("args", {}))
+        self.write("callRecord", call=call)
 
     def result(self, item, failed, security):
         key = item["call_id"]
@@ -82,28 +71,23 @@ class History:
         for flag in ("secret", "influenced", "untrusted"):
             if security.get(flag) and f".{flag}" not in labels:
                 labels.append(f".{flag}")
+        if key in self.withheld and ".secret" not in labels:
+            labels.append(".secret")
         if ".secret" in labels:
             self.withheld.add(key)
-            fields = {}
-        elif failed:
-            fields = {"outcome": "failed", "error": item["output"]}
-        else:
-            fields = {"value": item["output"]}
-        self.record(kind="tool_result", tool=mlldlive.HostSession.TOOL, toolUseId=key, labels=labels, **fields)
+        # Withhold before the module call, not just before the tape write.
+        self.write("resultRecord", id=key, labels=labels, failed=failed,
+                   output=None if key in self.withheld else item["output"])
 
-    def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False):
-        data = {"turn": batch["turn"], "usage": batch["usage"], "notes": notes, "account_tag": account_tag}
+    def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False, model=None):
         if replacement is not None:
-            # A snapshot must not put previously withheld results back onto the tape.
-            data["replace"] = [
+            replacement = [
                 {**item, "output": "[withheld: secret]"}
                 if item.get("type") == "function_call_output" and item.get("call_id") in self.withheld else item
                 for item in replacement
             ]
-        if pending:
-            data["ids"] = batch["calls"]
-            data["output_count"] = len(batch["reply"]["output"])
-        self.record(kind="event", type="firmhand.batch" if pending else "firmhand.context", data=data)
+        self.write("checkpoint", batch=batch, model=model, notes=notes, replacement=replacement,
+                   account=account_tag, pending=pending)
 
     def replay(self, script, turn, *, branch=None, recover=False, timeline=False):
         checked = self.request("tape:verify", name="history", host="firmhand", session=self.session,

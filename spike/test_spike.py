@@ -733,6 +733,36 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
     ]
 
 
+def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
+    # Only the installed module can construct records, even with a same-named file in the session.
+    (tmp_path / "recording.mld").write_text('bail "not trusted"')
+    writes = []
+    tool = run.mlldlive.HostSession.TOOL
+    output = [{"type": "reasoning", "summary": []}, {"text": 'café\n"hello"', "extra": None}]
+    batch = {"turn": 3, "usage": {"cost": None}, "calls": ["id"],
+             "reply": {"status": "incomplete", "output": output}}
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        monkeypatch.setattr(history, "record", writes.append)
+        history.user("hello")
+        history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
+        history.call({"result": {"call_id": "id"}})
+        history.result({"call_id": "id", "output": "rejected"}, True, {"untrusted": True})
+        history.checkpoint(batch, [], [], "account")
+        history.result({"call_id": "other", "output": ""}, False, {})
+    user, (assistant, intent), call, failure, end, success = writes
+    assert user == [{"kind": "user", "conversation": "main", "text": "hello"}]
+    assert json.loads(assistant.pop("message")) == output
+    assert assistant == {"kind": "assistant", "conversation": "main", "model": "fallback",
+                         "toolUseIds": ["id"], "stopReason": "incomplete"}
+    data = {"turn": 3, "usage": batch["usage"], "account_tag": "account", "notes": []}
+    assert intent == {"kind": "event", "type": "firmhand.batch", "data": {**data, "ids": ["id"], "output_count": 2}}
+    assert call == [{"kind": "tool_call", "tool": tool, "toolUseId": "id", "args": {}}]
+    assert failure == [{"kind": "tool_result", "tool": tool, "toolUseId": "id", "labels": [".untrusted"],
+                        "outcome": "failed", "error": "rejected"}]
+    assert end == [{"kind": "event", "type": "firmhand.context", "data": {**data, "replace": []}}]
+    assert success == [{"kind": "tool_result", "tool": tool, "toolUseId": "other", "labels": [], "value": ""}]
+
+
 @pytest.mark.parametrize("with_tool", [True, False])
 def test_invalid_checkpoint_rolls_back_assistant(launch, tmp_path, monkeypatch, with_tool):
     server, _ = launch
@@ -742,7 +772,7 @@ def test_invalid_checkpoint_rolls_back_assistant(launch, tmp_path, monkeypatch, 
     request = run.History.request
 
     def reject(self, method, **params):
-        if method == "tape:record" and "records" in params:
+        if method == "tape:record" and params["records"][0]["kind"] == "assistant":
             reply, checkpoint = params["records"]
             assert reply["kind"] == "assistant"
             assert checkpoint["type"] == ("firmhand.batch" if with_tool else "firmhand.context")
@@ -764,10 +794,10 @@ def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
     execute = Mock(side_effect=AssertionError("ran a tool after a failed tape write"))
     monkeypatch.setattr(run.Spike, "tool_mlld", execute)
 
-    def fail(self, **fields):
-        if fields["kind"] == "tool_call":
+    def fail(self, records):
+        if records[0]["kind"] == "tool_call":
             raise run.HistoryError("Cannot write history")
-        record(self, **fields)
+        record(self, records)
 
     monkeypatch.setattr(run.History, "record", fail)
     assert run.main() == 1
@@ -781,6 +811,17 @@ def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
 @pytest.mark.parametrize("edit", [False, True])
 def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, monkeypatch, edit):
     server, _ = launch
+    request = run.History.request
+    functions = []
+
+    def check(self, method, **params):
+        if method == "call":
+            assert params["noEffects"] is True
+            assert "private example output" not in json.dumps(params["args"])
+            functions.append(params["function"])
+        return request(self, method, **params)
+
+    monkeypatch.setattr(run.History, "request", check)
 
     def tool(self, args, number):
         self.tool_security = {"secret": True} if edit else {"labels": [".secret"]}
@@ -792,6 +833,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert functions == ["userRecord", "checkpoint", "callRecord", "resultRecord", "checkpoint", "checkpoint"]
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
         assert "private example output" not in json.dumps(items)
@@ -1208,10 +1250,11 @@ def test_legacy_session_requires_account_confirmation_once(launch, tmp_path, mon
     server.script = [[fakes.say("Legacy.")], [fakes.say("Bound.")], [fakes.say("Done.")]]
     record = run.History.record
 
-    def legacy(self, **fields):
-        if fields.get("type") == "firmhand.context":
-            fields["data"].pop("account_tag")
-        record(self, **fields)
+    def legacy(self, records):
+        for fields in records:
+            if fields.get("type") == "firmhand.context":
+                fields["data"].pop("account_tag")
+        record(self, records)
 
     with monkeypatch.context() as patch:
         patch.setattr(run.History, "record", legacy)
