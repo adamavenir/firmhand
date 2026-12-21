@@ -11,6 +11,7 @@ import select
 import shutil
 import signal
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -823,6 +824,24 @@ def read_prompt(answer=None):
             return line.strip()
 
 
+def check_mlld(binary):
+    # Different 2.2 builds report the same version. Exercise the exact workspace RPC in isolation.
+    with tempfile.TemporaryDirectory() as root:
+        path = Path(root)
+        (path / "mlld-config.json").write_text("{}", encoding="utf-8")
+        env = {"HOME": root, "PATH": os.environ["PATH"]}
+        argv = [str(Path(binary).absolute()), "serve", "live", "--stdio"]
+        with contextlib.closing(mlldlive.LiveMlld(argv, root, env, os.devnull)) as live:
+            try:
+                frame = live.request("process", script="=> 42", filePath=str(path / "probe.mld"),
+                                     host_session={"host": "firmhand", "name": "firmhand", "session": "probe",
+                                                   "author": "model"}).wait(10)
+            except OSError:
+                raise Stop("Cannot start or reach mlld serve live --stdio.") from None
+            if str((frame.get("result") or {}).get("output")).strip() != "42":
+                raise Stop("Incompatible mlld: install a build with host_session.author support.")
+
+
 def project_ready(cwd, tui, store):
     trusted = session.trust(cwd)
     if trusted or not (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
@@ -914,6 +933,7 @@ def main(argv=None, *, default_tui=False):
         args.provider = None
         link = configured()
     if args.check:
+        check_mlld(binary)
         label = "ChatGPT subscription login found" if link.plan else f"{link.provider} configured"
         print(f"{label}; mlld available (offline check).")
         return 0

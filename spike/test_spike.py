@@ -4179,3 +4179,25 @@ def test_cancel_project_trust_before_session(launch, tmp_path):
     with terminal_client(ready=b"Do you trust", exits=True) as (send, expect):
         send(b"\x1b")
     assert not server.requests and not (tmp_path / ".firmhand-next/sessions").exists()
+
+
+def test_check_probes_model_authorship_offline(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    assert run.main(["--check"]) == 0
+    assert "mlld available" in capsys.readouterr().out
+    assert not list(Path.cwd().iterdir())
+    assert not (tmp_path / ".firmhand-next/sessions").exists()
+    monkeypatch.setenv("FIRMHAND_MLLD_BIN", shutil.which("false"))
+    with pytest.raises(run.Stop, match="mlld serve live"):
+        run.main(["--check"])
+    assert not server.requests
+    store.access_token.assert_not_called()
+
+
+def test_check_rejects_older_live_protocol(monkeypatch):
+    request = Mock()
+    request.return_value.wait.return_value = {"error": {"code": "INVALID_REQUEST"}}
+    monkeypatch.setattr(run.mlldlive.LiveMlld, "request", request)
+    with pytest.raises(run.Stop, match="host_session.author"):
+        run.check_mlld("mlld")
+    assert request.call_args.kwargs["host_session"]["author"] == "model"
