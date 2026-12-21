@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1263,11 +1264,7 @@ def test_chat_rejects_other_asks_before_reading_input(launch, tmp_path, source):
     worker.next_prompt.assert_not_called()
 
 
-def test_abrupt_chat_exit_recovers_completed_prompts(launch, tmp_path, monkeypatch):
-    server, _ = launch
-    server.script = [[fakes.say("One.")], [fakes.call("mlld", 1, source='show "ok"')],
-                     [fakes.say("Two.")], [fakes.say("Three.")], [fakes.say("Recovered.")]]
-    # Keep the input pipe open: terminating an idle launcher must not rely on EOF or Python cleanup.
+def chat_command():
     script = """
 import secrets, sys
 from pathlib import Path
@@ -1285,8 +1282,16 @@ run.auth.Store = lambda: store
 sys.argv = ['run.py', '--chat']
 sys.exit(run.main())
 """
+    return [sys.executable, "-I", "-c", script, str(Path(run.__file__).parent), str(run.HERE)]
+
+
+def test_abrupt_chat_exit_recovers_completed_prompts(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("One.")], [fakes.call("mlld", 1, source='show "ok"')],
+                     [fakes.say("Two.")], [fakes.say("Three.")], [fakes.say("Recovered.")]]
+    # Keep the input pipe open: terminating an idle launcher must not rely on EOF or Python cleanup.
     output = tmp_path / "answers"
-    cmd = [sys.executable, "-I", "-c", script, str(Path(run.__file__).parent), str(run.HERE)]
+    cmd = chat_command()
     with output.open("wb") as out, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out) as proc:
         try:
             proc.stdin.write(b"First?\nSecond?\nThird?\n")
@@ -1308,28 +1313,94 @@ sys.exit(run.main())
     assert len(server.requests) == 5 and fakes.meta(directory)["tool_calls"] == 1
 
 
-def test_interrupted_tool_not_reintroduced_on_later_replay(launch, tmp_path, monkeypatch, capsys):
+def test_interrupt_preserves_partial_batch_without_retry(launch, tmp_path, monkeypatch, capsys):
     server, _ = launch
-    server.script = [[fakes.call("mlld", 1, source='show "one"')], [fakes.call("mlld", 2, source='show "two"')],
-                     [fakes.say("Resumed.")]]
-    marker = tmp_path / "workspace" / "output"
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in range(1, 4)], [fakes.say("Resumed.")]]
+    started = []
 
     def tool(self, args, number):
-        if self.meta["turn"] == 1:
+        started.append(number)
+        if number == 1:
             return "First finished."
-        marker.write_text("interrupted")
         raise KeyboardInterrupt
 
     monkeypatch.setattr(run.Spike, "tool_mlld", tool)
-    assert chat(monkeypatch, "Do both.\n") == 130
+    assert chat(monkeypatch, "Do all three.\n") == 130
     assert "scripts may have made changes" in capsys.readouterr().err
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
-    assert marker.read_text() == "interrupted"
+    assert started == [1, 2] and len(server.requests) == 1
+    assert fakes.meta(directory)["status"] == "interrupted"
+    before = fakes.transcript(directory)
+    results = [i for i in before if i.get("type") == "function_call_output"]
+    assert [r["call_id"] for r in results] == ["call_mlld_1", "call_mlld_2", "call_mlld_3"]
+    assert results[0]["output"] == "First finished."
+    assert "Interrupted" in results[1]["output"] and "may have changed" in results[1]["output"]
+    assert "Not started" in results[2]["output"]
+    (directory / "transcript.json").unlink()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == before
     monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review the changes."])
     assert run.main() == 0
-    assert "call_mlld_2" not in json.dumps(server.requests[-1])
-    assert "call_mlld_2" in json.dumps(history_events(directory))
+    assert [i for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"] == results
+    assert started == [1, 2] and len(server.requests) == 2
+    assert fakes.meta(directory)["tool_calls"] == 2
+    assert fakes.meta(directory)["model_calls"] == 2
     capsys.readouterr()
     monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
     assert run.main() == 0
     assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SIGINT")
+def test_sigint_during_live_tool(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source='show "first"')],
+                     [fakes.call("mlld", 2, source="run cmd { touch started }\nrun cmd { sleep 12 }"),
+                      fakes.call("mlld", 3, source="run cmd { touch unexpected }")],
+                     [fakes.say("Reviewed.")]]
+    with subprocess.Popen(chat_command(), stdin=subprocess.PIPE) as proc:
+        try:
+            proc.stdin.write(b"Run the scripts.\n")
+            proc.stdin.flush()
+            deadline = time.monotonic() + 10
+            while not Path("started").exists() and proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert Path("started").exists()
+            proc.send_signal(signal.SIGINT)
+            assert proc.wait(timeout=6) == 130
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 2 and len(server.requests) == 2
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review."])
+    assert run.main() == 0
+    outputs = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert "first" in outputs[0] and "Interrupted" in outputs[1] and "Not started" in outputs[2]
+    assert not Path("unexpected").exists() and len(server.requests) == 3
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SIGINT")
+def test_interrupt_while_recording_result_keeps_it(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)], [fakes.say("Done.")]]
+    record = run.History.result
+
+    def interrupt(self, item, failed, security):
+        if item["call_id"] == "call_mlld_1":
+            signal.raise_signal(signal.SIGINT)
+        record(self, item, failed, security)
+
+    monkeypatch.setattr(run.History, "result", interrupt)
+    tool = Mock(return_value="Saved.")
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    previous = signal.getsignal(signal.SIGINT)
+    assert run.main() == 130
+    assert signal.getsignal(signal.SIGINT) == previous
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Continue."])
+    assert run.main() == 0
+    tool.assert_called_once()
+    outputs = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert outputs[0] == "Saved." and "Not started" in outputs[1]

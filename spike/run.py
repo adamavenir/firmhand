@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import sys
 import time
 import uuid
@@ -95,7 +96,29 @@ class Spike(agent.Agent):
         self.tool_failed = result["status"] != "ok"
         return result
 
+    def accept(self, batch):
+        # Defer Ctrl-C during tape writes. Only the workspace request can be safely unwound mid-batch.
+        self.interrupted = self.executing = False
+
+        def interrupt(signum, frame):
+            self.interrupted = True
+            if self.executing:
+                raise KeyboardInterrupt
+
+        previous = signal.signal(signal.SIGINT, interrupt)
+        try:
+            ack = self.commit_batch(batch)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        if self.interrupted:
+            raise KeyboardInterrupt
+        return ack
+
     def tool(self, number, call):
+        if self.interrupted:
+            item = {**call["result"], "output": "Not started: the user interrupted this batch."}
+            self.history.result(item, True, {})
+            return item
         self.history.call(call)
         self.tool_security = {}
         self.tool_failed = "error" in call
@@ -105,7 +128,17 @@ class Spike(agent.Agent):
         else:
             args = call["args"]
             print(args.get("description") or "Run mlld script", file=sys.stderr)
-            result = self.tool_mlld(args, number)
+            try:
+                self.executing = True
+                if self.interrupted:
+                    raise KeyboardInterrupt
+                result = self.tool_mlld(args, number)
+            except KeyboardInterrupt:
+                self.interrupted = True
+                self.tool_failed = True
+                result = "Interrupted by the user. No result available; workspace files may have changed."
+            finally:
+                self.executing = False
         item = {**call["result"], "output": result}
         self.history.result(item, self.tool_failed, self.tool_security)
         return item
@@ -124,7 +157,7 @@ class Spike(agent.Agent):
                      status=reply["status"], **usage["tokens"], cost_usd=round(cost, 6) if cost is not None else None,
                      latency_s=round(latency, 1), incomplete=reply.get("incomplete_details"))
 
-    def accept(self, batch):
+    def commit_batch(self, batch):
         turn = self.meta["turn"] = batch["turn"]
         self.edited_pending = False
         reply = batch["reply"]
@@ -146,6 +179,8 @@ class Spike(agent.Agent):
         self.flush_notes()
         if not batch["empty"]:
             self.append_note(self.status_line())
+        if self.interrupted:
+            self.meta["status"] = "interrupted"
         self.save_transcript()
         self.save_meta()
         # User messages can include image paths that save_transcript freezes into snapshots.
