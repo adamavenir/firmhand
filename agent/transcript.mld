@@ -16,12 +16,16 @@ exe @finishTurn(edited, pending, roles, notices, status, empty) = [
   => { notes: @notes, replace: @replace, snapshot: @pending || @replace }
 ]
 
+>> The live driver uses data URLs, but the working copy and replay use immutable snapshot references.
+exe @userItem(text, images) = [
+  => { type: "message", role: "user", content: [{ type: "input_text", text: @text }, ...@images] }
+]
+
 >> A replacement already contains the completed turn. New steering or follow-up messages come after it.
 exe @advance(items, kept, results, ack, messages) = [
   let @context = @ack.replace ?? [...@items, ...@kept, ...@results, ...@ack.append]
   let @users = for @text in @messages [
-    let @images = @ack.images[@mx.for.index] ?? []
-    => { type: "message", role: "user", content: [{ type: "input_text", text: @text }, ...@images] }
+    => @userItem(@text, @ack.images[@mx.for.index] ?? [])
   ]
   => [...@context, ...@users]
 ]
@@ -82,4 +86,4 @@ exe @summaries(output) = [
   => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
 ]
 
-export { @summaries, @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }
+export { @userItem, @summaries, @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }

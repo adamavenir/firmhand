@@ -67,7 +67,7 @@ class Driver:
 
     def run(self):
         try:
-            return self.host.run_task(self.start, self.run_turn)
+            return self.host.run_task(self.start, self.run_turn, seed_task=False)
         finally:
             if self.link and self.link.sdk:
                 self.link.sdk.close()
@@ -374,8 +374,8 @@ class Driver:
             if steering:
                 self.check_login()
                 messages = [as_message(value) for value in steering]
+                self.submit(messages)
                 for message in messages:
-                    self.append_user(message)
                     self.host.observe("steered", text=message.text, labels=message.labels)
                 ack["steer"] = [message.text for message in messages]
                 attach_images(ack, messages)
@@ -420,7 +420,7 @@ class Driver:
         self.check_login()
         self.load_transcript_if_edited(when="between turns")
         self.replace_pending = self.host.edited_pending
-        self.append_user(message)
+        self.submit([message])
         if self.host.edited_pending:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
@@ -578,25 +578,22 @@ class Driver:
             raise Stop(f"No final reply ({result['status']})")
         return result["answer"]
 
-    def append_user(self, message, *, initial=False):
-        for text in message.context_before:
-            self.append_user(Message(text))
-        images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
-                  for data in message.images]
-        self.history.user(message.text, images)
-        if initial:
-            # SessionHost has already written the project context and first prompt from task.md.
-            if images:
-                self.host.items[0]["content"].extend(images)
-                self.host.save_transcript()
-        else:
-            parts = [{"type": "input_text", "text": message.text}, *images]
-            self.host.items.append(self.host.provider.user(parts))
-            if self.rollback is not None:
-                self.rollback.append(self.host.items[-1])
-            self.host.journal("user", text=message.text, images=len(images))
-            self.host.save_transcript()
-            self.host.save_meta()
+    def submit(self, messages, *, initial=False, prefix=""):
+        entries = []
+        for message in messages:
+            images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
+                      for data in message.images]
+            entries.append({"text": message.text, "before": message.context_before, "images": images})
+        items = self.history.submit(entries, prefix)
+        self.host.items.extend(items)
+        if self.rollback is not None:
+            self.rollback.extend(items)
+        if not initial or len(items) > 1:
+            for item in items:
+                parts = item["content"]
+                self.host.journal("user", text=parts[0]["text"], images=len(parts) - 1)
+        self.host.save_transcript()
+        self.host.save_meta()
         self.show_context(self.host.items, self.host.meta)
 
     def post_turn(self, status):
@@ -616,14 +613,11 @@ class Driver:
                 self.history.withheld.update(self.withheld)
                 self.history.open()
                 if self.followup is None:
-                    first = self.initial or Message(self.host.items[0]["content"][0]["text"])
-                    # Before the first real prompt there may already be context-only shell messages.
-                    if first.context_before:
-                        self.host.items.clear()
-                    self.append_user(first, initial=not first.context_before)
+                    prefix, first = self.initial
+                    self.submit([first], initial=True, prefix=prefix)
                     self.initial = None
                 else:
-                    self.append_user(self.followup)
+                    self.submit([self.followup])
                 status, summary = self.run_driver()
                 return status, summary
         except (HistoryError, Stop) as exc:
@@ -1042,11 +1036,7 @@ def run_session(args, link, binary, screen):
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         task = context + text + "\n"
         (directory / "task.md").write_text(task, encoding="utf-8")
-        if message.context_before:
-            head, *rest = message.context_before
-            initial = Message(text + "\n", message.images, context_before=(context + head, *rest))
-        else:
-            initial = Message(task, message.images)
+        initial = context, Message(text + "\n", message.images, context_before=message.context_before)
         message = None
         if screen:
             screen.session(directory)

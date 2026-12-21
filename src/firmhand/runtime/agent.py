@@ -1115,14 +1115,16 @@ class SessionHost:
         if resumed:
             self.repair_tool_pairs()
 
-    def run_task(self, start: Callable[[], bool], turn: Callable[[], tuple[str, str]]) -> int:
+    def run_task(self, start: Callable[[], bool], turn: Callable[[], tuple[str, str]],
+                 *, seed_task: bool = True) -> int:
         with contextlib.closing(self), self._session_lock():
             resumed = start()
             if not resumed:
-                tf = self.h / "task.md"
-                task = tf.read_text(encoding="utf-8") if tf.exists() else "No task given."
-                self.items = [self.provider.user([{"type": "input_text", "text": task}])]
-                self.save_transcript()
+                if seed_task:
+                    tf = self.h / "task.md"
+                    task = tf.read_text(encoding="utf-8") if tf.exists() else "No task given."
+                    self.items = [self.provider.user([{"type": "input_text", "text": task}])]
+                    self.save_transcript()
                 self.log(f"start: model={self.cfg['model']} effort={self.cfg['reasoning_effort']} "
                          f"api={self.cfg['api_base']}")
             else:

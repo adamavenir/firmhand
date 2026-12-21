@@ -63,6 +63,23 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
     ]
 
 
+def test_submission_records_shared_context_and_snapshots_atomically(launch, tmp_path, monkeypatch):
+    image = {"type": "input_image", "image_url": "snapshot", "detail": "auto"}
+    messages = [{"text": "first", "before": ["one", "two"], "images": [image]},
+                {"text": "second", "before": [], "images": []}]
+    writes = []
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        monkeypatch.setattr(history, "record", writes.append)
+        items = history.submit(messages, "context\n")
+    records, = writes
+    assert [r["kind"] for r in records] == ["user", "user", "user", "event", "user"]
+    assert records[3] == {"kind": "event", "type": "firmhand.images", "data": {"parts": [image]}}
+    texts = ["context\none", "two", "first", "second"]
+    assert [r["text"] for r in records if r["kind"] == "user"] == texts
+    assert items == [run.providers.Responses().user([{"type": "input_text", "text": t},
+                                                    *([image] if t == "first" else [])]) for t in texts]
+
+
 def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
     # Only the installed module can construct records, even with a same-named file in the session.
     (tmp_path / "recording.mld").write_text('bail "not trusted"')
@@ -73,7 +90,7 @@ def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
              "reply": {"status": "incomplete", "output": output}}
     with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
         monkeypatch.setattr(history, "record", writes.append)
-        history.user("hello")
+        history.submit([{"text": "hello", "before": [], "images": []}], "")
         history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
         history.call({"result": {"call_id": "id"}})
         history.result({"call_id": "id", "output": "rejected"}, True, {"untrusted": True})
@@ -164,7 +181,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["userRecord", "checkpoint", "callRecord", "resultRecord", "checkpoint", "checkpoint"]
+    assert functions == ["submission", "checkpoint", "callRecord", "resultRecord", "checkpoint", "checkpoint"]
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
         assert "private example output" not in json.dumps(items)

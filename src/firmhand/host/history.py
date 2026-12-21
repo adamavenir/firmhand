@@ -37,8 +37,12 @@ class History:
                               basePath=str(self.directory), lockWaitMs=0)
         self.tape = result["tape"]
 
-    def user(self, text, images=()):
-        self.write("userRecord", text=text, images=images)
+    def submit(self, messages, prefix):
+        plan = self.pure("recording.mld", "submission", messages=messages, prefix=prefix)
+        if not isinstance(plan, dict) or not plan.get("items") or not plan.get("records"):
+            raise HistoryError("Missing user submission")
+        self.record(plan["records"])
+        return plan["items"]
 
     def close(self):
         try:

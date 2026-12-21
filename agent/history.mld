@@ -1,4 +1,4 @@
-import { @summaries } from "./transcript.mld"
+import { @summaries, @userItem } from "./transcript.mld"
 >> Rebuild a committed working context. Never execute recorded tools or trust edits as host events.
 tape @history = { name: "history" }
 
@@ -10,8 +10,7 @@ exe @images(next) = [
 exe @items(event, replies, next) = [
   let @entry = @event.payload
   if @event.type == "message" [
-    let @parts = [{ type: "input_text", text: @entry.text }, ...@images(@next)]
-    => [{ type: "message", role: "user", content: @parts }]
+    => [@userItem(@entry.text, @images(@next))]
   ]
   if @event.type == "assistant_turn" [
     let @message = @replies[@entry.turn_id].payload.message

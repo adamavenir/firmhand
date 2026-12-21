@@ -1,4 +1,5 @@
 >> Pure constructors for the conversation tape read by history.mld. Only the host can append these records.
+import { @userItem } from "./transcript.mld"
 const @tool = "harness:firmhand/mlld"
 
 >> The native user record is text-only. Append its snapshot references in the same atomic write.
@@ -6,6 +7,21 @@ exe @userRecord(text, images) = [
   let @user = { kind: "user", conversation: "main", text: @text }
   if !@images.length [ => [@user] ]
   => [@user, { kind: "event", type: "firmhand.images", data: { parts: @images } }]
+]
+
+>> Shared shell context precedes the actual prompt. The first user entry alone gets the project context.
+exe @submission(messages, prefix) = [
+  let @groups = for @message in @messages [
+    let @shared = for @text in @message.before => { text: @text, images: [] }
+    => [...@shared, @message]
+  ]
+  let @entries = for @entry in @groups.flat() [
+    let @text = @mx.for.index == 0 ? `${@prefix}${@entry.text}` : @entry.text
+    => { text: @text, images: @entry.images }
+  ]
+  let @items = for @entry in @entries => @userItem(@entry.text, @entry.images)
+  let @records = for @entry in @entries => @userRecord(@entry.text, @entry.images)
+  => { items: @items, records: @records.flat() }
 ]
 
 exe @callRecord(call) = [
@@ -47,4 +63,4 @@ exe @checkpoint(batch, model, notes, replacement, account, pending, rollback) = 
   => [@assistant(@batch, @model), @end]
 ]
 
-export { @userRecord, @callRecord, @resultRecord, @checkpoint }
+export { @submission, @callRecord, @resultRecord, @checkpoint }
