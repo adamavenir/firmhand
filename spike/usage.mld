@@ -8,11 +8,44 @@ exe @price(tokens, rates, threshold, reported) = [
   => @read + @written + @tokens.output_tokens * (@tier.output ?? 0)
 ]
 
-exe @account(previous, tokens, cfg, reported) = [
+>> Match Python round(value, digits) for dollars (scale 1e6) and seconds (scale 10).
+>> Scaling can turn a near tie into an exact half, e.g. 0.15 * 10. Split the double at 27 bits
+>> (Dekker) to recover the product error before applying ties-to-even.
+exe @rounded(value, scale) = [
+  let @sign = @value < 0 ? -1 : 1
+  let @n = @sign * @value
+  let @scaled = @n * @scale
+  let @frac = @scaled % 1
+  let @base = @scaled - @frac
+  let @split = @n * 134217729
+  let @hi = @split - (@split - @n)
+  let @error = (@hi * @scale - @scaled) + (@n - @hi) * @scale
+  let @up = match [
+    @frac != 0.5 => @frac > 0.5
+    @error != 0 => @error > 0
+    * => @base % 2 == 1
+  ]
+  => @sign * (@base + (@up ? 1 : 0)) / @scale
+]
+
+exe @account(previous, tokens, cfg, reply, balance, request) = [
   let @sums = @tokens.mx.keys.reduce({ ...@acc, [@item]: (@previous[@item] ?? 0) + @tokens[@item] }, {})
   let @totals = { ...@sums, model_calls: (@previous.model_calls ?? 0) + 1, last_context_tokens: @tokens.input_tokens }
-  let @cost = @price(@tokens, @cfg.rates, @cfg.long_above, @reported)
-  => { tokens: @tokens, totals: @totals, cost: @cost }
+  let @cost = @price(@tokens, @cfg.rates, @cfg.long_above, @reply.usage.cost_usd)
+  let @elapsed = @reply._latency_s ?? 0
+  >> Add the unrounded measurement to the previous balance, not the rounded journal amount.
+  let @next = {
+    cost_usd: @rounded(@balance.cost_usd + (@cost ?? 0), 1000000),
+    cost_known: @balance.cost_known && @cost != null,
+    model_latency_s: @rounded(@balance.model_latency_s + @elapsed, 10)
+  }
+  let @journal = {
+    kind: "model_call", request: @request, model: @reply.model, request_model: @cfg.model,
+    status: @reply.status, ...@tokens, cost_usd: @cost == null ? null : @rounded(@cost, 1000000),
+    latency_s: @rounded(@elapsed, 10), incomplete: @reply.incomplete_details
+  }
+  >> Only usage belongs in the durable conversation checkpoint.
+  => { usage: { tokens: @tokens, totals: @totals, cost: @cost }, balance: @next, journal: @journal }
 ]
 
 export { @account }

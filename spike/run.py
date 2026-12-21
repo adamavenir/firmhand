@@ -229,26 +229,15 @@ class Spike(agent.Agent):
             self.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=item["output"])
         return item
 
-    def record_usage(self, reply, usage):
-        self.meta.update(usage["totals"])
-        self.context_est = None
-        cost = usage["cost"]
-        if cost is None:
-            self.meta["cost_known"] = False
-        else:
-            self.meta["cost_usd"] = round(self.meta["cost_usd"] + cost, 6)
-        latency = float(reply.get("_latency_s") or 0)
-        self.meta["model_latency_s"] = round(self.meta["model_latency_s"] + latency, 1)
-        self.journal("model_call", request=self._req, model=reply.get("model"), request_model=str(self.cfg["model"]),
-                     status=reply["status"], **usage["tokens"], cost_usd=round(cost, 6) if cost is not None else None,
-                     latency_s=round(latency, 1), incomplete=reply.get("incomplete_details"))
-
     def begin(self, batch):
         self.redirects = []
         turn = self.meta["turn"] = batch["turn"]
         self.edited_pending = False
         reply = batch["reply"]
-        self.record_usage(reply, batch["usage"])
+        self.meta.update(batch["usage"]["totals"])
+        self.meta.update(batch["balance"])
+        self.context_est = None
+        self.journal(**batch["journal"])
         if reply.get("refusal") is not None:
             raise Stop(self.handle_refusal(reply))
         self.observe("usage", turn=turn, **batch["usage"]["totals"])
@@ -422,8 +411,10 @@ class Spike(agent.Agent):
                     pending = batch["answer"], ack
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
+        # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
+        balance = {key: self.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
         payload = {**self.settings_inputs(), "previous": self.previous, "items": self.transcript(),
-                   "checkpoint": checkpoint}
+                   "checkpoint": checkpoint, "balance": balance, "request": self._req}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
         with stack:

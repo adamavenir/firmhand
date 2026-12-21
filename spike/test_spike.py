@@ -506,6 +506,34 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
     assert (" | $" in notes[-1]) == bool(rates)
 
 
+def test_native_balance_and_journal_match_python(tmp_path, provider_call):
+    reference = run.agent.Agent(tmp_path / "reference")
+    reference.cfg.update(model="unpriced")
+    cfg = {"model": reference.cfg["model"], "rates": {}, "long_above": run.agent.LONG_CONTEXT_ABOVE}
+    balance = {key: reference.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
+    previous = {}
+    # Both exact ties (round to even) and values that only look like ties after decimal scaling.
+    cases = [(0.0078125, 0.15), (0.0234375, 0.25), (0.0000005, 0.75), (None, 0.05),
+             (0.1234565, 1.05), (0, 0), (-0.0000015, 0.35)]
+    for number, (cost, latency) in enumerate(cases, 1):
+        reference._req = number
+        reply = {"status": "completed", "model": "served", "_latency_s": latency,
+                 "usage": {"input_tokens": number, "cost_usd": cost}, "output": ["not journal data"]}
+        if number == 1:
+            reply.update(status="incomplete", incomplete_details={"reason": "length"})
+        reference.account(reply)
+        tokens = provider_call("tokenUsage", usage=reply["usage"])
+        result = provider_call("account", module="./usage.mld", previous=previous, tokens=tokens,
+                               cfg=cfg, reply=reply, balance=balance, request=number)
+        expected = json.loads((reference.log_dir / "journal.jsonl").read_text().splitlines()[-1])
+        assert result["journal"] == {k: v for k, v in expected.items() if k not in ("ts", "turn")}
+        assert result["balance"] == {key: reference.meta[key] for key in balance}
+        assert result["usage"]["cost"] == cost
+        assert set(result["usage"]) == {"tokens", "totals", "cost"}
+        previous, balance = result["usage"]["totals"], result["balance"]
+    assert balance["cost_known"] is False
+
+
 def test_native_stream_matches_python(provider_call):
     def frame(kind, **fields):
         return f"event: {kind}\r\ndata: {json.dumps(fields)}\r\n\r\n"
@@ -1030,6 +1058,7 @@ def test_resume_from_tape_with_refresh(launch, tmp_path, monkeypatch, capsys):
     def send(handler, events):
         if len(server.requests) == 3:
             return fakes.send_json(handler, 401, {"error": {"code": "expired"}})
+        time.sleep(0.08)  # Make loss of the earlier latency observable after resuming.
         original(handler, events)
 
     monkeypatch.setattr(fakes, "send_sse", send)
@@ -1051,6 +1080,17 @@ def test_resume_from_tape_with_refresh(launch, tmp_path, monkeypatch, capsys):
     meta = fakes.meta(directory)
     assert meta["turn"] == meta["model_calls"] == 3
     assert meta["input_tokens"] == 3004 and meta["output_tokens"] == 150 and meta["tool_calls"] == 1
+    rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
+    calls = [row for row in rows if row["kind"] == "model_call"]
+    assert [row["turn"] for row in calls] == [1, 2, 3]
+    assert meta["model_latency_s"] == round(sum(row["latency_s"] for row in calls), 1) >= 0.3
+    checkpoints = [e["payload"]["data"] for e in history_events(directory) if e["type"] == "firmhand.context"]
+    cost = 0
+    for checkpoint in checkpoints:
+        usage = checkpoint["usage"]
+        assert set(usage) == {"tokens", "totals", "cost"}
+        cost = round(cost + usage["cost"], 6)
+    assert meta["cost_usd"] == cost > 0
     store.access_token.assert_called_with(force_refresh=True)
     tool.assert_called_once()
     monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])

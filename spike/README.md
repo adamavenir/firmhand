@@ -102,7 +102,9 @@ installation if needed. There is no API-key fallback. Separate settings and sess
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
-- `usage.mld` tracks session token totals and prices each request using the configured rates or reported cost.
+- `usage.mld` tracks tokens, cumulative cost and model latency, and builds each model-call journal entry.
+  The host supplies the saved cost and latency when starting or refreshing the driver, timestamps journal entries
+  and persists them locally. Tape checkpoints keep only per-call tokens, token totals and the unrounded call cost.
 - `transcript.mld` merges edits with the unsaved turn, builds developer messages from the original harness text,
   and chooses between incremental updates and replacements for the live loop and the tape. The host still validates
   the file, masks withheld results before the merge, reports edit diagnostics and freezes image paths on disk.

@@ -70,7 +70,8 @@ const @result = loop(endless) [
   if @reply.status != "completed" && @reply.status != "incomplete" => done @reply
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
-  let @usage = @account(@prior.totals, @tokens, @cfg, @reply.usage.cost_usd)
+  let @balance = @prior.balance ?? @start.balance
+  let @accounting = @account(@prior.totals, @tokens, @cfg, @reply, @balance, @start.request)
   let @calls = for @call in @response.calls => @call.call_id
   let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
   let @empty = !@unfinished && @response.reply.refusal == null && @response.answer.trim().length == 0
@@ -80,7 +81,7 @@ const @result = loop(endless) [
   let @kept = @empty ? @output.filter(@item.role == "user") : @output
   let @more = @unfinished || (@empty && @blanks < 3)
   let @batch = {
-    turn: @turn, reply: { ...@response.reply, output: @kept }, usage: @usage, calls: @calls,
+    turn: @turn, reply: { ...@response.reply, output: @kept }, calls: @calls, ...@accounting,
     more: @more, empty: @empty, answer: @empty ? "" : @response.answer
   }
   @bridge.set({ batch: @batch })
@@ -103,7 +104,8 @@ const @result = loop(endless) [
   let @continuing = @messages.length == 0
   if @empty && @continuing [ let @delay = run cmd { /bin/sleep 0.2 } ]
   continue {
-    items: @context, turn: @turn, totals: @usage.totals, blanks: @continuing ? @blanks : 0,
+    items: @context, turn: @turn, totals: @accounting.usage.totals, balance: @accounting.balance,
+    blanks: @continuing ? @blanks : 0,
     attempt: @continuing ? @attempt : 0, refreshed: @continuing && @prior.refreshed
   }
 ]
