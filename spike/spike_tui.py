@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import queue
 import signal
@@ -13,17 +14,66 @@ from prompt_toolkit.application import Application
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import Dimension, HSplit, Layout, Window
+from prompt_toolkit.layout import Dimension, DynamicContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.widgets import TextArea
 from rich.console import Console
 from rich.text import Text
 
 from firmhand import style, tui, ui
+from firmhand.runtime import agent
 
 
 def clean(value):
     return "".join(c for c in ui.clean(value) if not 128 <= ord(c) <= 159)
+
+
+def context_items(snapshot):
+    if not snapshot:
+        return [], ""
+    items = snapshot["items"]
+    # A failed follow-up may be on disk but not in the committed context. Only preview external edits.
+    try:
+        raw = snapshot["path"].read_bytes()
+        if agent.sha(raw) == snapshot["saved"]:
+            return items, ""
+        data = json.loads(raw.decode("utf-8"))
+        edited = data["items"] if isinstance(data, dict) else data
+        if not isinstance(edited, list) or not all(isinstance(item, dict) for item in edited):
+            raise ValueError
+    except FileNotFoundError:
+        return items, ""
+    except (OSError, ValueError, KeyError, RecursionError):
+        return items, "Unreadable edit · showing the last checkpoint"
+    if snapshot["tail"]:
+        edited.extend(items[-snapshot["tail"]:])
+    return edited, "Pending transcript edit · not yet sent"
+
+
+def context_line(item):
+    # Never dump provider JSON, even if a hand-edited transcript has an unfamiliar shape.
+    kind = item.get("type")
+    if kind == "function_call_output":
+        return "Tool", "[result hidden]"
+    if kind == "function_call":
+        return "Tool", "[call]"
+    if kind == "reasoning":
+        return "Model", "[reasoning hidden]"
+    role = item.get("role")
+    if role not in ("user", "assistant", "developer", "system") or kind not in ("message", None):
+        return "Item", "[not displayed]"
+    parts = item.get("content")
+    if isinstance(parts, str):
+        return role.title(), parts
+    texts = []
+    for part in parts if isinstance(parts, list) else []:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "input_image":
+            texts.append("[image]")
+        if part.get("type") in ("input_text", "output_text", "text") and isinstance(part.get("text"), str):
+            texts.append(part["text"])
+    return role.title(), "\n".join(texts)
 
 
 class Terminal:
@@ -31,8 +81,13 @@ class Terminal:
         palette = style.PALETTES[style.detect()]
         self.syntax = style.syntax_theme(palette)
         self.log = tui.ScreenLog()
-        self.console = Console(file=self.log, force_terminal=True, theme=style.rich_theme(palette),
-                               markup=False, highlight=False, emoji=False)
+        options = dict(force_terminal=True, theme=style.rich_theme(palette), markup=False, highlight=False, emoji=False)
+        self.console = Console(file=self.log, **options)
+        self.working = None
+        self.viewing = False
+        self.preview = tui.ScreenLog()
+        self.context = Console(file=self.preview, **options)
+        self.context_log = tui.LogConsole(self.context, self.preview)
         tui.LogConsole(self.console, self.log)
         self.messages = queue.SimpleQueue()
         self.session_id = None
@@ -45,7 +100,9 @@ class Terminal:
                                height=Dimension(min=1, max=7), dont_extend_height=True, history=InMemoryHistory())
         bar = Window(FormattedTextControl(self._status), height=1, style="class:band")
         hints = Window(FormattedTextControl(self._hints), height=1, style="class:dim")
-        layout = Layout(HSplit([self.log.window(), bar, self.editor, hints]), focused_element=self.editor)
+        chat, preview = self.log.window(), self.preview.window()
+        pane = DynamicContainer(lambda: preview if self.viewing else chat)
+        layout = Layout(HSplit([pane, bar, self.editor, hints]), focused_element=self.editor)
         self.app = Application(layout=layout, style=style.pt_style(palette), key_bindings=self._bindings(),
                                full_screen=True, erase_when_done=True)
         self.log.on_change = self.app.invalidate
@@ -59,9 +116,11 @@ class Terminal:
         return [("class:bold", " " + "  ·  ".join(x for x in parts if x))]
 
     def _hints(self):
+        if self.viewing:
+            return " Esc back to chat  ·  PgUp/PgDn scroll  ·  Snapshot frozen until closing"
         if self.activity:
             return " Enter steer  ·  Ctrl-C interrupt  ·  PgUp/PgDn scroll"
-        return " Enter send  ·  Esc Enter newline  ·  ↑ history  ·  PgUp/PgDn scroll  ·  Ctrl-D quit"
+        return " Enter send  ·  Esc Enter newline  ·  ↑ history  ·  /context  ·  Ctrl-D quit"
 
     def _bindings(self):
         keys = KeyBindings()
@@ -70,10 +129,18 @@ class Terminal:
         def submit(event):
             buf = event.current_buffer
             text = buf.text.strip()
-            if text:
+            if text == "/context":
+                buf.reset()
+                self._toggle_context()
+            elif text:
+                self.viewing = False
                 self.messages.put(text)
                 buf.reset(append_to_history=True)
                 self.log.bottom()
+
+        @keys.add("escape")
+        def back(event):
+            self.viewing = False
 
         @keys.add("escape", "enter")
         def newline(event):
@@ -96,15 +163,17 @@ class Terminal:
 
         @keys.add("pageup")
         def older(event):
-            self.log.scroll(self.log.page)
+            log = self.preview if self.viewing else self.log
+            log.scroll(log.page)
 
         @keys.add("pagedown")
         def newer(event):
-            self.log.scroll(-self.log.page)
+            log = self.preview if self.viewing else self.log
+            log.scroll(-log.page)
 
         @keys.add("end")
         def bottom(event):
-            self.log.bottom()
+            (self.preview if self.viewing else self.log).bottom()
             event.current_buffer.cursor_right(count=len(event.current_buffer.text))
 
         return keys
@@ -152,6 +221,42 @@ class Terminal:
         body = Text(clean(text)) if user else ui.Md(clean(text), self.syntax)
         self.console.print(ui.Deferred(lambda: ui.gutter(self.console, mark, body)))
 
+    def resume_prompt(self, restored):
+        first = True
+        for row in restored["timeline"]:
+            kind = row["kind"]
+            if kind == "user":
+                text = row["text"]
+                if first and text.startswith("<context>\n") and "\n</context>\n\n" in text:
+                    text = text.partition("\n</context>\n\n")[2].rstrip()
+                first = False
+                self._message(text, user=True)
+            elif kind == "assistant":
+                self._message(row["text"])
+            elif kind in ("script", "notice", "transcript_edit"):
+                self.event(kind, row)
+        if restored.get("recovery") or restored.get("interrupted"):
+            self.console.print("  Unfinished turn · check the workspace before continuing", style="warn")
+        self.event("usage", {"turn": restored["turn"], **restored["totals"]})
+        self.console.print("  End of saved history", style="dim")
+        return self.prompt()
+
+    def _toggle_context(self):
+        if self.viewing:
+            self.viewing = False
+            return
+        self.context_log.clear()
+        self.context.print("Working context · local snapshot", style="accent.bold")
+        items, notice = context_items(self.working)
+        if notice:
+            self.context.print(notice, style="warn")
+        if not items:
+            self.context.print("No messages in working context.", style="dim")
+        for item in items:
+            label, text = context_line(item)
+            self.context.print(Text.assemble((label + "  ", "dim"), clean(text)))
+        self.viewing = True
+
     def prompt(self, answer=None):
         if answer:
             self._message(answer)
@@ -177,11 +282,14 @@ class Terminal:
         return messages
 
     def interrupted(self):
+        self.viewing = False
         if self.steering():
             self.console.print("Pending messages discarded. Send a new message to continue.", style="warn")
 
     def event(self, kind, data):
-        if kind == "session":
+        if kind == "working":
+            self.working = data
+        elif kind == "session":
             self.model = clean(data["model"])
             self.usage = f"turn {data['turn']}" if data["turn"] else ""
         elif kind == "usage":
@@ -203,7 +311,8 @@ class Terminal:
         elif kind == "notice":
             self.console.print(clean(data["text"]), style="warn")
         elif kind == "transcript_edit":
-            self.console.print("  Working context updated", style="dim")
+            turn = f" · turn {data['turn']}" if "turn" in data else ""
+            self.console.print("  Working context updated" + turn, style="dim")
         else:
             return
         self.app.invalidate()

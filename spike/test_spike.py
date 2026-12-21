@@ -654,6 +654,11 @@ def history_events(directory, conversation=False):
     return [row["event"] for row in result["events"]]
 
 
+def replay_screen(directory):
+    with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
+        return history.replay((run.HERE / "history.mld").read_text(), None, recover=True, timeline=True)
+
+
 def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monkeypatch):
     server, _ = launch
     original = fakes.send_sse
@@ -690,6 +695,17 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
     assert [c["turn"] for c in checkpoints] == [1, 2, 3]
     assert ["replace" in c for c in checkpoints] == [False, True, False]
     assert checkpoints[-1]["usage"]["totals"]["model_calls"] == 3
+    data = replay_screen(directory)
+    assert data["items"] == fakes.transcript(directory)
+    rows = data["timeline"]
+    assert rows[0]["kind"] == "user" and rows[0]["text"].endswith("Compute a number.\n")
+    assert rows[1:] == [
+        {"kind": "assistant", "text": "First"},
+        {"kind": "script", "title": "Run mlld script"},
+        {"kind": "script", "title": "Run mlld script"},
+        {"kind": "transcript_edit", "turn": 2},
+        {"kind": "assistant", "text": "Last"},
+    ]
 
 
 def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
@@ -727,6 +743,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     events = history_events(directory)
     assert "private example output" not in json.dumps(events)
+    assert "private example output" not in json.dumps(replay_screen(directory))
     assert ".secret" in next(e["payload"]["asserted_labels"] for e in events if e["type"] == "tool_result")
     assert all(b"private example output" not in p.read_bytes() for p in (directory / ".llm").rglob("*") if p.is_file())
 
@@ -1336,6 +1353,11 @@ def test_interrupt_preserves_partial_batch_without_retry(launch, tmp_path, monke
     assert results[0]["output"] == "First finished."
     assert "Interrupted" in results[1]["output"] and "may have changed" in results[1]["output"]
     assert "Not started" in results[2]["output"]
+    rows = replay_screen(directory)["timeline"]
+    assert [row["text"] for row in rows if row["kind"] == "notice"] == [
+        "Script failed or interrupted", "Script not started"
+    ]
+    assert "First finished." not in json.dumps(rows)
     (directory / "transcript.json").unlink()
     monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
     assert run.main() == 0
@@ -1795,3 +1817,78 @@ def test_tui_resume_from_tape(launch, tmp_path):
     assert "Previous answer." in json.dumps(server.requests[1]["input"])
     assert server.requests[0]["prompt_cache_key"] == server.requests[1]["prompt_cache_key"]
     assert fakes.meta(directory)["turn"] == 2
+
+
+def test_tui_history_separate_from_context(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("Removed message.")], [fakes.say("Retained message.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    transcript = directory / "transcript.json"
+    transcript.write_text('{"items": []}')
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Fresh start."])
+    assert run.main() == 0
+    transcript.unlink()
+    before = history_events(directory)
+    meta = fakes.meta(directory)
+    with terminal_client("--resume", directory.name) as (send, expect):
+        output = expect(b"End of saved history")
+        assert b"Removed message." in output and b"Retained message." in output
+        assert b"Working context updated" in output and b"<environment>" not in output
+        send(b"/context\r")
+        current = expect(b"closing")
+        assert b"Retained message." in current and b"Removed message." not in current
+        send(b"\x1b")
+        expect(b"Removed message.")
+    assert not transcript.exists()
+    assert fakes.meta(directory) == meta
+    assert history_events(directory) == before
+    assert len(server.requests) == 2
+
+
+def test_tui_context_preview_never_sent(launch, screen, tmp_path):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.say("Initial reply.")], [fakes.say("Resumed.")]]
+    send(b"First.\r")
+    expect(b"Initial reply.")
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    edited = [{"type": "message", "role": "user", "content": "Replacement."}]
+    (directory / "transcript.json").write_text(json.dumps({"items": edited}))
+    send(b"/context\r")
+    output = expect(b"closing")
+    assert b"Pending transcript edit" in output and b"Replacement." in output
+    assert len(server.requests) == 1
+    send(b"Continue.\r")
+    expect(b"Resumed.")
+    assert len(server.requests) == 2
+    assert server.requests[-1]["input"][:-1] == edited
+    prompts = [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"]
+    assert len(prompts) == 2 and prompts[-1] == "Continue."
+
+
+def test_tui_context_does_not_steer(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.call("mlld", 1, description="Wait for input", source="run cmd { sleep 1 }"),
+                      fakes.call("mlld", 2, source="run cmd { touch second }")], [fakes.say("Both ran.")]]
+    send(b"Start.\r")
+    expect(b"Wait for input")
+    send(b"/context\r")
+    expect(b"closing")
+    send(b"/context\r")
+    expect(b"Both ran.")
+    assert Path("second").exists()
+    assert len(server.requests) == 2
+    prompts = [item for item in server.requests[-1]["input"] if item.get("role") == "user"]
+    assert len(prompts) == 1 and prompts[0]["content"][0]["text"].endswith("Start.\n")
+
+
+def test_context_never_dumps_tool_or_provider_payloads():
+    from spike_tui import context_line
+
+    items = [{"type": "function_call_output", "output": "hidden result"},
+             {"type": "reasoning", "encrypted_content": "opaque"},
+             {"type": "function_call", "arguments": "hidden source"},
+             {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": "data:..."}]}]
+    assert [context_line(i)[1] for i in items] == ["[result hidden]", "[reasoning hidden]", "[call]", "[image]"]

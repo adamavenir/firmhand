@@ -111,5 +111,45 @@ exe @restore(session, turn, branchName, recovering) = [
   => @combined
 ]
 
+>> Scrollback follows recorded events, never the editable replacements used for the next model request.
+exe @display(event, replies) = [
+  let @entry = @event.payload
+  if @event.type == "message" [ => { kind: "user", text: @entry.text } ]
+  if @event.type == "assistant_turn" [
+    let @output = @items(@event, @replies)
+    let @messages = @output.filter(@item.type == "message" && @item.role == "assistant")
+    let @parts = @messages.map(@item.content).flat()
+    let @texts = for @part in @parts if @part.isString() || @part.type == "output_text" || @part.type == "text" [
+      => @part.isString() ? @part : @part.text
+    ]
+    if @texts.length [ => { kind: "assistant", text: @texts.join("") } ]
+  ]
+  if @event.type == "tool_call" [ => { kind: "script", title: @entry.args.description ?? "Run mlld script" } ]
+  if @event.type == "tool_failed" [
+    let @skipped = @entry.error.isString() && @entry.error.startsWith("Not started:")
+    => { kind: "notice", text: @skipped ? "Script not started" : "Script failed or interrupted" }
+  ]
+  if @event.type == "firmhand.context" [
+    >> Recovery can also replace the working prefix. Only an adopted edit generates this harness note.
+    let @notes = @entry.data.notes.map(@item.content).flat()
+    if @notes.some(@item.text.startsWith("[harness] loaded your edited transcript.json")) [
+      => { kind: "transcript_edit", turn: @entry.data.turn }
+    ]
+  ]
+  => null
+]
+
+exe @timeline(session) = [
+  let @query = { host: "firmhand", session: @session }
+  let @conversation = @history.conversation({ ...@query, conversation: "main" })
+  let @replies = @conversation.events.filter(@item.type == "assistant_turn")
+  let @events = @history.select(@query)
+  let @rows = for @event in @events => @display(@event, @replies)
+  => @rows.filter(@item != null)
+]
+
 const @snapshot = @restore(@input.sdk.session, @input.sdk.turn, @input.sdk.branch, @input.sdk.recover)
+if @input.sdk.timeline && @snapshot.status != "missing" [
+  => { ...@snapshot, timeline: @timeline(@input.sdk.session) }
+]
 => @snapshot

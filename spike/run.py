@@ -26,12 +26,17 @@ class Stop(Exception):
     pass
 
 
+class EndChat(Exception):
+    """Left a resumed session without sending a message."""
+
+
 class Spike(agent.Agent):
     def __init__(self, directory, store, *, followup=None, pins=None, allow_account_change=False):
         super().__init__(directory)
         self.store = store
         self.allow_account_change = allow_account_change
         self.next_prompt = None
+        self.resume_prompt = None
         self.steering = read_steering
         self.followup = followup
         self.pins = pins or {}
@@ -53,7 +58,7 @@ class Spike(agent.Agent):
         return agent.sha(f"firmhand:chatgpt:{history.session}:{self.account}".encode())
 
     def load_state(self):
-        if self.followup is None:
+        if self.followup is None and not self.resume_prompt:
             return super().load_state()
         # Agent.start holds the session lock here. Check the tape before writing or running any tools.
         info = agent.read_json(self.h / "session.json", {})
@@ -64,7 +69,7 @@ class Spike(agent.Agent):
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.h) as history:
             script = (HERE / "history.mld").read_text(encoding="utf-8")
-            restored = history.replay(script, None, recover=True)
+            restored = history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
             if not self.allow_account_change and restored.get("account_tag") != self.account_tag(history):
                 reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
                           "The previous ChatGPT account is unknown")
@@ -72,6 +77,13 @@ class Spike(agent.Agent):
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
             recovery = restored.get("recovery")
+            if self.resume_prompt:
+                # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
+                self.show_context(restored["items"], meta, recovery["tail_count"] if recovery else 0)
+                self.followup = self.resume_prompt(restored)
+                if self.followup is None:
+                    raise EndChat
+                self.check_login()
             if recovery:
                 # Checkpoint the recovered context before a new prompt can add events to this batch.
                 history.withheld.update(restored["withheld"])
@@ -107,6 +119,11 @@ class Spike(agent.Agent):
         self.tool_security = result.get("security") or {}
         self.tool_failed = result["status"] != "ok"
         return result
+
+    def show_context(self, items, meta, tail=0):
+        if self.observer:
+            self.observe("working", items=items[:], path=self.h / "transcript.json",
+                         saved=meta.get("transcript_sha", ""), tail=tail)
 
     def notice(self, text):
         if self.observer:
@@ -223,6 +240,7 @@ class Spike(agent.Agent):
         replace = self.edited_pending or any(item.get("role") == "user" for item in reply["output"])
         snapshot = self.items if replace or self.replace_pending else None
         self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history))
+        self.show_context(self.items, self.meta)
         self.replace_pending = False
         if not batch["more"] and (self.next_prompt is None or batch["empty"]):
             return None
@@ -364,12 +382,14 @@ class Spike(agent.Agent):
         self.journal("user", text=text)
         self.save_transcript()
         self.save_meta()
+        self.show_context(self.items, self.meta)
 
     def run_turn(self, interactive=False):
         try:
             with conversation(self.cfg["mlld_bin"], self.h) as self.history:
                 if self.followup is None:
                     self.history.open(self.items[0]["content"][0]["text"])
+                    self.show_context(self.items, self.meta)
                 else:
                     self.history.withheld.update(self.withheld)
                     self.history.open(self.followup)
@@ -618,12 +638,18 @@ def run_session(args, store, binary, screen):
         directory = session_directory(args.resume)
         if screen:
             screen.session(directory.name)
-    text = prompt() if args.chat else args.p.strip()
-    if text is None:
-        return 0
+    if args.resume is not None and screen:
+        # Delay the first prompt until the locked tape has passed the normal resume checks.
+        text = None
+    else:
+        text = prompt() if args.chat else args.p.strip()
+        if text is None:
+            return 0
     if args.resume is not None:
         worker = Spike(directory, store, followup=text, pins=overrides,
                        allow_account_change=args.allow_account_change)
+        if screen:
+            worker.resume_prompt = screen.resume_prompt
     else:
         directory = session.create(cwd, interactive=False, overrides=overrides)
         context = session.context_block(cwd, project=session.trust(cwd) is True)
@@ -642,6 +668,8 @@ def run_session(args, store, binary, screen):
         try:
             rc = worker.run()
             break
+        except EndChat:
+            return 0
         except KeyboardInterrupt:
             worker.notice("Interrupted. Check workspace files before continuing; scripts may have made changes.")
             # Never interpret the next line of a pipe as a decision to continue after an interrupt.

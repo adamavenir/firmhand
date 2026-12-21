@@ -22,9 +22,15 @@ uv run python -I spike/run.py --tui --resume SESSION
 ```
 
 `--tui` requires a POSIX terminal. It uses the same persistent mlld chat, steering, login checks and tape
-as `--chat`. The screen shows this invocation's messages, rendered Markdown, script descriptions, and cumulative
-input/output tokens. Resuming restores model context but does not redisplay old messages. Tool output is not
-printed. The session ID is printed on exit. No prompt history is written outside the session.
+as `--chat`. `--resume SESSION` shows the conversation from the verified tape before the first prompt. Scrollback
+keeps earlier messages and script descriptions even when a context edit removed them. A marker identifies the
+turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
+The session ID is printed on exit. Input recall is in memory only.
+
+Type `/context` to inspect a local snapshot of the working transcript, including harness notes and a preview of
+any pending edits. It is not the full provider request. Calls, results, reasoning and images appear as placeholders.
+Esc returns to scrollback. Open `/context` again for a new snapshot. This command is local to the TUI: it never
+steers a batch or sends a message. In `--chat` and `-p` the same text remains an ordinary prompt.
 
 - Enter sends a message, or steers at the next tool boundary while busy. Esc then Enter inserts a newline.
 - Paste multiple lines as one draft in terminals supporting bracketed paste. Up recalls earlier prompts.
