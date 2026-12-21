@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from prompt_toolkit.filters import Condition
+from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import DynamicContainer, Window
@@ -23,6 +24,7 @@ from rich.text import Text
 
 from firmhand import __version__, attachments, brand, connections, inputs, session, style, tui, ui
 from firmhand.runtime import agent, auth, providers
+from firmhand.terminal_theme import TerminalTheme
 
 if __package__:
     from . import spike_export
@@ -119,6 +121,7 @@ class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
     shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "esc esc", "ctrl+r")]
+    preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
         ("Conversation", {"/context": "view the working transcript", "/tool": "toggle the latest script or /tool N",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
@@ -126,12 +129,13 @@ class Composer(tui.InputArea):
                      "/fork": "branch at a completed turn", "/rename": "name this conversation",
                      "/status": ui.COMMANDS["/status"], "/usage": ui.COMMANDS["/usage"], "/help": "commands and keys"}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
+        ("Display and input", preferences),
     ]
     commands = {key: value for _, group in groups for key, value in group.items()}
 
-    def __init__(self, host):
-        super().__init__(host, commands=self.commands, files=inputs.FileIndex(Path.cwd()), history=InMemoryHistory(),
-                         style=style.pt_style(host.palette), log=host.log)
+    def __init__(self, host, *, vim):
+        super().__init__(host, vim=vim, commands=self.commands, files=inputs.FileIndex(Path.cwd()),
+                         history=InMemoryHistory(), style=style.pt_style(host.palette), log=host.log)
         self.buffer.read_only = Condition(lambda: bool(host.loading or host.picker or host.switch))
 
     def _pane(self, log):
@@ -151,6 +155,8 @@ class Composer(tui.InputArea):
     def _hints(self):
         if self.host.viewing and not self.finding:
             return [("class:dim", "Esc back · snapshot frozen until closing")]
+        if self.vim and self.app.vi_state.input_mode != InputMode.INSERT:
+            return super()._hints()
         if self.host.busy and not self.finding:
             return [("class:dim", "Enter steers · Ctrl-C stops")]
         return super()._hints()
@@ -185,6 +191,8 @@ class Composer(tui.InputArea):
             host._navigate(*text.split())
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
+        elif command in self.preferences:
+            host._preference(command, text[len(command):].strip())
         elif command in ("/help", "/usage", "/status", "/copy", "/export"):
             host._local(command, text[len(command):].strip())
         elif text == "/context":
@@ -236,8 +244,12 @@ class Composer(tui.InputArea):
                 host.switch = ("resume", target)
                 host.messages.put(None)
 
+        # Let the shared Vim bindings leave insert mode before Esc can clear a draft or stop a script.
+        vi_insert = Condition(lambda: self.vim and self.app.vi_state.input_mode == InputMode.INSERT)
+        pane = Condition(lambda: host.viewing or bool(host.picker))
+
         @keys.add("c-c", filter=picking)
-        @keys.add("escape", filter=typing)
+        @keys.add("escape", filter=typing & (pane | ~vi_insert))
         def back(event):
             if host.picker and host.picker_kind:
                 host._accept_choice(None)
@@ -302,7 +314,11 @@ class Terminal(ui.PasteBuffer):
         self.switch = None
         # The terminal can receive input before the main thread enters its first prompt.
         self.waiting = not resuming
-        theme = style.detect()
+        settings = session.load_settings()
+        self.theme_setting = settings.get("theme") if settings.get("theme") in style.THEMES else "auto"
+        self.terminal_theme = None
+        theme = style.detect(self.theme_setting)
+        tui.mouse_capture[0] = settings.get("mouse", True) is not False
         self.palette = palette = style.PALETTES[theme]
         self.log = tui.ScreenLog()
         options = dict(force_terminal=True, theme=style.rich_theme(palette), markup=False, highlight=False, emoji=False)
@@ -311,13 +327,14 @@ class Terminal(ui.PasteBuffer):
         self._viewing = False
         self.preview = tui.ScreenLog()
         self.context = Console(file=self.preview, **options)
+        self.context.push_theme(style.rich_theme(palette))
         self.context_log = tui.LogConsole(self.context, self.preview)
         self.scrollback = tui.LogConsole(self.console, self.log)
         self.tools = []
         self.replies = []
         self.stats = dict.fromkeys(("input_tokens", "cached_tokens", "output_tokens", "model_calls", "tool_calls",
                                     "last_context_tokens", "transcript_edits", "cost_usd"), 0)
-        self.renderer = ui.Renderer(self.console, live=True, theme=theme)
+        self.renderer = ui.Renderer(self.console, thinking=settings.get("show_thinking"), live=True, theme=theme)
         self.renderer.logc = self.scrollback
         self.messages = Inbox()
         self.directory = None
@@ -333,7 +350,7 @@ class Terminal(ui.PasteBuffer):
         self.closed = threading.Event()
         self.error = None
         self.thread = threading.Thread(target=self._run, name="terminal")
-        self.editor = Composer(self)
+        self.editor = Composer(self, vim=settings.get("editor_mode") == "vim")
         self.app = self.editor.app
         self.log.on_change = self.app.invalidate
         self.preview.on_copy = self.log.on_copy
@@ -401,6 +418,84 @@ class Terminal(ui.PasteBuffer):
         self.cfg = cfg
         self.configure(cfg["model"], cfg.get("reasoning_effort"), cfg.get("context_window"))
         self.banner.changed()
+        self.app.invalidate()
+
+    def _appearance(self, name):
+        if self.theme_setting == "auto":
+            style._asked[:] = [name]
+            self._apply_theme(name)
+
+    def _apply_theme(self, name):
+        if self.renderer.theme == name:
+            return
+        with self.scrollback.lock:
+            self.renderer.set_theme(name)
+            self.palette = self.renderer.p
+            self.scrollback.redraw_from(0, preserve_view=True)
+        with self.context_log.lock:
+            self.context.pop_theme()
+            self.context.push_theme(style.rich_theme(self.palette))
+            self.context_log.redraw_from(0, preserve_view=True)
+        self.app.style = style.pt_style(self.palette)
+        self.app.invalidate()
+
+    def _preference(self, command, arg):
+        self.viewing = False
+        self.log.bottom()
+        if command == "/thinking":
+            key, title = "show_thinking", "Reasoning summaries"
+            choices, current = ui.Renderer.THINKING, self.renderer.thinking
+            about = {"titles": "default · hidden in chat", "full": "show provider summaries", "off": "hide summaries"}
+        elif command == "/theme":
+            key, title = "theme", "Theme"
+            choices, current = style.THEMES, self.theme_setting
+            about = {"auto": "follow terminal appearance"}
+        else:
+            vim = command == "/vim"
+            key, title = ("editor_mode", "Vim keys") if vim else ("mouse", "Mouse")
+            choices = ("on", "off")
+            if not arg:
+                enabled = self.editor.vim if vim else tui.mouse_capture[0]
+                arg = "off" if enabled else "on"
+        if not arg:
+            self.picker_kind = command
+            self.picker_title = title
+            self.selected = choices.index(current)
+            self.picker = [(item, item, " · ".join(filter(None, ("current" if item == current else "",
+                                                                  about.get(item))))) for item in choices]
+            return
+        if arg not in choices:
+            self.renderer.notice(f"{command} takes one of: {', '.join(choices)}", "warn")
+            return
+        value = arg
+        if command == "/vim":
+            value = "vim" if arg == "on" else "emacs"
+        elif command == "/mouse":
+            value = arg == "on"
+        try:
+            session.save_setting(key, value)
+        except (OSError, session.SettingsError):
+            self.renderer.notice(f"Could not save {command}. Check the next configuration.", "warn")
+            return
+        note = f"{title}: {arg}"
+        if command == "/thinking":
+            self.renderer.thinking = arg
+        elif command == "/theme":
+            self.theme_setting = arg
+            if arg != "auto":
+                self._apply_theme(arg)
+            if self.terminal_theme:
+                self.terminal_theme.set_auto(arg == "auto")
+                if arg == "auto":
+                    self.terminal_theme.refresh()
+        elif command == "/vim":
+            self.editor.set_vim(arg == "on")
+            if self.editor.vim:
+                note += " · Esc for normal mode, i to insert"
+        else:
+            tui.mouse_capture[0] = value
+            note += " · wheel scrolls, drag copies" if value else " · terminal selection, PgUp and PgDn scroll"
+        self.renderer.notice(note)
         self.app.invalidate()
 
     def _local(self, command, arg):
@@ -559,6 +654,9 @@ class Terminal(ui.PasteBuffer):
         self.picker = []
         if kind == "transfer":
             self.messages.put(value is True)
+        elif kind in Composer.preferences:
+            if value is not None:
+                self._preference(kind, value)
         elif kind == "/copy":
             if value is not None:
                 self._clipboard(value, "code block")
@@ -636,7 +734,12 @@ class Terminal(ui.PasteBuffer):
     def _run(self):
         # The agent must stay on the main thread for SIGINT. Only the editor reads the tty.
         try:
-            self.app.run(pre_run=self.ready.set, handle_sigint=False, set_exception_handler=False)
+            self.terminal_theme = TerminalTheme(self.app.input, self.app.output, self._appearance)
+            try:
+                self.terminal_theme.set_auto(self.theme_setting == "auto")
+                self.app.run(pre_run=self.ready.set, handle_sigint=False, set_exception_handler=False)
+            finally:
+                self.terminal_theme.close()
         except EOFError:
             pass
         except Exception as exc:
@@ -742,7 +845,7 @@ class Terminal(ui.PasteBuffer):
                 self._message(row["text"])
             elif kind in ("script", "outcome"):
                 self._tool_event(kind, row, replay=True)
-            elif kind in ("notice", "transcript_edit"):
+            elif kind in ("notice", "transcript_edit", "summary"):
                 self.event(kind, row)
         if restored["unfinished"]:
             self.console.print("  Unfinished turn · check the workspace before continuing", style="warn")
@@ -849,6 +952,11 @@ class Terminal(ui.PasteBuffer):
             self._tool_event(kind, data)
         elif kind == "skipped":
             self.console.print("    Not started: " + data["reason"], style="warn")
+        elif kind == "summary":
+            if self.renderer.thinking != "full":
+                return
+            self.renderer.summary = clean(data["text"])
+            self.renderer.settle()
         elif kind == "commentary":
             self._message(data["text"])
         elif kind == "steered":

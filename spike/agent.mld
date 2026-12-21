@@ -4,7 +4,7 @@ import { @apiComplete } from "./transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
 import { @account } from "./usage.mld"
-import { @advance } from "./transcript.mld"
+import { @advance, @summaries } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -136,6 +136,7 @@ const @result = loop(endless) [
   let @batch = {
     selection: { model: @cfg.model, effort: @cfg.effort },
     turn: @turn, reply: { ...@response.reply, output: @kept }, calls: @calls, ...@accounting,
+    summaries: @summaries(@reply.output ?? []),
     more: @more, empty: @empty, answer: @empty ? "" : @response.answer
   }
   @bridge.set({ batch: @batch })

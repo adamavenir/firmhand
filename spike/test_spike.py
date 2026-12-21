@@ -3263,6 +3263,118 @@ def test_context_never_dumps_tool_or_provider_payloads():
     assert [context_line(i)[1] for i in items] == ["[result hidden]", "[reasoning hidden]", "[call]", "[image]"]
 
 
+def test_tui_editor_preferences_and_appearance(launch, tmp_path, monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.key_binding.vi_state import InputMode
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    import spike_tui
+
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand-next"))
+    monkeypatch.setattr(spike_tui.style, "_asked", ["dark"])
+    monkeypatch.setattr(spike_tui.tui, "mouse_capture", [True])
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          spike_tui.Terminal(list) as client):
+        editor = client.editor
+        keys.send_text("/theme\r")
+        wait_until(lambda: client.picker_kind == "/theme", timeout=3)
+        keys.send_text("\x1b[B\r")
+        wait_until(lambda: client.theme_setting == "dark", timeout=3)
+        keys.send_text("/theme light\r")
+        wait_until(lambda: client.palette == spike_tui.style.PALETTES["light"], timeout=3)
+        keys.send_text("\x1b[?997;1nkeep")
+        wait_until(lambda: editor.buffer.text == "keep", timeout=3)
+        assert client.renderer.theme == "light"
+        keys.send_text("\x03/theme auto\r")
+        wait_until(lambda: client.terminal_theme.auto, timeout=3)
+        keys.send_text("draft\x1b[?997;1n stays")
+        wait_until(lambda: client.renderer.theme == "dark" and editor.buffer.text == "draft stays", timeout=3)
+        keys.send_text("\x03/mouse\r")
+        wait_until(lambda: not client.app.mouse_support(), timeout=3)
+        keys.send_text("/vim\r")
+        wait_until(lambda: editor.vim, timeout=3)
+        keys.send_text("hello world\x1b")
+        wait_until(lambda: client.app.vi_state.input_mode == InputMode.NAVIGATION, timeout=3)
+        keys.send_text("0xxA!")
+        wait_until(lambda: editor.buffer.text == "llo world!", timeout=3)
+        keys.send_text("\x03/thinking\r")
+        wait_until(lambda: client.picker_kind == "/thinking", timeout=3)
+        keys.send_text("\x1b[B\r")
+        wait_until(lambda: client.renderer.thinking == "full", timeout=3)
+        assert client.messages.empty()
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        restored = spike_tui.Terminal(list)
+        assert restored.editor.vim and not restored.app.mouse_support()
+        assert restored.renderer.thinking == "full" and restored.theme_setting == "auto"
+        restored._preference("/vim", "off")
+        restored._preference("/mouse", "on")
+        assert not restored.editor.vim and restored.app.mouse_support()
+        restored._preference("/theme", "light")
+        restored._preference("/theme", "invalid")
+        restored._preference("/thinking", "invalid")
+        assert spike_tui.session.load_settings() == {
+            "editor_mode": "emacs", "theme": "light", "show_thinking": "full", "mouse": True,
+        }
+    assert not launch[0].requests
+
+
+def test_tui_summary_display_live_and_resumed(launch, tmp_path):
+    from repl_driver import wait_until
+
+    server, _ = launch
+    step = {"type": "reasoning", "id": "extra", "encrypted_content": "opaqueExample",
+            "summary": [{"type": "summary_text", "text": "**Overview**\n\nPublic summary."}],
+            "content": [{"type": "reasoning_text", "text": "unrelatedPayload"}]}
+    server.script = [[step, fakes.say("First answer.")], [step, fakes.say("Another answer.")]]
+    with terminal_client() as (send, expect):
+        send(b"First.\r")
+        assert b"Public summary" not in expect(b"First answer.")
+        send(b"/thinking full\r")
+        expect(b"Reasoning summaries: full")
+        send(b"Second.\r")
+        visible = expect(b"Another answer.")
+        assert b"Public summary" in visible and b"opaqueExample" not in visible and b"unrelatedPayload" not in visible
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    (directory / "transcript.mld").write_text('bail "untrusted namesake"')
+    before = history_events(directory)
+    with terminal_client("--resume", directory.name) as (send, expect):
+        visible = expect(b"End of saved history")
+        assert b"Public summary" in visible and b"unrelatedPayload" not in visible and b"opaqueExample" not in visible
+        send(b"/export answers.md\r")
+        expect(b"answers.m")
+        output = Path("answers.md")
+        wait_until(lambda: output.exists() and "Another answer." in output.read_text(), timeout=5)
+        assert "Public summary" not in output.read_text()
+        send(b"/thinking off\r")
+        expect(b": off")
+        settings = tmp_path / ".firmhand-next" / "config.json"
+        wait_until(lambda: json.loads(settings.read_text())["show_thinking"] == "off", timeout=3)
+    with terminal_client("--resume", directory.name) as (_, expect):
+        assert b"Public summary" not in expect(b"End of saved history")
+    assert history_events(directory) == before
+    assert len(server.requests) == 2 and all(r["reasoning"]["summary"] == "auto" for r in server.requests)
+    assert "/thinking" not in json.dumps(server.requests)
+
+
+def test_display_summary_fields_only(provider_call):
+    output = [
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Public"}, {"text": "other"}]},
+        {"type": "reasoning", "encrypted_content": "opaque"},
+        {"role": "assistant", "type": "message", "vendor": {"anthropic": {"type": "thinking", "thinking": "Claude",
+                                                                         "signature": "signed"}}},
+        {"role": "assistant", "type": "message", "vendor": {"anthropic": {"type": "redacted_thinking",
+                                                                         "data": "opaque"}}},
+        {"role": "assistant", "type": "message", "vendor": {"reasoning_content": "Chat"}},
+        {"role": "assistant", "type": "message", "vendor": {"reasoning_details": [
+            {"type": "reasoning.encrypted", "data": "opaque"}, {"type": "reasoning.summary", "summary": "Gateway"}]}},
+        {"type": "function_call", "vendor": {"reasoning": "tool metadata"}},
+    ]
+    summaries = provider_call("summaries", module="./transcript.mld", output=output)
+    assert summaries == ["Public", "Claude", "Chat", "Gateway"]
+
+
 def test_tui_local_commands_before_first_message(launch, tmp_path):
     server, _ = launch
     with terminal_client() as (send, expect):
@@ -3334,6 +3446,8 @@ def test_tui_info_commands_do_not_steer(launch, screen):
     expect(b"Holding the batch")
     send(b"/export busy.md\r")
     expect(b"Export between prompts")
+    send(b"/theme light\r/mouse off\r/thinking full\r/vim on\r")
+    expect(b"Vim keys: on")
     send(b"/status\r/usage\r/copy\r/help\r")
     expect(b"Completed both.")
     assert not Path("busy.md").exists() and Path("ran").exists()

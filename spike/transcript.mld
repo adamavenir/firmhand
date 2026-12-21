@@ -62,4 +62,24 @@ exe @portable(items) = [
   => @kept.filter(@item != null)
 ]
 
-export { @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }
+>> Only provider display fields, never encrypted content, signatures, raw reasoning items or tool metadata.
+exe @displayParts(it) = [
+  if @it.type == "reasoning" && @it.summary.isArray() [
+    => @it.summary.filter(@item.type == "summary_text").map(@item.text)
+  ]
+  if @it.type != "message" || @it.role != "assistant" [ => [] ]
+  let @vendor = @it.vendor
+  if @vendor.anthropic.type == "thinking" [ => [@vendor.anthropic.thinking] ]
+  if @vendor.reasoning_details.isArray() [
+    let @parts = @vendor.reasoning_details.filter(@item.type == "reasoning.summary").map(@item.summary)
+    if @parts.length [ => @parts ]
+  ]
+  => [@vendor.reasoning_content ?? @vendor.reasoning]
+]
+
+exe @summaries(output) = [
+  let @rows = for @it in @output => @displayParts(@it)
+  => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
+]
+
+export { @summaries, @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }

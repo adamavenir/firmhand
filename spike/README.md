@@ -43,6 +43,16 @@ These TUI commands are local. They never add a prompt or steer a running batch:
   history**, including messages removed from working context, image snapshots, scripts and their visible results.
   Protected results remain withheld. Review the file before sharing it.
 
+Display and input settings take effect immediately and persist in `~/.firmhand-next/config.json`:
+
+- `/theme` opens the palette picker. `/theme light` and `/theme dark` set a palette. `/theme auto` refreshes
+  the background colour and follows terminal appearance reports where supported.
+- `/vim` and `/mouse` toggle Vim editing and mouse capture. Both also accept `on` and `off`. In Vim insert
+  mode, Esc enters normal mode; press `i` to type again. With mouse capture off, PgUp and PgDn still scroll.
+- `/thinking` opens the reasoning summary picker. `/thinking full` displays available provider summaries on
+  subsequent replies and when reopening saved history. `titles` (the default) and `off` leave summaries out of
+  interactive scrollback. This does not change reasoning effort or add summaries to `/copy` or `/export`.
+
 Between prompts, change the model without starting a new session:
 
 - `/model` or **Alt-P** opens the model picker. Type to filter or enter an unlisted ID. The list comes from saved

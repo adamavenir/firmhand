@@ -1,3 +1,4 @@
+import { @summaries } from "./transcript.mld"
 >> Rebuild a committed working context. Never execute recorded tools or trust edits as host events.
 tape @history = { name: "history" }
 
@@ -166,7 +167,9 @@ exe @display(event, replies, next) = [
     let @texts = for @part in @parts if @part.isString() || @part.type == "output_text" || @part.type == "text" [
       => @part.isString() ? @part : @part.text
     ]
-    if @texts.length [ => { kind: "assistant", text: @texts.join("") } ]
+    let @steps = for @text in @summaries(@output) => { kind: "summary", text: @text }
+    let @answer = @texts.length ? [{ kind: "assistant", text: @texts.join("") }] : []
+    => [...@steps, ...@answer]
   ]
   if @event.type == "tool_call" [
     if @entry.args_withheld [
@@ -200,7 +203,7 @@ exe @timeline(session) = [
   let @replies = @conversation.events.filter(@item.type == "assistant_turn")
   let @events = @history.select(@query)
   let @rows = for @event in @events => @display(@event, @replies, @events.at(@mx.for.index + 1))
-  => @rows.filter(@item != null)
+  => @rows.flat().filter(@item != null)
 ]
 
 const @args = @input.sdk

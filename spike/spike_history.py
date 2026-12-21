@@ -115,6 +115,8 @@ class History:
         if not checked.get("verified") or not checked.get("files"):
             raise HistoryError("Missing or invalid session tape")
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
+        # Pin imports to the installation, not a namesake file beside the tape.
+        script = script.replace('"./transcript.mld"', json.dumps(str(MODULES / "transcript.mld")))
         result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
                               payload={"session": self.session, "turn": turn, "branch": branch,
                                        "recover": recover, "timeline": timeline, "source": self.directory.name},

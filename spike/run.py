@@ -320,6 +320,8 @@ class Spike:
         if reply.get("refusal") is not None:
             raise Stop(self.host.handle_refusal(reply))
         self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
+        for text in batch.get("summaries", []):
+            self.host.observe("summary", text=text)
         if batch["answer"] and batch["more"]:
             self.host.observe("commentary", text=batch["answer"])
         if batch["answer"]:
@@ -387,7 +389,8 @@ class Spike:
             "prices": {"standard": standard, "cached": None if standard else agent.cached_pricing(model),
                        "long_above": agent.LONG_CONTEXT_ABOVE},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user, "prompt": self.host.prompt,
-                     "chat": self.next_prompt is not None, "connection": self.link.inputs() if self.link else {}},
+                     "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
+                     "connection": self.link.inputs() if self.link else {}},
         }
 
     def transcript(self):
