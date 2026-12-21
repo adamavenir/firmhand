@@ -1,4 +1,4 @@
-"""Run a single subscription-backed agent.mld session with Firmhand's existing local adapters."""
+"""Run a single agent.mld session with Firmhand's existing local adapters."""
 from __future__ import annotations
 
 import argparse
@@ -16,19 +16,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if __package__:
+    from .connection import Connection, Stop
     from .spike_history import History, HistoryError
     from .spike_workspace import Project
 else:
     # Keep the isolated, dependency-free launcher for headless use from a checkout.
     sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
+    from connection import Connection, Stop
     from spike_history import History, HistoryError
     from spike_workspace import Project
 from firmhand import hooks, session
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
-
-
-class Stop(Exception):
-    pass
 
 
 class EndChat(Exception):
@@ -38,7 +36,8 @@ class EndChat(Exception):
 class Spike:
     def __init__(self, directory, store, *, followup=None, pins=None, allow_account_change=False):
         self.host = agent.SessionHost(directory)
-        self.store = store
+        self.link = store if isinstance(store, Connection) else None
+        self.store = store if not self.link else store.store
         self.allow_account_change = allow_account_change
         self.next_prompt = None
         self.resume_prompt = None
@@ -53,7 +52,7 @@ class Spike:
         return self.host.run_task(self.start, self.run_turn)
 
     def start(self):
-        self.account = self.store.load().get("active")
+        self.account = self.link.identity if self.link else self.store.load().get("active")
         if not isinstance(self.account, str) or not self.account:
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
         resumed = self.load_state()
@@ -65,6 +64,8 @@ class Spike:
 
     def account_tag(self, history):
         # Native forks keep the tape key. Unrelated sessions should not carry a shared account identifier.
+        if self.link:
+            return agent.sha(f"firmhand:provider:{history.session}:{self.account}".encode())
         return agent.sha(f"firmhand:chatgpt:{history.session}:{self.account}".encode())
 
     def load_state(self):
@@ -83,6 +84,8 @@ class Spike:
             if not self.allow_account_change and restored.get("account_tag") != self.account_tag(self.history):
                 reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
                           "The previous ChatGPT account is unknown")
+                if self.link:
+                    reason = "The provider, endpoint or credential differs from the previous turn"
                 raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
@@ -122,6 +125,9 @@ class Spike:
         if self.followup is not None:
             # Never let a saved config redirect the credentialed driver or change the workspace sandbox.
             self.host.cfg.update(self.pins, workdir=str(Path.cwd()))
+
+        # The host always edits Responses-shaped items. Conversion happens only at the wire boundary.
+        self.host.cfg["provider"] = providers.RESPONSES
 
     def tool_mlld(self, args, number):
         return self.host.execute_script(args, number, self.dispatch)
@@ -286,7 +292,7 @@ class Spike:
             "prices": {"standard": standard, "cached": None if standard else agent.cached_pricing(model),
                        "long_above": agent.LONG_CONTEXT_ABOVE},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user, "prompt": self.host.prompt,
-                     "chat": self.next_prompt is not None},
+                     "chat": self.next_prompt is not None, "connection": self.link.inputs() if self.link else {}},
         }
 
     def transcript(self):
@@ -412,7 +418,7 @@ class Spike:
         return json.loads(frame["result"]["output"])
 
     @staticmethod
-    def answer(result):
+    def answer(result, provider="ChatGPT"):
         if result["status"] == "empty":
             raise Stop("The model returned no text or tool calls in 3 consecutive responses; no final answer received")
         if result["status"] == "usage_limit":
@@ -420,15 +426,15 @@ class Spike:
         if result["status"] == "context_full":
             raise Stop("The conversation no longer fits the context window.")
         if result["status"] == "rate_limit":
-            raise Stop("ChatGPT rate limit reached. Try again later.")
-        if result.get("http") == 401:
+            raise Stop(f"{provider} rate limit reached. Try again later.")
+        if result.get("http") == 401 and provider == "ChatGPT":
             raise Stop("ChatGPT rejected the login. Run `firmhand login` in the original installation.")
         if result.get("http"):
-            raise Stop(f"ChatGPT request failed (HTTP {result['http']})")
+            raise Stop(f"{provider} request failed (HTTP {result['http']})")
         if result["status"] == "network":
-            raise Stop("Could not reach ChatGPT. Check your connection and try again.")
+            raise Stop(f"Could not reach {provider}. Check your connection and try again.")
         if result["status"] == "interrupted":
-            raise Stop("ChatGPT stream ended before a complete response arrived.")
+            raise Stop(f"{provider} stream ended before a complete response arrived.")
         if result["status"] != "done" or not result["answer"].strip():
             raise Stop(f"No final reply ({result['status']})")
         return result["answer"]
@@ -451,10 +457,12 @@ class Spike:
                     self.history.open(self.followup)
                     self.append_user(self.followup)
                 return self.run_driver()
-        except HistoryError as exc:
+        except (HistoryError, Stop) as exc:
             return "error", str(exc)
 
     def check_login(self):
+        if self.link:
+            return self.link.check()
         if self.store.load().get("active") != self.account or not self.store.has_login():
             raise Stop("ChatGPT login changed during the session; stopped before sending.")
 
@@ -462,6 +470,16 @@ class Spike:
         # Never add the credential to os.environ, the workspace process or the RPC.
         self.host.meta["auth"] = "chatgpt"
         argv = [self.host.cfg["mlld_bin"], "serve", "live", "--stdio"]
+        if self.link:
+            self.check_login()
+            self.host.meta["auth"] = "api_key" if self.link.access else "none"
+            env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"]}
+            if self.link.access:
+                env["FIRMHAND_NEXT_ACCESS"] = self.link.access
+            with self.link.driver(HERE) as root:
+                with contextlib.closing(mlldlive.LiveMlld(argv, str(root), env, os.devnull)) as live:
+                    result = self.drive(live, None)
+            return "done", self.answer(result, self.link.provider)
         checkpoint = None
         try:
             while True:
@@ -638,7 +656,7 @@ def main(argv=None, *, default_tui=False):
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
     parser.add_argument("--resume", metavar="SESSION", help="continue a session with -p, --chat or --tui")
     parser.add_argument("--allow-account-change", action="store_true",
-                        help="allow --resume to send existing context to a different ChatGPT account")
+                        help="allow --resume to send existing context to a different account or provider")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args(argv)
     if default_tui and not any((args.chat, args.p is not None, args.check, args.sessions,
@@ -672,12 +690,23 @@ def main(argv=None, *, default_tui=False):
         return 0
     # OAuth refresh tokens rotate. Both versions must use the same lock and the same atomic credential file.
     store = auth.Store()
-    if not store.has_login():
-        raise Stop("No ChatGPT subscription login. Run `firmhand login` in the original installation.")
-    if args.check:
-        print("ChatGPT subscription login found; mlld available (offline check).")
-        return 0
     os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
+    try:
+        settings = session.read_settings()
+        cfg = session.new_config(Path.cwd(), interactive=False)
+        cfg["stream"] = settings.get("stream", True)
+        link = Connection(store, cfg)
+    except (ValueError, session.SettingsError) as exc:
+        raise Stop("Invalid provider configuration.") from exc
+    if link.plan:
+        if not store.has_login():
+            raise Stop("No ChatGPT subscription login. Run `firmhand login` in the original installation.")
+    else:
+        store = link
+    if args.check:
+        label = "ChatGPT subscription login found" if link.plan else f"{link.provider} configured"
+        print(f"{label}; mlld available (offline check).")
+        return 0
     if args.tui:
         try:
             if __package__:
@@ -710,6 +739,8 @@ def run_session(args, store, binary, screen):
     overrides = {"auth": "chatgpt", "provider": providers.RESPONSES, "api_base": auth.RESOURCE,
                  "mlld_bin": str(Path(binary).absolute()), "mlld_box": "on",
                  "shell_environment_policy": {"inherit": "core"}}
+    if isinstance(store, Connection):
+        overrides.update(provider=store.provider, auth=store.mode, api_base=store.base, api_key_env=store.env)
     if args.resume is not None:
         directory = session_directory(args.resume)
         if screen:

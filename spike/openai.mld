@@ -176,7 +176,8 @@ exe @body(cfg, items) = [
     reasoning: { effort: @cfg.reasoning_effort, "summary"?: @cfg.reasoning_summary },
     store: false,
     include: ["reasoning.encrypted_content"],
-    stream: true,
+    stream: @cfg.provider ? (@cfg.stream ?? true) : true,
+    "max_output_tokens"?: @cfg.provider && @cfg.max_output_tokens ? @cfg.max_output_tokens : null,
     "prompt_cache_key"?: @cfg.prompt_cache_key ? @cfg.session : null,
     ...@tier
   }
@@ -200,4 +201,4 @@ exe @complete(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-export { @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }
+export { @failure, @event, @deployment, @messageText, @pick, @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }

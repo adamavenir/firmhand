@@ -12,6 +12,7 @@ exe @settings(options, prices, host) = [
   >> Preserve explicit false or null; only an absent flag inherits true.
   let @flags = { parallel_tool_calls: true, prompt_cache_key: true, ...@options }
   => {
+    ...@host.connection, effort: @options.reasoning_effort,
     model: @options.model, accounts: @options.accounts,
     reasoning_effort: @options.reasoning_effort ? @options.reasoning_effort : "medium",
     reasoning_summary: @options.reasoning_summary, service_tier: @options.service_tier,

@@ -1,4 +1,5 @@
 import { @complete, @digest, @tokenUsage, @toolResult } from "./openai.mld"
+import { @apiComplete } from "./transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
 import { @account } from "./usage.mld"
@@ -62,9 +63,9 @@ const @result = loop(endless) [
   let @attempt = (@prior.attempt ?? 0) + 1
   if @attempt > @cfg.limit => done { status: "limit" }
   let @items = @prior.items ?? @start.items
-  let @reply = @complete(@cfg, @items)
+  let @reply = @cfg.provider ? @apiComplete(@cfg, @items) : @complete(@cfg, @items)
   >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
-  if @reply.status == "failed" && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
+  if !@cfg.provider && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
     let @saved = {
       turn: @turn - 1, attempt: @attempt, totals: @prior.totals, blanks: @prior.blanks,
       retries: @prior.retries, refreshed: true

@@ -31,6 +31,7 @@ def launch(tmp_path, monkeypatch):
     root = tmp_path / "driver"
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
+    shutil.copy(run.HERE / "transport.mld", root)
     shutil.copy(run.HERE / "history.mld", root)
     shutil.copy(run.HERE / "sessions.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
@@ -68,6 +69,49 @@ def launch(tmp_path, monkeypatch):
         yield server, store
     finally:
         server.close()
+
+
+def configure_api(tmp_path, monkeypatch, provider, url, **options):
+    home = tmp_path / ".firmhand-next"
+    home.mkdir(exist_ok=True)
+    config = dict(provider=provider, api_base=url, auth="api_key", api_key_env="FIXTURE_KEY", **options)
+    (home / "config.json").write_text(json.dumps(config))
+    monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_api_key_responses(launch, tmp_path, monkeypatch, stream):
+    server, store = launch
+    store.has_login.return_value = False
+    configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1", stream=stream,
+                  max_output_tokens=1024)
+    server.script = [[fakes.say("Key response.")]]
+    assert run.main() == 0
+    assert server.paths == ["/v1/responses"]
+    body, = server.requests
+    assert body["max_output_tokens"] == 1024 and body["stream"] == stream
+    key = os.environ["FIXTURE_KEY"]
+    assert any(k.lower() == "authorization" and v == "Bearer " + key for k, v in server.headers[0].items())
+    assert all(key.encode() not in p.read_bytes() for p in (tmp_path / ".firmhand-next").rglob("*") if p.is_file())
+    store.access_token.assert_not_called()
+
+
+def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
+    server.script = [[fakes.say("First")], [fakes.say("Again")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    path = directory / "config.json"
+    saved = json.loads(path.read_text())
+    saved.update(api_base=server.url + "/unexpected", api_key_env="UNSET", auth="chatgpt")
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Continue"])
+    assert run.main() == 0
+    monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
+    with pytest.raises(run.Stop, match="allow-account-change"):
+        run.main()
+    assert server.paths == ["/v1/responses"] * 2
 
 
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):

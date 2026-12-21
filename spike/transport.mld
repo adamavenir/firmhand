@@ -1,0 +1,28 @@
+import { @retryAfter, @transportFailure } from "./retry.mld"
+import { @body, @assemble, @failure } from "./openai.mld"
+
+secret @api = { from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"] }
+
+exe @send(cfg, url, options) = [
+  if !@cfg.keyed [ => @http.request(@url, @options) with { timeout: 300000 } ]
+  => @http.request(@url, @options) using secret:api with { timeout: 300000 }
+]
+
+exe @apiComplete(cfg, items) = [
+  let @id = @cfg.session.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")
+  let @extra = @cfg.prompt_cache_key ? { session_id: @id } : {}
+  let @headers = { "Content-Type": "application/json", ...@extra }
+  let @options = { method: "POST", headers: @headers, body: @body(@cfg, @items) }
+  let @url = `${@cfg.base}/responses`
+  let @start = @now.parseTime()
+  let @sent = try @send(@cfg, @url, @options)
+  let @end = @now.parseTime()
+  if !@sent.ok [ => @transportFailure(@sent.error) ]
+  let @r = @sent.value
+  if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
+  let @reply = @assemble(@r.body)
+  let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
+  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
+]
+
+export { @apiComplete }
