@@ -80,9 +80,9 @@ exe @resume(snapshot, data, totals, pending, latest, unfinished) = [
   let @meta = {
     ...@totals, turn: @data.turn, status: "running", finish_summary: null, "tool_calls"?: @snapshot.tool_calls
   }
-  let @repair = @pending ? { turn: @data.turn, usage: @data.usage } : null
+  let @repair = @pending ? { turn: @data.turn, usage: @data.usage, selection: @data.selection } : null
   => {
-    items: @snapshot.items, withheld: @snapshot.withheld, account_tag: @data.account_tag,
+    items: @snapshot.items, withheld: @snapshot.withheld, account_tag: @data.account_tag, selection: @data.selection,
     turn: @data.turn, previous: { turn: @data.turn, totals: @totals }, meta: @meta,
     recovery: @repair, tail_count: @tail, saved_len: @snapshot.items.length - @tail,
     fork_turn: @latest.payload.data.turn ?? 0, unfinished: @pending || @unfinished, replace_pending: @unfinished

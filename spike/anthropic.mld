@@ -14,14 +14,23 @@ exe @part(block) = [
   => @block
 ]
 
+>> Responses and gateways may issue IDs with pipes or more than 64 characters.
+>> Map only on the wire so call/result links and withholding keys on tape never change.
+exe @toolId(id) = [
+  if @id.match(/^[a-zA-Z0-9_-]{1,64}$/) [ => @id ]
+  let @stem = @id.replaceAll(/[^a-zA-Z0-9_-]/, "_").slice(0, 48).replaceAll(/^_+|_+$/, "")
+  let @prefix = @stem ? @stem : "call"
+  => `${@prefix}_${@hash.sha256(@id, 12)}`
+]
+
 exe @toBlocks(it) = [
   if @it.type == "function_call_output" [
-    => [{ type: "tool_result", tool_use_id: @it.call_id, content: @it.output }]
+    => [{ type: "tool_result", tool_use_id: @toolId(@it.call_id), content: @it.output }]
   ]
   if @it.type == "function_call" [
     let @parsed = try @it.arguments | @parse.strict
     let @args = @parsed.ok && @parsed.value.isObject() ? @parsed.value : {}
-    => [{ type: "tool_use", id: @it.call_id, name: @it.name, input: @args }]
+    => [{ type: "tool_use", id: @toolId(@it.call_id), name: @it.name, input: @args }]
   ]
   let @thinking = @it.vendor.anthropic
   if @thinking.type == "thinking" && @thinking.signature [ => [@thinking] ]

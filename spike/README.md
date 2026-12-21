@@ -32,6 +32,20 @@ Scrollback keeps earlier messages and script descriptions even when a context ed
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
 
+Between prompts, change the model without starting a new session:
+
+- `/model` or **Alt-P** opens the model picker. Type to filter or enter an unlisted ID. The list comes from saved
+  choices, local metadata and bundled model names, not a live availability check. `/model ID` selects directly.
+- `/effort` lists reasoning levels for the selected model. `/effort high` selects one directly.
+- `/provider` lists the four provider adapters. `/provider anthropic claude-opus-4-8` selects both at once.
+  The destination must already be configured or have a standard endpoint and available login or key.
+  Confirm a change of provider, endpoint or account before sending existing context. Cancel is the default.
+
+The next prompt starts a fresh driver with the same session, working messages, tool results and cumulative usage.
+No model request is made by a picker. Model or account changes omit earlier private reasoning and signatures from
+working context, not from the original tape. Effort-only changes retain that context. Local commands cannot steer
+an active batch and do not write global defaults.
+
 Between prompts, use these local commands to change conversations:
 
 - `/sessions` lists sessions for this workspace, newest activity first. Choose with ↑/↓ and Enter, or Esc to cancel.
@@ -71,7 +85,7 @@ after its checkpoint. `agent.mld` waits for follow-ups using native `match ask` 
 limit). The launcher handles only the fixed chat question and workspace receipt signal, never a guard or
 policy review. Ordinary follow-ups send
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
-ends the run. The driver restarts on credential refresh, not between prompts.
+ends the run. Only credential refresh or changing model settings restarts the driver between prompts.
 
 In an interactive POSIX terminal, **Enter steers**: type a new message while the agent works. A running script
 finishes, but remaining calls in that batch are marked not started. If you send a message while the model is
@@ -125,9 +139,15 @@ configuration, not provider access. Copilot requires Python 3.11+, the `copilot`
 (`uv run --extra copilot firmhand login copilot`, then `uv run --extra copilot firmhand`). Its SDK handles auth
 and organization policy, not tool execution. It does not use a custom endpoint or an API key.
 
-The editable transcript stays in Responses item format. The provider modules convert it only at the wire boundary.
-Changing the configured provider, endpoint or credential requires `--allow-account-change` to resume existing
-history. The saved session's model remains in effect on resume. A session file cannot redirect credentials.
+Use `--provider`, `--model` and `--effort` with the TUI, `--chat` or `-p`. For example:
+
+    uv run firmhand --model gpt-6.1-sol --effort high
+    uv run firmhand --resume SESSION --provider anthropic --model claude-opus-4-8 --allow-account-change
+
+The editable transcript stays in Responses item format. Checkpoints remember the model and effort, not credentials
+or endpoints. Resume with the same connection (repeat `--provider` if it was an override) to restore those choices.
+Changing provider, endpoint or credential on the CLI requires `--allow-account-change` for that resume only.
+The new connection uses its own model defaults unless overridden. A saved session cannot redirect credentials.
 
 ## Implementation
 

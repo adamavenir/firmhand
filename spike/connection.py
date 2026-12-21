@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from firmhand import session
 from firmhand.runtime import agent, copilot, providers
 
 
@@ -18,21 +19,113 @@ class Stop(Exception):
 
 
 class Connection:
+    @classmethod
+    def select(cls, store, provider=None, model=None, effort=None, *, resuming=False):
+        if provider and provider not in providers.PROVIDERS:
+            raise Stop("Choose a provider: " + ", ".join(providers.PROVIDERS))
+        if model is not None and (not model or not model.isprintable() or any(c.isspace() for c in model)):
+            raise Stop("Enter a model ID without spaces.")
+        overrides = {k: v for k, v in (("provider", provider), ("model", model)) if v}
+        try:
+            settings = session.read_settings()
+            cfg = session.new_config(Path.cwd(), interactive=False, overrides=overrides)
+            cfg["stream"] = settings.get("stream", True)
+            if not cfg.get("model") or not cfg.get("api_base"):
+                raise Stop("Set a model and api_base for this provider in the next configuration.")
+            if effort is not None and not resuming:
+                cfg["reasoning_effort"] = cls.effort(cfg, effort)
+            target = cls(store, cfg)
+        except (ValueError, session.SettingsError) as exc:
+            raise Stop("Invalid provider configuration.") from exc
+        if target.plan and not store.has_login():
+            raise Stop("No ChatGPT subscription login. Run `firmhand login` in the original installation.")
+        target.requested = {"model": model, "effort": effort}
+        target.explicit_provider = provider
+        return target
+
+    @staticmethod
+    def effort(cfg, value):
+        offered = session.model_efforts(cfg)
+        if not offered:
+            raise Stop("This model does not support reasoning effort.")
+        if value == "off":
+            value = "none"
+        elif value == "on" and offered == ["none", "high"]:
+            value = "high"
+        if value not in offered:
+            raise Stop("Choose a reasoning effort: " + ", ".join(offered))
+        return value
+
+    def choose(self, command, *args):
+        if len(args) != 1 and not (command == "/provider" and len(args) == 2):
+            raise Stop("Use /model ID, /provider NAME [MODEL] or /effort LEVEL.")
+        if command == "/provider":
+            return self.select(self.store, *args)
+        model = args[0] if command == "/model" else self.cfg["model"]
+        effort = args[0] if command == "/effort" else None
+        target = self.select(self.store, self.explicit_provider, model, effort)
+        if effort is None and not target.cfg.get("model_options") and self.provider == target.provider:
+            target.cfg["reasoning_effort"] = session.fit_effort(self.cfg.get("reasoning_effort"),
+                                                                 session.model_efforts(target.cfg))
+        return target
+
+    def pin(self):
+        if self.plan:
+            self.identity = self.store.load().get("active")
+            if not self.identity:
+                raise Stop("Cannot identify the active ChatGPT account.")
+        else:
+            self.check()
+
+    def same_account(self, other):
+        return (self.plan, self.provider, self.base, self.identity) == (
+            other.plan, other.provider, other.base, other.identity)
+
+    def overrides(self, binary):
+        return {"model": self.cfg["model"], "reasoning_effort": self.cfg.get("reasoning_effort"),
+                "auth": "chatgpt" if self.plan else self.mode, "provider": self.provider,
+                "api_base": self.base, "api_key_env": self.env,
+                "mlld_bin": str(Path(binary).absolute()), "mlld_box": "on",
+                "shell_environment_policy": {"inherit": "core"}}
+
+    @property
+    def label(self):
+        return "ChatGPT" if self.plan else self.provider
+
+    def restore(self, history, previous, transfer):
+        plan = history.pure("settings.mld", "transition", previous=previous, requested=self.requested,
+                            transfer=transfer)
+        model = plan["model"] or self.cfg["model"]
+        if not isinstance(model, str) or not model.isprintable() or any(c.isspace() for c in model):
+            raise Stop("Invalid saved model.")
+        # A saved choice may select model parameters, never a gateway route or credential.
+        if model != self.cfg["model"]:
+            self.cfg.update(session.model_changes(self.cfg, model), model=model)
+        if self.requested["effort"] is not None:
+            self.cfg["reasoning_effort"] = self.effort(self.cfg, plan["effort"])
+        elif plan["effort"]:
+            self.cfg["reasoning_effort"] = session.fit_effort(plan["effort"], session.model_efforts(self.cfg))
+        return plan["convert"]
+
+    @property
+    def options(self):
+        return {k: self.cfg[k] for k in ("request_extra", "send_reasoning", "max_output_tokens", "stream")
+                if k in self.cfg}
+
     def __init__(self, store, cfg):
+        self.cfg = cfg
         self.store = store
         self.provider = cfg["provider"]
         self.base = str(cfg.get("api_base") or "").rstrip("/")
         self.mode = cfg.get("auth") or "auto"
         self.env = cfg.get("api_key_env")
-        self.options = {k: cfg[k] for k in ("request_extra", "send_reasoning", "max_output_tokens", "stream")
-                        if k in cfg}
         default = providers.get(self.provider)
         own = self.base == default.api_base.rstrip("/")
         # No implicit billing change when a subscription expires or is signed out.
         self.plan = self.provider == providers.RESPONSES and own and self.mode in ("auto", "chatgpt")
+        self.sdk = self.identity = None
         if self.plan:
             return
-        self.sdk = None
         if self.provider == providers.COPILOT:
             if (not own or self.mode != "auto" or cfg.get("gateway") or cfg.get("request_extra")
                     or cfg.get("max_output_tokens") or self.env not in (None, default.api_key_env)):

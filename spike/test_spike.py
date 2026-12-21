@@ -98,6 +98,80 @@ def test_api_key_responses(launch, tmp_path, monkeypatch, stream):
     store.access_token.assert_not_called()
 
 
+def test_cli_switch_preserves_context_and_accounting(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    blocks = [fake.thinking("Private thought", "private-signature"), fake.text("Checking"),
+              fake.tool_use("mlld", 1, source='show "portable-result"')]
+    with contextlib.closing(fake.FakeAnthropic([blocks, [fake.text("Finished.")]])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = fakes.meta(directory)
+    args = ["--resume", directory.name, "--provider", "openai-responses", "-p", "Continue"]
+    server.script = [[fakes.say("Switched")], [fakes.say("Still switched")]]
+    with pytest.raises(run.Stop, match="allow-account-change"):
+        run.main(args)
+    assert not server.requests and before == fakes.meta(directory)
+    assert run.main(args + ["--allow-account-change", "--model", "test-model", "--effort", "high"]) == 0
+    (directory / "transcript.json").unlink()
+    assert run.main(args) == 0
+    for request in server.requests:
+        assert request["model"] == "test-model" and request["reasoning"]["effort"] == "high"
+        items = request["input"]
+        call, = [i for i in items if i["type"] == "function_call"]
+        output, = [i for i in items if i["type"] == "function_call_output"]
+        assert output["call_id"] == call["call_id"] and "portable-result" in output["output"]
+        assert "Finished." in json.dumps(items) and "private-signature" not in json.dumps(items)
+        assert all(i.get("content") for i in items if i.get("role") == "assistant")
+    with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
+        original = history.replay((run.HERE / "history.mld").read_text(), 2)
+    assert "private-signature" in json.dumps(original["items"])
+    after = fakes.meta(directory)
+    assert after["session_id"] == before["session_id"] and after["tool_calls"] == 1
+    assert after["model_calls"] == 4 and after["input_tokens"] > before["input_tokens"]
+
+
+def test_resume_effort_uses_checkpoint_model(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("Initial")], [fakes.say("Changed")]]
+    home = tmp_path / ".firmhand-next"
+    home.mkdir()
+    efforts = {run.session.DEFAULT_MODEL: "low medium", "other": "none high"}
+    (home / "models.json").write_text(json.dumps({"efforts": {"api.openai.com": efforts}}))
+    assert run.main(["--model", "other", "-p", "First"]) == 0
+    directory, = (home / "sessions").iterdir()
+    args = ["--resume", directory.name, "-p", "Next", "--effort"]
+    with pytest.raises(run.Stop, match="effort"):
+        run.main(args + ["medium"])
+    assert run.main(args + ["off"]) == 0
+    assert len(server.requests) == 2 and server.requests[-1]["reasoning"]["effort"] == "none"
+
+
+def test_model_transition_and_invalid_effort(launch, tmp_path, provider_call):
+    server, _ = launch
+    with pytest.raises(run.Stop, match="effort"):
+        run.main(["--model", "test-model", "--effort", "impossible", "-p", "No"])
+    assert not server.requests and not (tmp_path / ".firmhand-next" / "sessions").exists()
+    previous = {"model": "one", "effort": "high", "api_base": "not-a-route"}
+    for request, expected in [({"effort": "low"}, ("one", "low", False)), ({"model": "two"}, ("two", None, True))]:
+        plan = provider_call("transition", module="./settings.mld", previous=previous, requested=request,
+                             transfer=False)
+        assert plan == dict(zip(("model", "effort", "convert"), expected))
+    items = [{"type": "reasoning", "encrypted_content": "hidden"},
+             {"type": "message", "role": "assistant", "content": [], "vendor": {"anthropic": {"signature": "hidden"}}},
+             {"type": "function_call", "id": "hidden", "vendor": {"signature": "hidden"}, "name": "mlld",
+              "arguments": "{}", "call_id": "call-1"},
+             {"type": "function_call_output", "call_id": "call-1", "output": "ok"}]
+    portable = provider_call("portable", module="./transcript.mld", items=items)
+    assert len(portable) == 2 and portable[-1] == items[-1] and "hidden" not in json.dumps(portable)
+    raw = "abc|123" * 12
+    cfg = {"model": "claude-opus-4-8", "prompt": "example", "user": "example"}
+    body = provider_call("anthropicBody", module="./anthropic.mld", cfg=cfg,
+                         items=[dict(it, call_id=raw) for it in portable])
+    call, result = body["messages"]
+    assert call["content"][0]["id"] == result["content"][0]["tool_use_id"] == run.providers._anthropic_id(raw, {})
+
+
 def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch):
     server, _ = launch
     configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
@@ -2610,6 +2684,75 @@ def test_tui_interrupt_retry_after_tool(launch, monkeypatch):
         assert server.requests[-1]["input"][-1]["content"][0]["text"] == "Stop here."
 
 
+def test_tui_model_and_effort_switch(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say(text)] for text in ("Alpha reply", "Beta reply", "Gamma reply")]
+    with terminal_client("--model", "gpt-6.1-sol") as (send, expect):
+        send(b"First\r")
+        expect(b"Alpha reply")
+        send(b"Second\x1bp")
+        expect(b"unlisted model")
+        send(b"\x1b[B\r")
+        expect(b"Selected")
+        send(b"\r")
+        expect(b"Beta reply")
+        send(b"/model test-model\r")
+        expect(b"Selected ChatGPT \xc2\xb7 test-model")
+        send(b"/effort\r")
+        expect(b"Reasoning effort")
+        send(b"\x1b[A\x1b[A\r")
+        expect(b"test-model \xc2\xb7 low")
+        send(b"Third\r")
+        expect(b"Gamma reply")
+    first, second, third = server.requests
+    assert second["model"] != first["model"] and "Second" in json.dumps(second["input"])
+    assert third["model"] == "test-model" and third["reasoning"]["effort"] == "low"
+    assert len({r["prompt_cache_key"] for r in server.requests}) == 1
+    assert "Alpha reply" in json.dumps(third["input"]) and "Beta reply" in json.dumps(third["input"])
+    assert "/effort" not in json.dumps(third["input"]) and "/model" not in json.dumps(third["input"])
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 3
+
+
+def test_tui_unlisted_model_before_first_prompt(launch):
+    server, _ = launch
+    server.script = [[fakes.say("Typed choice")]]
+    with terminal_client() as (send, expect):
+        send(b"/model\r")
+        expect(b"unlisted model")
+        send(b"fixture-mx\x7fodel\r")
+        expect(b"Selected ChatGPT")
+        send(b"Hello\r")
+        expect(b"Typed choice")
+    request, = server.requests
+    assert request["model"] == "fixture-model"
+
+
+def test_tui_transfer_requires_confirmation(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("New answer")]]
+    with contextlib.closing(fake.FakeChat([{"content": "Old answer"}])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="local-example")
+        with terminal_client() as (send, expect):
+            send(b"First\r")
+            expect(b"Old answer")
+            send(b"/provider openai-responses\r")
+            expect(b"Share working context")
+            send(b"\r")
+            expect(b"Kept current")
+            assert not server.requests
+            send(b"/provider openai-responses\r")
+            expect(b"Share working context")
+            send(b"\x1b[B\r")
+            expect(b"Selected")
+            assert not server.requests
+            send(b"Next\r")
+            expect(b"New answer")
+        assert len(api.requests) == 1
+    request, = server.requests
+    assert "Old answer" in json.dumps(request["input"]) and "/provider" not in json.dumps(request["input"])
+
+
 def test_tui_chat_provider_label(launch, tmp_path, monkeypatch):
     with contextlib.closing(fake.FakeChat([{"content": "Chat works."}])) as api:
         configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="local-example")
@@ -2948,8 +3091,9 @@ def test_tui_navigation_never_steers(launch, screen):
                       fakes.call("mlld", 2, source="run cmd { touch last }")], [fakes.say("Batch finished.")]]
     send(b"Start.\r")
     expect(b"First script")
-    send(b"/fork\r/new\r/sessions\r/rename Not now\r")
+    send(b"/fork\r/new\r/sessions\r/rename Not now\r/model other\r/effort high\r/provider anthropic\r")
     expect(b"Switch sessions between prompts.")
+    expect(b"Switch models between prompts.")
     expect(b"Batch finished.")
     assert Path("last").exists()
     assert len(server.requests) == 2

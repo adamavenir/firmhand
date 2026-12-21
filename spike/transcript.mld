@@ -25,4 +25,19 @@ exe @advance(items, kept, results, ack, messages) = [
   => [...@context, ...@users]
 ]
 
-export { @mergeEdit, @finishTurn, @advance }
+>> Private reasoning, signatures and provider IDs are meaningful only to the model that produced them.
+>> Keep the original tape intact; the first new checkpoint snapshots this portable working context.
+exe @portable(items) = [
+  let @kept = for @it in @items if @it.type != "reasoning" [
+    if @it.type == "function_call" [
+      => { type: @it.type, call_id: @it.call_id, name: @it.name, arguments: @it.arguments }
+    ]
+    if @it.role != "assistant" [ => @it ]
+    let @text = @it.content.isString() ? @it.content : @it.content.map(@item.text ?? "").join("")
+    if !@text [ => null ]
+    => { type: "message", role: "assistant", content: [{ type: "output_text", text: @text }] }
+  ]
+  => @kept.filter(@item != null)
+]
+
+export { @mergeEdit, @finishTurn, @advance, @portable }

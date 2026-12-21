@@ -33,11 +33,16 @@ class EndChat(Exception):
     """Left a resumed session without sending a message."""
 
 
+class Reconnect(Exception):
+    """The next prompt belongs to a new, separately credentialed driver."""
+
+
 class Spike:
     def __init__(self, directory, store, *, followup=None, pins=None, allow_account_change=False):
         self.host = agent.SessionHost(directory)
-        self.link = store if isinstance(store, Connection) else None
-        self.store = store if not self.link else store.store
+        self.target = store if isinstance(store, Connection) else None
+        self.link = self.target if self.target and not self.target.plan else None
+        self.store = self.target.store if self.target else store
         self.allow_account_change = allow_account_change
         self.next_prompt = None
         self.resume_prompt = None
@@ -59,8 +64,13 @@ class Spike:
         if self.link and self.link.sdk:
             self.link.check()
         self.account = self.link.identity if self.link else self.store.load().get("active")
+        if self.target and self.target.plan:
+            if self.target.identity is not None and self.target.identity != self.account:
+                raise Stop("ChatGPT login changed during the session; stopped before sending.")
+            self.target.identity = self.account
         if not isinstance(self.account, str) or not self.account:
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
+        self.host.load_config()
         resumed = self.load_state()
         self.load_config()
         self.host.prepare(resumed)
@@ -90,7 +100,8 @@ class Spike:
         with conversation(self.pins["mlld_bin"], self.host.h) as self.history:
             script = (HERE / "history.mld").read_text(encoding="utf-8")
             restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
-            if not self.allow_account_change and restored.get("account_tag") != self.account_tag(self.history):
+            transfer = restored.get("account_tag") != self.account_tag(self.history)
+            if not self.allow_account_change and transfer:
                 reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
                           "The previous ChatGPT account is unknown")
                 if self.link:
@@ -98,6 +109,12 @@ class Spike:
                 raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
+            convert = False
+            if self.target:
+                previous = restored.get("selection") or {"model": self.host.cfg["model"],
+                                                         "effort": self.host.cfg.get("reasoning_effort")}
+                convert = self.target.restore(self.history, previous, transfer)
+                self.apply_model()
             self.history.withheld.update(restored["withheld"])
             recovery = restored.get("recovery")
             if self.resume_prompt:
@@ -122,18 +139,26 @@ class Spike:
             self.host.transcript_sha = meta.get("transcript_sha", "")
             self.host.saved_len = restored["saved_len"]
             self.load_transcript_if_edited(when="between turns")
-            if self.host.edited_pending:
+            if convert:
+                self.host.items = self.history.pure("transcript.mld", "portable", items=self.host.items)
+            if self.host.edited_pending or convert:
                 self.replace_pending = True
         return True
 
     def load_transcript_if_edited(self, when):
         self.host.load_transcript_if_edited(when, merge=self.history.merge_edit)
 
+    def apply_model(self):
+        cfg = self.target.cfg
+        for key in ("model", "context_window", "reasoning_effort", "service_tier", "accounts", "image_max_bytes"):
+            self.host.cfg[key] = cfg.get(key)
+
     def load_config(self):
-        self.host.load_config()
         if self.followup is not None:
             # Never let a saved config redirect the credentialed driver or change the workspace sandbox.
             self.host.cfg.update(self.pins, workdir=str(Path.cwd()))
+        if self.target:
+            self.apply_model()
 
         # The host always edits Responses-shaped items. Conversion happens only at the wire boundary.
         self.host.cfg["provider"] = providers.RESPONSES
@@ -680,6 +705,9 @@ def main(argv=None, *, default_tui=False):
     mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
     mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
+    parser.add_argument("--model", help="model ID for this session")
+    parser.add_argument("--provider", choices=list(providers.PROVIDERS), help="provider for this invocation")
+    parser.add_argument("--effort", help="reasoning effort supported by the selected model")
     parser.add_argument("--resume", metavar="SESSION", help="continue a session with -p, --chat or --tui")
     parser.add_argument("--allow-account-change", action="store_true",
                         help="allow --resume to send existing context to a different account or provider")
@@ -717,18 +745,11 @@ def main(argv=None, *, default_tui=False):
     # OAuth refresh tokens rotate. Both versions must use the same lock and the same atomic credential file.
     store = auth.Store()
     os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
-    try:
-        settings = session.read_settings()
-        cfg = session.new_config(Path.cwd(), interactive=False)
-        cfg["stream"] = settings.get("stream", True)
-        link = Connection(store, cfg)
-    except (ValueError, session.SettingsError) as exc:
-        raise Stop("Invalid provider configuration.") from exc
-    if link.plan:
-        if not store.has_login():
-            raise Stop("No ChatGPT subscription login. Run `firmhand login` in the original installation.")
-    else:
-        store = link
+
+    def configured():
+        return Connection.select(store, args.provider, args.model, args.effort, resuming=args.resume is not None)
+
+    link = configured()
     if args.check:
         label = "ChatGPT subscription login found" if link.plan else f"{link.provider} configured"
         print(f"{label}; mlld available (offline check).")
@@ -744,10 +765,9 @@ def main(argv=None, *, default_tui=False):
         try:
             while True:
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
-                label = "ChatGPT" if link.plan else link.provider
-                with Terminal(lambda: list_sessions(binary), provider=label,
+                with Terminal(lambda: list_sessions(binary), provider=link.label,
                               resuming=args.resume is not None) as screen:
-                    rc = run_session(args, store, binary, screen)
+                    rc = run_session(args, link, binary, screen)
                 if not screen.switch:
                     return rc
                 action, target = screen.switch
@@ -756,19 +776,56 @@ def main(argv=None, *, default_tui=False):
                     # The previous worker must release its lock before the tape can be branched.
                     target = fork_session(binary, session_directory(screen.session_id), target).name
                 args.resume = target
+                link = configured()
         except KeyboardInterrupt:
             return 130
-    return run_session(args, store, binary, None)
+    return run_session(args, link, binary, None)
 
 
-def run_session(args, store, binary, screen):
-    prompt = screen.prompt if screen else read_prompt
+def run_session(args, link, binary, screen):
     cwd = Path.cwd()
-    overrides = {"auth": "chatgpt", "provider": providers.RESPONSES, "api_base": auth.RESOURCE,
-                 "mlld_bin": str(Path(binary).absolute()), "mlld_box": "on",
-                 "shell_environment_policy": {"inherit": "core"}}
-    if isinstance(store, Connection):
-        overrides.update(provider=store.provider, auth=store.mode, api_base=store.base, api_key_env=store.env)
+    worker = None
+    authorized = args.allow_account_change
+
+    def change_target(command, *values):
+        nonlocal link, authorized
+        candidate = None
+        try:
+            candidate = link.choose(command, *values)
+            candidate.pin()
+            if worker and not candidate.same_account(link):
+                if not screen.confirm_transfer(candidate.label, candidate.base):
+                    return "Kept current connection."
+                authorized = True
+            if link.sdk and (not worker or worker.target is not link):
+                link.sdk.close()
+            link = candidate
+            screen.set_target(link.label, link.cfg)
+            return f"Selected {link.label} · {screen.model}"
+        except Stop as exc:
+            return str(exc)
+        finally:
+            if candidate and candidate is not link and candidate.sdk:
+                candidate.sdk.close()
+
+    def prompt(*values):
+        nonlocal authorized
+        if worker:
+            authorized = False
+        text = screen.prompt(*values) if screen else read_prompt(*values)
+        return submission(text)
+
+    def submission(text):
+        if worker and worker.target is not link:
+            if text is not None:
+                raise Reconnect(text)
+            if link.sdk:
+                link.sdk.close()
+        return text
+
+    if screen:
+        screen.change_target = change_target
+        screen.set_target(link.label, link.cfg)
     if args.resume is not None:
         directory = session_directory(args.resume)
         if screen:
@@ -779,25 +836,26 @@ def run_session(args, store, binary, screen):
     else:
         text = prompt() if args.chat else args.p.strip()
         if text is None:
+            if link.sdk:
+                link.sdk.close()
             return 0
-    if args.resume is not None:
-        worker = Spike(directory, store, followup=text, pins=overrides,
-                       allow_account_change=args.allow_account_change)
-        if screen:
-            worker.resume_prompt = screen.resume_prompt
-    else:
-        directory = session.create(cwd, interactive=False, overrides=overrides)
+    if args.resume is None:
+        directory = session.create(cwd, interactive=False, overrides=link.overrides(binary))
         # Use the original prompt before adding project context or applying any future transcript edits.
         first = " ".join(text.splitlines()[0].split()) if text else ""
         session.set_title(directory, session.clip_title("".join(c for c in first if c.isprintable())))
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
-        worker = Spike(directory, store)
+        text = None
         if screen:
             screen.session(directory)
     if not screen:
         print(f"Session: {directory.name}", file=sys.stderr)
     while True:
+        worker = Spike(directory, link, followup=text,
+                       pins=link.overrides(binary), allow_account_change=authorized)
+        if screen and args.resume and text is None:
+            worker.resume_prompt = lambda restored: submission(screen.resume_prompt(restored))
         if args.chat:
             worker.next_prompt = prompt
         if screen:
@@ -810,6 +868,9 @@ def run_session(args, store, binary, screen):
             break
         except EndChat:
             return 0
+        except Reconnect as changed:
+            text, = changed.args
+            continue
         except KeyboardInterrupt:
             worker.notice("Interrupted. Check workspace files before continuing; scripts may have made changes.")
             # Never interpret the next line of a pipe as a decision to continue after an interrupt.
@@ -817,12 +878,13 @@ def run_session(args, store, binary, screen):
                 return 130
             if screen:
                 screen.interrupted()
-            text = prompt()
+            authorized = False
+            text = screen.prompt() if screen else read_prompt()
             if text is None:
                 return 130
-            # Reopen from tape, not from a possibly incomplete driver. Do not reuse an account override.
-            worker.check_login()
-            worker = Spike(directory, store, followup=text, pins=overrides)
+            # Reopen from tape, not from a possibly incomplete driver.
+            if worker.target is link:
+                worker.check_login()
     if screen and rc:
         raise Stop(worker.host.meta["finish_summary"])
     if rc or not args.chat:

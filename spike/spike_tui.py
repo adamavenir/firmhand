@@ -13,13 +13,14 @@ from pathlib import Path
 
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import InMemoryHistory
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import DynamicContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.console import Console, Group
 from rich.text import Text
 
-from firmhand import __version__, brand, inputs, session, style, tui, ui
-from firmhand.runtime import agent
+from firmhand import __version__, brand, connections, inputs, session, style, tui, ui
+from firmhand.runtime import agent, providers
 
 
 def clean(value):
@@ -110,8 +111,9 @@ class ToolEntry(ui.Deferred):
 class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
-    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "ctrl+v", "alt+p", "esc esc", "ctrl+r")]
-    commands = {"/sessions": "switch conversations", "/new": "start a new conversation",
+    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "ctrl+v", "esc esc", "ctrl+r")]
+    commands = {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort",
+                "/sessions": "switch conversations", "/new": "start a new conversation",
                 "/fork": "branch at a completed turn", "/rename": "name this conversation",
                 "/context": "view the working transcript", "/tool": "toggle the latest script or /tool N"}
 
@@ -151,6 +153,8 @@ class Composer(tui.InputArea):
         self._text_changed()
         if command in ("/sessions", "/new", "/fork", "/rename"):
             host._navigate(*text.split())
+        elif command in ("/model", "/provider", "/effort"):
+            host._choose(*text.split())
         elif text == "/context":
             host._toggle_context()
         elif command == "/tool":
@@ -167,6 +171,17 @@ class Composer(tui.InputArea):
         picking = Condition(lambda: bool(host.picker))
         typing = Condition(lambda: not self.finding)
 
+        filtering = Condition(lambda: host.picker_kind == "/model")
+
+        @keys.add(Keys.Any, filter=filtering)
+        def filter_model(event):
+            if event.data.isprintable() and not event.data.isspace():
+                host._filter_models(host.query + event.data)
+
+        @keys.add("backspace", filter=filtering)
+        def shorten(event):
+            host._filter_models(host.query[:-1])
+
         @keys.add("up", filter=picking)
         @keys.add("down", filter=picking)
         def select(event):
@@ -175,6 +190,9 @@ class Composer(tui.InputArea):
 
         @keys.add("enter", filter=picking)
         def open_session(event):
+            if host.picker_kind:
+                host._accept_choice(host.picker[host.selected][0])
+                return
             target = host.picker[host.selected]["id"]
             host.picker = []
             if target != host.session_id:
@@ -184,7 +202,9 @@ class Composer(tui.InputArea):
         @keys.add("c-c", filter=picking)
         @keys.add("escape", filter=typing)
         def back(event):
-            if host.picker or host.viewing:
+            if host.picker and host.picker_kind:
+                host._accept_choice(None)
+            elif host.picker or host.viewing:
                 host.picker = []
                 host.viewing = False
             elif self.menu_visible() or self.help:
@@ -202,7 +222,8 @@ class Composer(tui.InputArea):
         @keys.add("escape", "p", filter=typing)
         @keys.add("escape", "P", filter=typing)
         def model(event):
-            self.flash("This client uses the model in the next configuration.")
+            if not host.picker:
+                host._choose("/model")
 
         return keys
 
@@ -228,6 +249,7 @@ class Terminal:
         self.sessions = sessions
         self.loading = False
         self.picker = []
+        self.picker_kind = None
         self.selected = self.turn = 0
         self.switch = None
         # The terminal can receive input before the main thread enters its first prompt.
@@ -251,9 +273,9 @@ class Terminal:
         self.provider = provider
         self.model, self.usage = "", ""
         self.level = self.window = None
+        self.cfg = session.new_config(Path.cwd(), interactive=False)
         if not resuming:
-            cfg = session.new_config(Path.cwd(), interactive=False)
-            self.configure(cfg["model"], cfg.get("reasoning_effort"), cfg.get("context_window"))
+            self.configure(self.cfg["model"], self.cfg.get("reasoning_effort"), self.cfg.get("context_window"))
         self.busy = self.stopping = False
         self.turn_t0 = 0.0
         self.ready = threading.Event()
@@ -319,8 +341,91 @@ class Terminal:
             self.stopping = True
             os.kill(os.getpid(), signal.SIGINT)
 
+    def set_target(self, label, cfg):
+        self.provider = label
+        self.cfg = cfg
+        self.configure(cfg["model"], cfg.get("reasoning_effort"), cfg.get("context_window"))
+        self.banner.changed()
+        self.app.invalidate()
+
+    def _choose(self, command, *args):
+        self.viewing = False
+        if not self.waiting or not self.messages.empty():
+            self.console.print("Switch models between prompts.", style="dim")
+            return
+        if args:
+            self.waiting = False
+            self.loading = True
+            self.messages.put((command, *args))
+            return
+        cfg = self.cfg
+        if command == "/effort":
+            current = cfg.get("reasoning_effort")
+            offered = session.model_efforts(cfg)
+            if not offered:
+                self.console.print("This model does not support reasoning effort.", style="dim")
+                return
+            choices = [(name, ui.effort_label(name, offered)) for name in offered]
+            title = "Reasoning effort"
+        elif command == "/provider":
+            current = cfg["provider"]
+            choices = [(name, name) for name in providers.PROVIDERS]
+            title = "Provider"
+        else:
+            current = cfg["model"]
+            names = connections.saved_models(cfg)
+            if not names:
+                cache = session.models_cache().get("models") or {}
+                names = [k for k, v in cache.items() if isinstance(v, dict) and v.get("visibility", "list") == "list"]
+                if not cfg.get("gateway") and current.startswith(("gpt-", "claude-")):
+                    prefix = current.split("-")[0] + "-"
+                    names = [m for m in [*names, *session.CONTEXT_WINDOWS] if m.startswith(prefix)]
+            choices = [(name, clean(name)) for name in dict.fromkeys([current, *(cfg.get("model_options") or {}),
+                                                                      *names])]
+            title = "Model · type to filter or enter an unlisted model"
+        self.selected = next((i for i, (v, _) in enumerate(choices) if v == current), 0)
+        self.picker_title = title
+        self.picker_kind = command
+        self.picker = [(v, name, "current" if v == current else "") for v, name in choices]
+
+        if command == "/model":
+            self.query = ""
+            self.all_models = self.picker
+
+    def _filter_models(self, query):
+        self.query = query
+        rows = [row for row in self.all_models if query.casefold() in row[0].casefold()]
+        if query and not any(row[0] == query for row in rows):
+            rows.append((query, f"Use “{query}”", "unlisted model"))
+        self.selected = 0
+        self.picker = rows
+
+    def _accept_choice(self, value):
+        kind = self.picker_kind
+        self.picker_kind = None
+        self.picker = []
+        if kind == "transfer":
+            self.messages.put(value is True)
+        elif value:
+            self._choose(kind, value)
+
+    def confirm_transfer(self, label, address):
+        self.selected = 0
+        self.picker_title = "Share working context with " + clean(label) + " at " + clean(address) + "?"
+        self.picker_kind = "transfer"
+        self.picker = [(False, "Cancel", "keep current connection"), (True, "Switch", "send on next prompt")]
+        self.app.invalidate()
+        return self.messages.get() is True
+
     def _picker(self):
         size = self.app.output.get_size()
+        if self.picker_kind:
+            rows = [(name, detail) for _, name, detail in self.picker]
+            hint = "↑/↓ choose  ·  Enter select  ·  Esc cancel"
+            if self.picker_kind == "/model" and self.query:
+                hint += "  ·  filter: " + self.query
+            return tui.picker_body(self.picker_title, rows, list(range(len(rows))), self.selected, size.columns,
+                                   height=size.rows - 3, hint=hint)
         rows = []
         for row in self.picker:
             status = "current" if row["id"] == self.session_id else clean(str(row["status"]))
@@ -518,12 +623,18 @@ class Terminal:
         self.waiting = True
         self.app.invalidate()
         text = self.messages.get()
-        while text is self.BROWSE:
-            self.selected = 0
-            self.picker = self.sessions()
+        while text is self.BROWSE or isinstance(text, tuple):
+            if text is self.BROWSE:
+                self.selected = 0
+                self.picker = self.sessions()
+                if not self.picker:
+                    self.console.print("No saved sessions in this workspace.", style="dim")
+            else:
+                message = self.change_target(*text)
+                self.console.print(clean(message), style="dim")
+                if self.closed.is_set():
+                    return None
             self.loading = False
-            if not self.picker:
-                self.console.print("No saved sessions in this workspace.", style="dim")
             self.waiting = True
             self.app.invalidate()
             text = self.messages.get()

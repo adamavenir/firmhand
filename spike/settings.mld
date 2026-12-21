@@ -25,4 +25,14 @@ exe @settings(options, prices, host) = [
   }
 ]
 
-export { @settings }
+>> A checkpoint can remember a model, not an endpoint, account, or authentication mode.
+>> An explicit choice wins. A new connection starts with its own defaults.
+exe @transition(previous, requested, transfer) = [
+  let @saved = @transfer ? {} : @previous
+  let @model = @requested.model ?? @saved.model
+  let @changed = @transfer || (@previous.model && @model != @previous.model)
+  let @effort = @requested.effort ?? (@changed ? null : @saved.effort)
+  => { model: @model, effort: @effort, convert: @changed ? true : false }
+]
+
+export { @settings, @transition }

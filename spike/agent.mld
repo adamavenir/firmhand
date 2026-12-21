@@ -120,6 +120,7 @@ const @result = loop(endless) [
   let @kept = @empty ? @output.filter(@item.role == "user") : @output
   let @more = @unfinished || (@empty && @blanks < 3)
   let @batch = {
+    selection: { model: @cfg.model, effort: @cfg.effort },
     turn: @turn, reply: { ...@response.reply, output: @kept }, calls: @calls, ...@accounting,
     more: @more, empty: @empty, answer: @empty ? "" : @response.answer
   }
