@@ -15,10 +15,14 @@ import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
-
-from spike_history import History, HistoryError
-from spike_workspace import Project
+if __package__:
+    from .spike_history import History, HistoryError
+    from .spike_workspace import Project
+else:
+    # Keep the isolated, dependency-free launcher for headless use from a checkout.
+    sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
+    from spike_history import History, HistoryError
+    from spike_workspace import Project
 from firmhand import hooks, session
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
@@ -651,12 +655,12 @@ def read_prompt(answer=None):
             return line.strip()
 
 
-def main():
+def main(argv=None, *, default_tui=False):
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group(required=not default_tui)
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--chat", action="store_true", help="read one prompt per line until EOF")
-    mode.add_argument("--tui", action="store_true", help="open the interactive terminal client")
+    mode.add_argument("--tui", action="store_true", help="open the interactive terminal client (default for firmhand)")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
     mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
     mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
@@ -665,7 +669,10 @@ def main():
     parser.add_argument("--allow-account-change", action="store_true",
                         help="allow --resume to send existing context to a different ChatGPT account")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if default_tui and not any((args.chat, args.p is not None, args.check, args.sessions,
+                                args.fork is not None, args.history is not None)):
+        args.tui = True
     if args.tui and (os.name != "posix" or not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.error("--tui requires a POSIX terminal; use --chat for line input")
     if args.allow_account_change and args.resume is None:
@@ -702,7 +709,10 @@ def main():
     os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
     if args.tui:
         try:
-            from spike_tui import Terminal
+            if __package__:
+                from .spike_tui import Terminal
+            else:
+                from spike_tui import Terminal
         except ImportError as exc:
             raise Stop("The terminal client needs project dependencies. Run `uv sync` first.") from exc
         try:
@@ -790,8 +800,21 @@ def run_session(args, store, binary, screen):
     return rc
 
 
-if __name__ == "__main__":
+def console():
+    args = sys.argv[1:]
+    # Keep account management and other existing subcommands available on this branch.
+    if args and (not args[0].startswith("-") or args[0] == "--version"):
+        from firmhand.cli import main as command
+        return command(args)
+    return launch(args, default_tui=True)
+
+
+def launch(args, *, default_tui=False):
     try:
-        sys.exit(main())
+        return main(args, default_tui=default_tui)
     except (Stop, HistoryError, agent.SessionBusy, auth.AuthError, OSError) as error:
         sys.exit(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(launch(sys.argv[1:]))

@@ -1813,6 +1813,29 @@ def test_steering_refreshes_login_without_replaying_completed_tool(launch, monke
     assert json.dumps(server.requests[3]["input"]).count("Report the result.") == 1
 
 
+def test_console_defaults_to_next_tui(launch, monkeypatch):
+    server, store = launch
+    from firmhand_next import run as installed
+    from firmhand_next import spike_tui
+
+    assert (installed.HERE / "agent.mld").is_file()
+    monkeypatch.setattr(installed, "HERE", run.HERE)
+    monkeypatch.setattr(sys, "argv", ["firmhand"])
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    screen = Mock()
+    screen.prompt.return_value = None
+    screen.switch = None
+    terminal = Mock()
+    terminal.return_value.__enter__ = Mock(return_value=screen)
+    terminal.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(spike_tui, "Terminal", terminal)
+    assert installed.console() == 0
+    screen.prompt.assert_called_once_with()
+    assert not server.requests
+    store.access_token.assert_not_called()
+
+
 @contextlib.contextmanager
 def terminal_client(*args, setup=""):
     if os.name != "posix":

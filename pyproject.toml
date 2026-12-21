@@ -38,7 +38,7 @@ Homepage = "https://github.com/microsoft/FreeHand"
 Issues = "https://github.com/microsoft/FreeHand/issues"
 
 [project.scripts]
-firmhand = "firmhand.cli:main"
+firmhand = "firmhand_next.run:console"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyflakes>=3"]
@@ -48,10 +48,12 @@ vertex = ["google-auth[requests]>=2,<3"]
 [tool.setuptools.dynamic]
 version = { attr = "firmhand.__version__" }
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["firmhand", "firmhand.runtime", "firmhand.integrations", "firmhand_next"]
+package-dir = {"" = "src", firmhand_next = "spike"}
 
 [tool.setuptools.package-data]
+firmhand_next = ["*.mld", "mlld-config.json"]
 firmhand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "web/*"]
 
 [tool.pytest.ini_options]

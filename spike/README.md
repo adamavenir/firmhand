@@ -18,13 +18,13 @@ Run the launcher from a trusted installation. To work in another folder, invoke 
 For the full-screen client, use the project's existing prompt_toolkit and Rich dependencies:
 
 ```sh
-uv run python -I spike/run.py --tui
-uv run python -I spike/run.py --tui --resume SESSION
+uv run firmhand
+uv run firmhand --resume SESSION
 ```
 
-`--tui` requires a POSIX terminal. It uses the same persistent mlld chat, steering, login checks and tape
-as `--chat`. `--resume SESSION` shows the conversation from the verified tape before the first prompt. Scrollback
-keeps earlier messages and script descriptions even when a context edit removed them. A marker identifies the
+`uv run firmhand` defaults to `--tui`, which requires a POSIX terminal. It uses the same persistent mlld chat, steering,
+login checks and tape as `--chat`. `--resume SESSION` shows the conversation from the verified tape before the first prompt.
+Scrollback keeps earlier messages and script descriptions even when a context edit removed them. A marker identifies the
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
 
