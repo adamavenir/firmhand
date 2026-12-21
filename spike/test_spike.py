@@ -143,7 +143,7 @@ def test_mlld_carries_history_across_turns(launch, updates, tmp_path, monkeypatc
         result, status = current[-2:]
         assert result["call_id"] == f"call_mlld_{turn}"
         assert fakes.developer_texts([status])[0].startswith(f"[harness] turn {turn} ")
-        assert update == {"turn": turn, "append": [result, status]}
+        assert update == {"turn": turn, "append": [status]}
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     saved = fakes.transcript(directory)
     assert [item.get("id") for item in saved if item["type"] == "reasoning"] == ["rs0", "rs1", "rs2"]
@@ -182,6 +182,29 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert fakes.transcript(directory)[0]["content"][0]["image_url"].startswith(run.imagefiles.PREFIX)
     assert fakes.meta(directory)["input_tokens"] == 4006
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "question"])
+def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatch, tmp_path, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
+    execute = Mock(return_value="Done.")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    script = run.HERE / "agent.mld"
+    source = script.read_text()
+    if fault == "duplicate":
+        dispatch = next(line for line in source.splitlines() if "@bridge.set({ dispatch:" in line)
+        source = source.replace("    let @next = @receipt()", "    let @next = @receipt()\n" + dispatch)
+    else:
+        source = source.replace('match ask "Workspace receipt"', 'match ask "Unrelated question"')
+    script.write_text(source)
+    previous = signal.getsignal(signal.SIGINT)
+    assert run.main() == 1
+    assert signal.getsignal(signal.SIGINT) == previous
+    assert execute.call_count == (1 if fault == "duplicate" else 0)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert "Unexpected" in fakes.meta(directory)["finish_summary"]
+    assert len(server.requests) == 1
 
 
 def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatch):
@@ -1239,6 +1262,7 @@ def chat(monkeypatch, lines, *args):
 def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeypatch, capsys):
     server, store = launch
     executions = []
+    receipts = []
     answers = []
     request = run.mlldlive.LiveMlld.request
 
@@ -1246,6 +1270,8 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         req = request(self, method, **params)
         if method == "execute" and params.get("filepath", "").endswith("agent.mld"):
             executions.append(req.proc)
+        if method == "state:update" and params["path"] == "receipt":
+            receipts.append(params["value"])
         if method == "ask:answer":
             answers.append(params.get("text", params.get("chosen")))
         return req
@@ -1262,8 +1288,10 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     store.access_token.assert_called_once()
     assert len(server.requests) == 5
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
-    assert answers == ["Second?", "Third?", "1"]
-    assert all(len(u["append"]) == 1 for u in updates[1:4:2])
+    assert answers == ["1", "1", "Second?", "1", "1", "Third?", "1"]
+    assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
+    assert receipts[1]["output"].startswith("one\n") and receipts[3]["output"].startswith("two\n")
+    assert all(len(u["append"]) == 1 for u in updates)
     assert all("replace" not in u for u in updates)
     items = server.requests[-1]["input"]
     users = [i["content"][0]["text"] for i in items if i.get("role") == "user"]

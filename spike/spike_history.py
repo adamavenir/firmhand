@@ -68,9 +68,9 @@ class History:
 
     def assistant(self, batch, model):
         reply = batch["reply"]
-        ids = [call["result"]["call_id"] for call in batch["calls"]]
         self.record(kind="assistant", conversation="main", model=reply.get("model") or model,
-                    message=json.dumps(reply["output"], ensure_ascii=False), toolUseIds=ids, stopReason=reply["status"])
+                    message=json.dumps(reply["output"], ensure_ascii=False), toolUseIds=batch["calls"],
+                    stopReason=reply["status"])
 
     def call(self, call):
         self.record(kind="tool_call", tool=mlldlive.HostSession.TOOL, toolUseId=call["result"]["call_id"],
@@ -101,7 +101,7 @@ class History:
                 for item in replacement
             ]
         if pending:
-            data["ids"] = [call["result"]["call_id"] for call in batch["calls"]]
+            data["ids"] = batch["calls"]
             data["output_count"] = len(batch["reply"]["output"])
         self.record(kind="event", type="firmhand.batch" if pending else "firmhand.context", data=data)
 

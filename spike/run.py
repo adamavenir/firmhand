@@ -167,8 +167,9 @@ class Spike(agent.Agent):
         else:
             print(text, file=sys.stderr)
 
-    def accept(self, batch):
-        # Defer Ctrl-C during tape writes. Only the workspace request can be safely unwound mid-batch.
+    @contextlib.contextmanager
+    def batch_signals(self):
+        # Keep Ctrl-C deferred across interleaved RPC events until every requested call has an outcome.
         self.interrupted = self.executing = False
 
         def interrupt(signum, frame):
@@ -178,19 +179,17 @@ class Spike(agent.Agent):
 
         previous = signal.signal(signal.SIGINT, interrupt)
         try:
-            ack = self.commit_batch(batch)
+            yield
         finally:
             signal.signal(signal.SIGINT, previous)
         if self.interrupted:
             raise KeyboardInterrupt
-        return ack
 
-    def tool(self, number, call, *, redirected):
-        if self.interrupted or redirected:
-            reason = "interrupted" if self.interrupted else "redirected"
-            item = {**call["result"], "output": f"Not started: the user {reason} this batch."}
+    def tool(self, call):
+        if "skip" in call:
+            item = {**call["result"], "output": call["error"]}
             self.history.result(item, True, {})
-            self.observe("skipped", reason=reason)
+            self.observe("skipped", reason=call["skip"])
             return item
         self.history.call(call)
         self.tool_security = {}
@@ -209,7 +208,7 @@ class Spike(agent.Agent):
                 self.executing = True
                 if self.interrupted:
                     raise KeyboardInterrupt
-                result = self.tool_mlld(args, number)
+                result = self.tool_mlld(args, call["number"])
             except KeyboardInterrupt:
                 self.interrupted = True
                 self.tool_failed = True
@@ -239,7 +238,8 @@ class Spike(agent.Agent):
                      status=reply["status"], **usage["tokens"], cost_usd=round(cost, 6) if cost is not None else None,
                      latency_s=round(latency, 1), incomplete=reply.get("incomplete_details"))
 
-    def commit_batch(self, batch):
+    def begin(self, batch):
+        self.redirects = []
         turn = self.meta["turn"] = batch["turn"]
         self.edited_pending = False
         reply = batch["reply"]
@@ -252,7 +252,6 @@ class Spike(agent.Agent):
         if batch["answer"]:
             self.journal("assistant", text=batch["answer"])
         self.items.extend(reply["output"])
-        host_start = len(self.items)
         if reply["status"] == "incomplete":
             detail = json.dumps(reply.get("incomplete_details"))
             self.notes.append(f"[harness] the model response was cut off: {detail}")
@@ -263,11 +262,9 @@ class Spike(agent.Agent):
                 self.history.assistant(batch, self.cfg["model"])
                 self.history.checkpoint(batch, [], prefix, self.account_tag(self.history), pending=True)
             self.save_meta()
-        steering = []
-        for number, call in enumerate(batch["calls"], 1):
-            if self.next_prompt and not self.interrupted and not steering:
-                steering = self.steering()
-            self.items.append(self.tool(number, call, redirected=bool(steering)))
+
+    def accept(self, batch):
+        turn, reply = batch["turn"], batch["reply"]
         self.load_transcript_if_edited(when="mid-turn")
         notes_start = len(self.items)
         self.flush_notes()
@@ -293,10 +290,10 @@ class Spike(agent.Agent):
         if replace:
             ack["replace"] = self.transcript()[:]
         else:
-            ack["append"] = self.items[host_start:]
+            ack["append"] = self.items[notes_start:]
         if self.next_prompt and batch["more"] and not self.interrupted:
             # Also catch input during the last tool. All calls must be paired before the new user messages.
-            steering.extend(self.steering())
+            steering = self.redirects + self.steering()
             if steering:
                 self.check_login()
                 for text in steering:
@@ -330,11 +327,15 @@ class Spike(agent.Agent):
     def transcript(self):
         return imagefiles.outgoing(self, self.provider.name)
 
+    @staticmethod
+    def expected_ask(ask, question, label, *, free_text=True):
+        return (ask.get("source") == "person" and ask.get("menu") == "developer"
+                and bool(ask.get("freeText")) == free_text
+                and ask.get("question") == [{"text": question, "agentWritten": False}]
+                and ask.get("options") == [{"id": "1", "label": label, "agentWritten": False}])
+
     def prompt_reply(self, ask, pending):
-        # Never treat a review, permission request, or model-written question as the chat input channel.
-        if (not pending or ask.get("source") != "person" or ask.get("menu") != "developer" or not ask.get("freeText")
-                or ask.get("question") != [{"text": "Next message", "agentWritten": False}]
-                or ask.get("options") != [{"id": "1", "label": "End chat", "agentWritten": False}]):
+        if not pending or not self.expected_ask(ask, "Next message", "End chat"):
             raise Stop("Unexpected question from agent.mld")
         answer, ack = pending
         text = self.next_prompt(answer)
@@ -357,32 +358,67 @@ class Spike(agent.Agent):
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = None
+        pending = active = receipt = None
+        dispatched = 0
+        stack = contextlib.ExitStack()
 
-        def update(ack):
-            updated = live.request("state:update", requestId=req.id, path="ack", value=ack).wait(10)
+        def update(ack, path="ack"):
+            updated = live.request("state:update", requestId=req.id, path=path, value=ack).wait(10)
             if "error" in updated:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def receive(frame):
-            nonlocal deadline, pending
+            nonlocal deadline, pending, active, receipt, dispatched
             if frame["type"] == "guard_ask":
                 ask = frame["guard_ask"]
-                ack, reply = self.prompt_reply(ask, pending)
-                pending = None
-                if ack is not None:
-                    update(ack)
-                deadline = time.monotonic() + 3600
+                if receipt is not None:
+                    if not self.expected_ask(ask, "Workspace receipt", "Ready", free_text=False):
+                        raise Stop("Unexpected question from agent.mld")
+                    if self.next_prompt and not self.interrupted and not self.redirects:
+                        self.redirects = self.steering()
+                    receipt.update(interrupted=self.interrupted, redirected=bool(self.redirects))
+                    update(receipt, "receipt")
+                    reply = {"chosen": "1"}
+                    receipt = None
+                else:
+                    ack, reply = self.prompt_reply(ask, pending)
+                    pending = None
+                    if ack is not None:
+                        update(ack)
+                    deadline = time.monotonic() + 3600
                 result = live.request("ask:answer", requestId=req.id, askId=ask["askId"], **reply).wait(10)
                 if "error" in result:
-                    raise Stop("Cannot deliver chat input to agent.mld")
+                    raise Stop("Cannot deliver input to agent.mld")
                 return
             if frame["type"] != "state:write":
                 return
-            if pending or frame["write"]["path"] != "batch":
+            path, value = frame["write"]["path"], frame["write"]["value"]
+            if pending or receipt is not None:
                 raise Stop("Unexpected state write from agent.mld")
-            batch = frame["write"]["value"]
+            if path == "batch" and active is None:
+                stack.enter_context(self.batch_signals())
+                active = value
+                dispatched = 0
+                self.begin(active)
+                if active["calls"]:
+                    receipt = {"turn": active["turn"], "number": 0}
+                    return
+            elif path == "dispatch" and active is not None:
+                number = value["number"]
+                if (value["turn"] != active["turn"] or number != dispatched + 1
+                        or number > len(active["calls"])
+                        or value["result"]["call_id"] != active["calls"][number - 1]):
+                    raise Stop("Unexpected tool dispatch from agent.mld")
+                dispatched = number
+                item = self.tool(value)
+                self.items.append(item)
+                receipt = {"turn": active["turn"], "number": number, "output": item["output"]}
+                return
+            elif not (path == "commit" and active and value == active["turn"] and dispatched == len(active["calls"])):
+                raise Stop("Unexpected state write from agent.mld")
+            batch, active = active, None
             ack = self.accept(batch)
+            stack.close()
             if ack is not None:
                 if batch["more"]:
                     if ack.get("steer"):
@@ -391,11 +427,12 @@ class Spike(agent.Agent):
                 else:
                     pending = batch["answer"], ack
 
-        prompts = {"asks": "host", "askTimeoutMs": 86_400_000} if self.next_prompt else {}
+        prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         payload = {**self.settings(), "items": self.transcript(), "checkpoint": checkpoint}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
-        frame = req.wait(float("inf"), receive, check_timeout)
+        with stack:
+            frame = req.wait(float("inf"), receive, check_timeout)
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")

@@ -4,7 +4,43 @@ import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
-state external .untrusted @bridge = { batch: object?, ack: object }
+state external .untrusted @bridge = {
+  batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
+}
+
+>> Block on a fixed host-only question instead of polling while a workspace script is running.
+exe @receipt() = match ask "Workspace receipt" [
+  "Ready" => @bridge.receipt
+]
+
+exe @dispatch(turn, calls) = [
+  if !@calls.length [ => [] ]
+  let @first = @receipt()
+  let @results = loop(endless) [
+    let @previous = @input ?? { receipt: @first, items: [] }
+    let @gate = @previous.receipt
+    let @index = @previous.items.length
+    if @gate.turn != @turn || @gate.number != @index => bail "Unexpected workspace receipt"
+    if @index == @calls.length => done @previous.items
+    let @call = @calls[@index]
+    let @skip = match [
+      @gate.interrupted => "interrupted"
+      @gate.redirected => "redirected"
+      * => null
+    ]
+    let @action = match [
+      @skip != null => { skip: @skip, error: `Not started: the user ${@skip} this batch.` }
+      * => @prepareTool(@call)
+    ]
+    let @template = @toolResult(@call.call_id)
+    @bridge.set({ dispatch: { turn: @turn, number: @index + 1, result: @template, ...@action } })
+    let @next = @receipt()
+    let @item = { ...@template, output: @next.output }
+    continue { receipt: @next, items: [...@previous.items, @item] }
+  ]
+  @bridge.set({ commit: @turn })
+  => @results
+]
 
 >> Wait for the next message without polling external state while the user is thinking.
 exe @prompt() = match ask "Next message" [
@@ -32,10 +68,7 @@ const @result = loop(endless) [
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
   let @usage = @account(@prior.totals, @tokens, @cfg, @reply.usage.cost_usd)
-  let @calls = for @call in @response.calls [
-    let @prepared = @prepareTool(@call)
-    => { result: @toolResult(@call.call_id), ...@prepared }
-  ]
+  let @calls = for @call in @response.calls => @call.call_id
   let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
   let @empty = !@unfinished && @response.reply.refusal == null && @response.answer.trim().length == 0
   let @blanks = @empty ? (@prior.blanks ?? 0) + 1 : 0
@@ -49,6 +82,7 @@ const @result = loop(endless) [
   }
   @bridge.set({ batch: @batch })
   if @response.reply.refusal != null => done { status: "refused" }
+  let @results = @dispatch(@turn, @response.calls)
   if @blanks >= 3 => done { status: "empty" }
   if !@more && !@cfg.chat => done { status: "done", answer: @response.answer }
   let @message = @more ? null : @prompt()
@@ -61,7 +95,7 @@ const @result = loop(endless) [
     continue
   ]
   >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
-  let @context = @ack.replace ?? [...@items, ...@kept, ...@ack.append]
+  let @context = @ack.replace ?? [...@items, ...@kept, ...@results, ...@ack.append]
   >> Steering arrives at a tool boundary, after every requested call has an outcome.
   let @messages = @more ? (@ack.steer ?? []) : [@message]
   let @users = for @text in @messages [

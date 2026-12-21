@@ -61,7 +61,8 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
 after its checkpoint. `agent.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
-limit). Only the fixed chat question gets an answer, never a guard or policy review. Ordinary follow-ups send
+limit). The launcher handles only the fixed chat question and workspace receipt signal, never a guard or
+policy review. Ordinary follow-ups send
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
 ends the run. The driver restarts on credential refresh, not between prompts.
 
@@ -145,11 +146,15 @@ The policy history, unlike the conversation, is **not** rolled back. The origina
 **TODO:** Revisit workspace snapshots and file restoration after the prototype. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
-Each model turn produces one state write with usage, transcript items and the ordered batch of validated calls.
-Python sends the settings and starting transcript once per driver. On each non-final turn, mlld appends the
-model output and Python returns just the tool results and harness notes. A mid-turn edit or a new user message
-(which can contain local images) replaces the live history with the saved version expanded for the provider. Only one
-update is outstanding at a time.
+Each turn starts with a `batch` event containing usage, model output and ordered call IDs. `agent.mld`
+checks for steering and interruption before each call to the one `mlld` tool. It sends one `dispatch` at a time:
+a validated script, validation error or skipped outcome. The host runs at most one script per dispatch, mirrors
+its result and returns it via untrusted external state. A fixed `match ask` signal wakes the driver without
+polling; neither tool output nor script text travels through the chat input channel. The host checks turn,
+sequence number and call ID before executing. After the last receipt, mlld emits `commit` and appends the ordered
+results to its own conversation. The final acknowledgment carries just notes and steering, unless an edit or
+image snapshot requires replacing the entire context.
+
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
 The launcher prints the session ID on stderr. `--sessions` lists IDs, turns and status for the current working
