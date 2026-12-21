@@ -2736,7 +2736,7 @@ def test_console_defaults_to_next_tui(launch, monkeypatch):
 
 
 @contextlib.contextmanager
-def terminal_client(*args, setup="", ready=b"? for shortcuts"):
+def terminal_client(*args, setup="", ready=b"? for shortcuts", exits=False):
     if os.name != "posix":
         pytest.skip("POSIX terminal")
     import fcntl
@@ -2770,7 +2770,8 @@ def terminal_client(*args, setup="", ready=b"? for shortcuts"):
             try:
                 expect(ready)
                 yield tty.write, expect
-                tty.write(b"\x04")
+                if not exits:
+                    tty.write(b"\x04")
                 assert proc.wait(timeout=5) == 0
                 assert termios.tcgetattr(slave)[3] & modes == before
             finally:
@@ -4146,3 +4147,35 @@ def test_post_turn_per_message_not_per_tool_or_driver(launch, tmp_path, monkeypa
     assert [e["status"] for e in events] == ["replied", "replied", "done", "interrupted"]
     assert all(e["event"] == "post_turn" and e["session"] == directory.name for e in events)
     assert all(e["cwd"] == str(Path.cwd()) and e["elapsed_s"] >= 0 for e in events)
+
+
+@pytest.mark.parametrize("trusted", [True, False])
+def test_project_trust_precedes_first_prompt(launch, tmp_path, trusted, capsys):
+    server, _ = launch
+    cwd = Path.cwd()
+    (cwd / "AGENTS.md").write_text("project-notice")
+    skill = cwd / ".agents/skills/sample"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: sample\ndescription: project-skill\n---\nRead me.")
+    server.script = [[fakes.say("Received.")] for _ in range(3)]
+    assert run.main() == 0
+    assert "not trusted" in capsys.readouterr().err
+    with terminal_client(ready=b"Do you trust") as (send, expect):
+        send(b"\r" if trusted else b"no\r")
+        expect(b"? for shortcuts")
+        send(b"Hello\r")
+        expect(b"Received.")
+    assert run.session.trust(cwd) is trusted
+    assert run.main() == 0
+    assert len(server.requests) == 3
+    for request, include in zip(server.requests, [False, trusted, trusted]):
+        body = json.dumps(request["input"])
+        assert ("project-notice" in body) == ("project-skill" in body) == include
+
+
+def test_cancel_project_trust_before_session(launch, tmp_path):
+    server, _ = launch
+    Path("CLAUDE.md").write_text("project instructions")
+    with terminal_client(ready=b"Do you trust", exits=True) as (send, expect):
+        send(b"\x1b")
+    assert not server.requests and not (tmp_path / ".firmhand-next/sessions").exists()

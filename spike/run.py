@@ -823,6 +823,29 @@ def read_prompt(answer=None):
             return line.strip()
 
 
+def project_ready(cwd, tui, store):
+    trusted = session.trust(cwd)
+    if trusted or not (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
+        return True
+    if not tui:
+        hint = " Run firmhand interactively here to choose trust." if trusted is None else ""
+        print("This folder is not trusted. Omitting project instructions and skills." + hint, file=sys.stderr)
+    elif trusted is None:
+        if __package__:
+            from .accounts import Dialog
+        else:
+            from accounts import Dialog
+        dialog = Dialog(store)
+        choice = dialog.pick("Do you trust the files in this folder?", [
+            (True, "Yes, I trust this folder", "Load project instructions and skills"),
+            (False, "No", "Leave project instructions and skills out"),
+        ], dialog.clean(session.project_key(cwd)))
+        if choice is None:
+            return False
+        session.set_trust(cwd, choice)
+    return True
+
+
 def main(argv=None, *, default_tui=False):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=not default_tui)
@@ -904,6 +927,8 @@ def main(argv=None, *, default_tui=False):
             raise Stop("The terminal client needs project dependencies. Run `uv sync` first.") from exc
         try:
             while True:
+                if args.resume is None and not project_ready(Path.cwd(), True, store):
+                    return 0
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
                 with Terminal(lambda: list_sessions(binary), provider=link.label, store=store,
                               resuming=args.resume is not None) as screen:
@@ -1007,6 +1032,8 @@ def run_session(args, link, binary, screen):
                 link.sdk.close()
             return 0
     if args.resume is None:
+        if not screen:
+            project_ready(cwd, False, link.store)
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary))
         # Use the original prompt before adding project context or applying any future transcript edits.
         text = message.text
