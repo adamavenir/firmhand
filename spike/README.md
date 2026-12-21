@@ -94,6 +94,9 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 `model` and `reasoning_effort` in its `config.json` select the model and effort. The subscription endpoint is fixed.
 
 - `agent.mld` owns the loop and live conversation. It decides which calls to dispatch and whether to continue.
+- `settings.mld` builds driver settings from selected model options, pricing data and host session facts. It fixes
+  the 20-request budget per prompt, normalizes reasoning and cache settings, and prefers session pricing over the
+  built-in or cached model rates. The host keeps connection details and sandbox configuration out of these inputs.
 - `openai.mld` builds subscription requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.

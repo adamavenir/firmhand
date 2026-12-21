@@ -306,25 +306,18 @@ class Spike(agent.Agent):
                 ack["steer"] = steering
         return ack
 
-    def settings(self):
-        cfg = self.cfg
-        rates = self._rates(0)
+    def settings_inputs(self):
+        # The full session config can contain environment overrides and connection details.
+        fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
+                  "reasoning_summary", "service_tier", "pricing_per_token")
+        model = str(self.cfg["model"])
+        standard = agent.PRICING.get(agent.base_model(model))
         return {
-            "chat": self.next_prompt is not None,
-            "previous": self.previous,
-            "rates": rates,
-            "long_above": int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
-            "model": cfg["model"],
-            "accounts": cfg.get("accounts"),
-            "prompt": self.prompt,
-            "user": self.user,
-            "session": self.meta["session_id"],
-            "limit": cfg["max_turns"],
-            "parallel_tool_calls": bool(cfg.get("parallel_tool_calls", True)),
-            "prompt_cache_key": bool(cfg.get("prompt_cache_key", True)),
-            "reasoning_effort": cfg.get("reasoning_effort"),
-            "reasoning_summary": cfg.get("reasoning_summary"),
-            "service_tier": cfg.get("service_tier"),
+            "options": {key: self.cfg[key] for key in fields if key in self.cfg},
+            "prices": {"standard": standard, "cached": None if standard else agent.cached_pricing(model),
+                       "long_above": agent.LONG_CONTEXT_ABOVE},
+            "host": {"id": self.meta["session_id"], "user": self.user, "prompt": self.prompt,
+                     "chat": self.next_prompt is not None},
         }
 
     def transcript(self):
@@ -431,7 +424,8 @@ class Spike(agent.Agent):
                     pending = batch["answer"], ack
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
-        payload = {**self.settings(), "items": self.transcript(), "checkpoint": checkpoint}
+        payload = {**self.settings_inputs(), "previous": self.previous, "items": self.transcript(),
+                   "checkpoint": checkpoint}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
         with stack:
@@ -736,7 +730,7 @@ def run_session(args, store, binary, screen):
     prompt = screen.prompt if screen else read_prompt
     cwd = Path.cwd()
     overrides = {"auth": "chatgpt", "provider": providers.RESPONSES, "api_base": auth.RESOURCE,
-                 "mlld_bin": str(Path(binary).absolute()), "max_turns": 20, "mlld_box": "on",
+                 "mlld_bin": str(Path(binary).absolute()), "mlld_box": "on",
                  "shell_environment_policy": {"inherit": "core"}}
     if args.resume is not None:
         directory = session_directory(args.resume)

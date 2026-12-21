@@ -1,4 +1,5 @@
 import { @complete, @digest, @tokenUsage, @toolResult } from "./openai.mld"
+import { @settings } from "./settings.mld"
 import { @account } from "./usage.mld"
 import { @advance } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
@@ -49,14 +50,15 @@ exe @prompt() = match ask "Next message" [
   * => @mx.answer.text
 ]
 
-const @cfg = @input.sdk
+const @start = @input.sdk
+const @cfg = @settings(@start.options, @start.prices, @start.host)
 const @result = loop(endless) [
   >> Turn and usage are session-wide. The request budget and login retry belong to one user prompt.
-  let @prior = @input ?? @cfg.checkpoint ?? @cfg.previous
+  let @prior = @input ?? @start.checkpoint ?? @start.previous
   let @turn = (@prior.turn ?? 0) + 1
   let @attempt = (@prior.attempt ?? 0) + 1
   if @attempt > @cfg.limit => done { status: "limit" }
-  let @items = @prior.items ?? @cfg.items
+  let @items = @prior.items ?? @start.items
   let @reply = @complete(@cfg, @items)
   >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
   if @reply.status == "failed" && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [

@@ -1,0 +1,25 @@
+>> The prompt budget belongs to the driver, never to an editable session or a refresh checkpoint.
+const @requestLimit = 20
+
+exe @settings(options, prices, host) = [
+  let @rates = match [
+    @options.pricing_per_token => @options.pricing_per_token
+    @prices.standard => @prices.standard
+    @prices.cached => @prices.cached
+    * => {}
+  ]
+  let @above = @rates.long_above ? @rates.long_above : @prices.long_above
+  >> Preserve explicit false or null; only an absent flag inherits true.
+  let @flags = { parallel_tool_calls: true, prompt_cache_key: true, ...@options }
+  => {
+    model: @options.model, accounts: @options.accounts,
+    reasoning_effort: @options.reasoning_effort ? @options.reasoning_effort : "medium",
+    reasoning_summary: @options.reasoning_summary, service_tier: @options.service_tier,
+    parallel_tool_calls: @flags.parallel_tool_calls ? true : false,
+    prompt_cache_key: @flags.prompt_cache_key ? true : false,
+    rates: @rates, long_above: @above - (@above % 1),
+    prompt: @host.prompt, user: @host.user, session: @host.id, chat: @host.chat, limit: @requestLimit
+  }
+]
+
+export { @settings }

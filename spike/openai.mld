@@ -143,7 +143,6 @@ exe @deployment(model, accounts) = [
 
 exe @body(cfg, items) = [
   let @inputItems = for @it in @items if @replayable(@it) => @wireItem(@it)
-  let @effort = @cfg.reasoning_effort ? @cfg.reasoning_effort : "medium"
   let @tier = @cfg.service_tier != null ? { service_tier: @cfg.service_tier } : {}
   => {
     model: @deployment(@cfg.model, @cfg.accounts),
@@ -151,7 +150,7 @@ exe @body(cfg, items) = [
     input: @inputItems,
     tools: [@mlldTool(@cfg.user)],
     parallel_tool_calls: @cfg.parallel_tool_calls,
-    reasoning: { effort: @effort, "summary"?: @cfg.reasoning_summary },
+    reasoning: { effort: @cfg.reasoning_effort, "summary"?: @cfg.reasoning_summary },
     store: false,
     include: ["reasoning.encrypted_content"],
     stream: true,

@@ -35,6 +35,7 @@ def launch(tmp_path, monkeypatch):
     shutil.copy(run.HERE / "sessions.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
     shutil.copy(run.HERE / "usage.mld", root)
+    shutil.copy(run.HERE / "settings.mld", root)
     shutil.copy(run.HERE / "transcript.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
     source = (run.HERE / "openai.mld").read_text()
@@ -335,8 +336,8 @@ def provider_call(launch):
     binary = os.environ["FIRMHAND_MLLD_BIN"]
     live = run.mlldlive.LiveMlld([binary, "serve", "live", "--stdio"], str(run.HERE), dict(os.environ), os.devnull)
 
-    def call(function, **args):
-        frame = live.request("call", module="./openai.mld", function=function, args=args, noEffects=True).wait(5)
+    def call(function, *, module="./openai.mld", **args):
+        frame = live.request("call", module=module, function=function, args=args, noEffects=True).wait(5)
         assert "error" not in frame, frame.get("error")
         return frame["result"]["value"]
 
@@ -370,7 +371,47 @@ def test_native_request_matches_responses_body(launch, tmp_path, provider_call, 
         {"type": "other", "id": "keep", "extra": None},
     ]
     expected = worker.provider.body(worker, plan=True)
-    assert provider_call("body", cfg=worker.settings(), items=worker.transcript()) == expected
+    cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
+    assert provider_call("body", cfg=cfg, items=worker.transcript()) == expected
+
+
+def test_native_settings_separate_options_from_host_controls(launch, tmp_path, provider_call):
+    _, store = launch
+    worker = run.Spike(tmp_path / "session", store)
+    worker.prompt = "Use the tool."
+    worker.user = "someone"
+    worker.next_prompt = Mock()
+    worker.cfg.update(max_turns=999, limit=999, api_base="not-a-destination", mlld_box="off",
+                      request_extra={"store": True}, shell_environment_policy={"inherit": "all"})
+    del worker.cfg["parallel_tool_calls"], worker.cfg["prompt_cache_key"]
+    inputs = worker.settings_inputs()
+    assert set(inputs["options"]) == {"model", "accounts", "reasoning_effort", "reasoning_summary",
+                                      "service_tier", "pricing_per_token"}
+    inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
+    cfg = provider_call("settings", module="./settings.mld", **inputs)
+    assert cfg["limit"] == 20 and cfg["chat"] is True
+    assert cfg["session"] == worker.meta["session_id"] and cfg["prompt"] == worker.prompt
+    assert cfg["parallel_tool_calls"] is True and cfg["prompt_cache_key"] is True
+    inputs["options"].update(parallel_tool_calls=None, prompt_cache_key=None)
+    cfg = provider_call("settings", module="./settings.mld", **inputs)
+    assert cfg["parallel_tool_calls"] is False and cfg["prompt_cache_key"] is False
+
+
+@pytest.mark.parametrize("model, override", [
+    ("gw-gpt-6-astra", {}),
+    ("gw-gpt-6-astra", {"input": 0.003, "long_above": "1200"}),
+    ("custom", None),
+    ("custom", {"input": 0.001, "long_above": 0}),
+])
+def test_native_settings_match_reference_pricing(launch, tmp_path, provider_call, monkeypatch, model, override):
+    _, store = launch
+    worker = run.Spike(tmp_path / "session", store)
+    worker.cfg.update(model=model, pricing_per_token=override)
+    monkeypatch.setattr(run.agent, "cached_pricing", lambda name: {"input": 0.002, "long_above": 4000})
+    expected = worker._rates(0)
+    cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
+    assert cfg["rates"] == expected
+    assert cfg["long_above"] == int(expected.get("long_above") or run.agent.LONG_CONTEXT_ABOVE)
 
 
 @pytest.mark.parametrize("output", [
@@ -443,6 +484,7 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
 
     monkeypatch.setattr(run.Spike, "load_config", configure)
     monkeypatch.setattr(run.Spike, "account", Mock(side_effect=AssertionError("Python counted tokens")))
+    monkeypatch.setattr(run.Spike, "_rates", Mock(side_effect=AssertionError("Python selected rates")))
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[fakes.call("other", 1)], [fakes.call("other", 2)], [fakes.say("Done.")]]
     assert run.main() == 0
@@ -625,13 +667,20 @@ def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
     assert len(fakes.developer_texts(fakes.transcript(directory))) == 2
 
 
+def shorten_budget(limit):
+    # Only the fixture driver can lower the cap; there is no session configuration knob.
+    module = run.HERE / "settings.mld"
+    source = module.read_text()
+    assert "const @requestLimit = 20" in source
+    module.write_text(source.replace("const @requestLimit = 20", f"const @requestLimit = {limit}"))
+
+
 @pytest.mark.parametrize("change", ["repeat", "switch", "blanks", "limit"])
 def test_refresh_is_bounded(launch, tmp_path, monkeypatch, change):
     server, store = launch
     original = fakes.send_sse
     if change == "limit":
-        settings = run.Spike.settings
-        monkeypatch.setattr(run.Spike, "settings", lambda self: {**settings(self), "limit": 1})
+        shorten_budget(1)
 
     def send(handler, events):
         if change == "switch":
@@ -1374,8 +1423,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         return req
 
     monkeypatch.setattr(run.mlldlive.LiveMlld, "request", record)
-    settings = run.Spike.settings
-    monkeypatch.setattr(run.Spike, "settings", lambda self: {**settings(self), "limit": 2})
+    shorten_budget(2)
     server.script = [[fakes.call("mlld", 1, source='show "one"')], [fakes.say("First answer.")],
                      [fakes.call("mlld", 2, source='show "two"')], [fakes.say("Second answer.")],
                      [fakes.say("Third answer.")], [fakes.say("Resumed.")]]
@@ -1816,8 +1864,7 @@ def test_live_steer_finishes_current_script_and_skips_rest(launch, tmp_path, mon
 def test_steering_at_last_tool_after_edit_resets_request_budget(launch, tmp_path, monkeypatch, updates):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
-    settings = run.Spike.settings
-    monkeypatch.setattr(run.Spike, "settings", lambda self: {**settings(self), "limit": 1})
+    shorten_budget(1)
     waiting = []
 
     def tool(self, args, number):
