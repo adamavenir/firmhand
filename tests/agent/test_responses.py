@@ -54,7 +54,7 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
                                       "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd"}
     inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
     cfg = provider_call("settings", module="./settings.mld", **inputs)
-    assert cfg["limit"] == 20 and cfg["chat"] is True
+    assert "limit" not in cfg and cfg["max_turns"] == 999 and cfg["chat"] is True
     assert cfg["session"] == worker.host.meta["session_id"] and cfg["prompt"] == worker.host.prompt
     assert cfg["parallel_tool_calls"] is True and cfg["prompt_cache_key"] is True
     inputs["options"].update(parallel_tool_calls=None, prompt_cache_key=None)

@@ -1,6 +1,3 @@
->> The prompt budget belongs to the driver, never to an editable session or a refresh checkpoint.
-const @requestLimit = 20
-
 exe @settings(options, prices, host) = [
   let @rates = match [
     @options.pricing_per_token => @options.pricing_per_token
@@ -23,7 +20,7 @@ exe @settings(options, prices, host) = [
     request_max_retries: @options.request_max_retries ?? 4, stream_max_retries: @options.stream_max_retries ?? 5,
     retry_budget_s: @options.retry_budget_s,
     rates: @rates, long_above: @above - (@above % 1),
-    prompt: @host.prompt, user: @host.user, session: @host.id, chat: @host.chat, limit: @requestLimit
+    prompt: @host.prompt, user: @host.user, session: @host.id, chat: @host.chat
   }
 ]
 

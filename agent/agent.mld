@@ -89,11 +89,9 @@ exe @pause(seconds) = cmd { /bin/sleep "$seconds" }
 const @start = @input.sdk
 const @cfg = @settings(@start.options, @start.prices, @start.host)
 const @result = loop(endless) [
-  >> Turn and usage are session-wide. The request budget and login retry belong to one user prompt.
+  >> Turn and usage are session-wide. The turn limit and login retry belong to one user prompt.
   let @prior = @input ?? @start.checkpoint ?? @start.previous
   let @turn = (@prior.turn ?? 0) + 1
-  let @attempt = (@prior.attempt ?? 0) + 1
-  if @attempt > @cfg.limit => done { status: "limit" }
   >> A retry consumes a request, not a completed turn. Cost follows the session across prompts.
   let @spent = @prior.turns ?? 0
   let @balance = @prior.balance ?? @start.balance
@@ -106,22 +104,21 @@ const @result = loop(endless) [
     @cfg.provider => @apiComplete(@options, @items)
     * => @complete(@cfg, @items)
   ]
-  if @reply.status == "unsupported_options" && @attempt < @cfg.limit [
-    continue { ...@prior, attempt: @attempt, no_options: true }
+  if @reply.status == "unsupported_options" && !@prior.no_options [
+    continue { ...@prior, no_options: true }
   ]
   >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
-  if !@cfg.provider && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
+  if !@cfg.provider && @reply.http == 401 && !@prior.refreshed [
     let @saved = {
-      turn: @turn - 1, attempt: @attempt, totals: @prior.totals, blanks: @prior.blanks,
+      turn: @turn - 1, totals: @prior.totals, blanks: @prior.blanks,
       retries: @prior.retries, turns: @spent, refreshed: true
     }
     done { status: "refresh", checkpoint: @saved }
   ]
   let @failed = @reply.status != "completed" && @reply.status != "incomplete"
-  if @failed && @attempt >= @cfg.limit => done @reply
   let @fix = @failed && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
   if @fix && @fix.turn == @turn && @fix.changed == true [
-    continue { ...@prior, items: @fix.items, attempt: @attempt }
+    continue { ...@prior, items: @fix.items }
   ]
   let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
   if @failed && !@plan => done @reply
@@ -129,7 +126,7 @@ const @result = loop(endless) [
     @bridge.set({ retry: @plan.event })
     if @plan.event.wait_s > 0 [ let @wait = @pause(@plan.event.wait_s) ]
     >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
-    continue { ...@prior, attempt: @attempt, retries: @plan.state }
+    continue { ...@prior, retries: @plan.state }
   ]
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
@@ -167,7 +164,7 @@ const @result = loop(endless) [
     items: @context, turn: @turn, totals: @accounting.usage.totals, balance: @accounting.balance,
     no_options: @prior.no_options, blanks: @continuing ? @blanks : 0,
     turns: @continuing ? @spent + 1 : 0,
-    attempt: @continuing ? @attempt : 0, refreshed: @continuing && @prior.refreshed
+    refreshed: @continuing && @prior.refreshed
   }
 ]
 => @result

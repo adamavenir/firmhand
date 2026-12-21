@@ -588,14 +588,25 @@ class Driver:
             raise Stop(f"{provider} rate limit reached. Try again later.")
         if result.get("http") == 401 and provider == "ChatGPT":
             raise Stop("ChatGPT rejected the login. Run `firmhand login`.")
+        # Provider modules reduce untrusted errors to a fixed vocabulary before crossing the bridge.
+        code = result.get("code")
+        detail = f" · {code}" if code else ""
         if result.get("http"):
-            raise Stop(f"{provider} request failed (HTTP {result['http']})")
+            raise Stop(f"{provider} request failed (HTTP {result['http']}){detail}")
+        if result["status"] == "failed":
+            reason = {
+                "certificate": "TLS certificate verification failed",
+                "policy": "request denied by mlld policy",
+                "transport": "HTTP transport failed before receiving a response",
+                "provider": "provider reported a failed response",
+            }.get(result.get("category"), "request failed")
+            raise Stop(f"{provider}: {reason}{detail}.")
         if result["status"] == "network":
             raise Stop(f"Could not reach {provider}. Check your connection and try again.")
         if result["status"] == "interrupted":
             raise Stop(f"{provider} stream ended before a complete response arrived.")
         if result["status"] != "done" or not result["answer"].strip():
-            raise Stop(f"No final reply ({result['status']})")
+            raise Stop(f"{provider} did not return a usable final answer.")
         return result["answer"]
 
     def submit(self, messages, *, initial=False, prefix=""):

@@ -1,14 +1,12 @@
 import json
-import shutil
 import time
 from unittest.mock import Mock
 
 import pytest
 
 import fakes
-from firmhand.host import AGENT_DIR
 from firmhand.host import driver as run
-from .support import chat, history_events, replay_screen, shorten_budget, terminal_client
+from .support import chat, history_events, replay_screen, terminal_client
 
 
 def test_empty_retries_preserve_history_and_reset_after_tool(launch, tmp_path, monkeypatch):
@@ -70,7 +68,9 @@ def test_http_latency_measured_locally(launch, tmp_path, monkeypatch):
     ("failed", "context window"),
     ("error", "rate limit"),
     ("unknown", "HTTP 503"),
-    ("spoofed", "No final reply"),
+    ("spoofed", "provider reported a failed response"),
+    ("known", "invalid_prompt"),
+    ("unrecognized", "provider reported a failed response"),
 ])
 def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, kind, expected):
     server, _ = launch
@@ -86,8 +86,9 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
         if kind == "spoofed":
             return fakes.send_json(handler, 200, {"status": "http_error", "http": marker, "code": marker})
         frames = list(events)
-        if kind == "failed":
-            error = {"code": "context_length_exceeded", "message": marker}
+        if kind in ("failed", "known", "unrecognized"):
+            code = {"failed": "context_length_exceeded", "known": "invalid_prompt"}.get(kind, marker)
+            error = {"code": code, "message": marker}
             frames[-1] = {"type": "response.failed", "response": {"error": error}}
         else:
             frames[-1] = {"type": "error", "code": "rate_limit_exceeded", "message": marker, "retry_after_ms": 0}
@@ -183,7 +184,7 @@ def test_rejected_image_retry_preserves_text_and_tape(launch, tmp_path, monkeypa
 @pytest.mark.parametrize("transfer", [False, True])
 def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, monkeypatch, transfer):
     server, store = launch
-    shorten_budget(1)
+    monkeypatch.setitem(run.agent.DEFAULT_CONFIG, "max_turns", 1)
     server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
 
     def edit(self, args, number):
@@ -198,7 +199,6 @@ def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, mo
     assert "secret marker" not in json.dumps(history_events(directory))
     (directory / "transcript.json").unlink()
     (directory / ".state" / "transcript.last_good.json").unlink(missing_ok=True)
-    shutil.copy(AGENT_DIR / "settings.mld", run.AGENT_DIR)
     reject_request(server, monkeypatch, 2, 400, {"message": "bad history"})
     if transfer:
         store.load.return_value = {"active": "other"}
@@ -323,8 +323,13 @@ def test_native_retry_policy(provider_call):
     assert retry("retryPlan", cfg=cfg, failure=failure, previous=state, clock=clock) is None
     cfg["retry_budget_s"] = 0.1
     assert retry("retryPlan", cfg=cfg, failure=failure, previous={}, clock=clock) is None
-    for message in ["HTTP request to x failed: Connection Failed: invalid certificate", "policy denied"]:
-        assert retry("transportFailure", error={"message": message}) == {"status": "failed"}
+    for message, category in [("invalid certificate", "certificate"), ("policy denied", "policy"),
+                              ("other private text", "transport")]:
+        error = retry("transportFailure", error={"message": message})
+        assert error == {"status": "failed", "category": category}
+        with pytest.raises(run.Stop) as exc:
+            run.Driver.answer(error)
+        assert category in str(exc.value) and message not in str(exc.value)
 
 
 @pytest.mark.parametrize("failure", ["network", "503", "429", "stream"])
@@ -363,11 +368,9 @@ def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
 @pytest.mark.parametrize("case, expected", [("refresh", 3), ("budget", 1), ("cap", 2), ("quota", 1)])
 def test_transient_retry_limits(launch, tmp_path, monkeypatch, case, expected):
     server, store = launch
-    if case == "cap":
-        shorten_budget(2)
     config = tmp_path / ".firmhand" / "config.json"
     config.parent.mkdir()
-    settings = {"request_max_retries": 1} if case == "refresh" else {"retry_budget_s": 0.25}
+    settings = {"request_max_retries": 1} if case in ("refresh", "cap") else {"retry_budget_s": 0.25}
     config.write_text(json.dumps(settings))
 
     def send(handler, events):
@@ -411,12 +414,12 @@ def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
     assert len(fakes.developer_texts(fakes.transcript(directory))) == 2
 
 
-@pytest.mark.parametrize("change", ["repeat", "switch", "blanks", "limit"])
+@pytest.mark.parametrize("change", ["repeat", "switch", "blanks", "turn_limit"])
 def test_refresh_is_bounded(launch, tmp_path, monkeypatch, change):
     server, store = launch
     original = fakes.send_sse
-    if change == "limit":
-        shorten_budget(1)
+    if change == "turn_limit":
+        monkeypatch.setitem(run.agent.DEFAULT_CONFIG, "max_turns", 1)
 
     def send(handler, events):
         if change == "switch":
@@ -430,7 +433,9 @@ def test_refresh_is_bounded(launch, tmp_path, monkeypatch, change):
     assert run.main() == 1
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     message = fakes.meta(directory)["finish_summary"]
-    if change == "blanks":
+    if change == "turn_limit":
+        assert len(server.requests) == 2 and "firmhand login" in message
+    elif change == "blanks":
         assert len(server.requests) == 4 and "3 consecutive responses" in message
     elif change == "repeat":
         assert len(server.requests) == 2 and "firmhand login" in message
@@ -453,3 +458,15 @@ def test_refresh_error_does_not_persist_auth_details(launch, tmp_path, monkeypat
     out, err = capsys.readouterr()
     assert marker not in out + err
     assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+
+
+def test_long_tool_chain_has_no_implicit_request_cap(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    tool = Mock(return_value="done")
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", i, source="show 1")] for i in range(1, 22)] + [[fakes.say("Finished.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert len(server.requests) == fakes.meta(directory)["model_calls"] == 22
+    assert tool.call_count == 21
+    assert fakes.meta(directory)["finish_summary"] == "Finished."

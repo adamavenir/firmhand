@@ -12,7 +12,7 @@ import pytest
 
 import fakes
 from firmhand.host import driver as run
-from .support import chat, chat_command, history_events, replay_screen, shorten_budget
+from .support import chat, chat_command, history_events, replay_screen
 
 
 def test_abrupt_chat_exit_recovers_completed_prompts(launch, tmp_path, monkeypatch):
@@ -314,10 +314,10 @@ def test_live_steer_finishes_current_script_and_skips_rest(launch, tmp_path, mon
     assert json.loads(capsys.readouterr().out)["items"] == before
 
 
-def test_steering_at_last_tool_after_edit_resets_request_budget(launch, tmp_path, monkeypatch, updates):
+def test_steering_at_last_tool_after_edit_resets_turn_budget(launch, tmp_path, monkeypatch, updates):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
-    shorten_budget(1)
+    monkeypatch.setitem(run.agent.DEFAULT_CONFIG, "max_turns", 1)
     waiting = []
 
     def tool(self, args, number):

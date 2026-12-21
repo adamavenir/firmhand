@@ -63,7 +63,14 @@ exe @failure(body, http, advice) = [
     "rate_limit_error" => "rate_limit"
     * => "failed"
   ]
-  let @failed = { status: @reason, "http"?: @http }
+  >> Only fixed protocol codes are safe: even a short, identifier-shaped string can contain private data.
+  let @known = [
+    ...@permanent, "validation_error", "server_error", "overloaded_error", "server_overloaded",
+    "policy_capacity_unavailable", "invalid_image", "invalid_image_url", "invalid_prompt", "invalid_value",
+    "rate_limit_exceeded", "rate_limit_error", "bad_request", "unsupported_parameter", "invalid_tool_arguments"
+  ]
+  let @codeName = @known.includes(@code) ? @code : null
+  let @failed = { status: @reason, "http"?: @http, "code"?: @codeName, category: @http ? "http" : "provider" }
   if @reason == "failed" [
     let @repair = @rejection(@http, @code, @error)
     if @repair [ => { ...@failed, repair: @repair } ]

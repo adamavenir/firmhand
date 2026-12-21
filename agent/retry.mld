@@ -21,7 +21,12 @@ exe @transportFailure(error) = [
   let @retryable = !@error.code && !@message.includes("certificate") && @message.includes("http request to ")
   let @network = @message.match(/network error:|connection failed:|timed out|timeout|dns error:/)
   if @retryable && @network [ => { status: "network", layer: "request" } ]
-  => { status: "failed" }
+  let @category = match [
+    @message.includes("certificate") => "certificate"
+    @message.includes("policy denied") => "policy"
+    * => "transport"
+  ]
+  => { status: "failed", category: @category }
 ]
 
 >> Each provider classifies failures, never assistant content. Only sanitized status and numeric hints cross over.

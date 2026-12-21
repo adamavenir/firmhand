@@ -214,8 +214,8 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 ## Implementation
 
 - `agent.mld` owns the loop and live conversation. It decides which calls to dispatch and whether to continue.
-- `settings.mld` builds driver settings from selected model options, pricing data and host session facts. It fixes
-  the 20-request budget per prompt, normalizes reasoning and cache settings, and prefers session pricing over the
+- `settings.mld` builds driver settings from selected model options, pricing data and host session facts. It
+  normalizes reasoning and cache settings, and prefers session pricing over the
   built-in or cached model rates. The host keeps credentials and sandbox configuration out of these inputs.
 - `providers/transport.mld` handles HTTP requests with host-scoped key injection. `providers/chat.mld` and
   `providers/chat_options.mld` handle   Chat Completions, tool-call fragments, reasoning controls and vendor
@@ -326,27 +326,31 @@ account, not the login identifier or credentials. A fork checks the account at i
 without a fingerprint need the flag once, until a turn completes. A login change during a run cannot be authorized
 with this flag. Offline history, listing and forking still need no login.
 
-Each prompt allows up to 20 requests, including retries. A session's own `config.json` can set `max_turns` to a
-smaller number of completed model turns per prompt and `max_cost_usd` to stop further requests once cumulative
-recorded spend reaches the cap. Neither option raises the request ceiling. Cost is checked between requests, not
-predicted in advance. A configured `post_turn` hook runs once per user prompt, not once per tool or retry.
+A session's `config.json` can set `max_turns` to limit completed model turns per prompt and `max_cost_usd` to
+stop further requests once cumulative recorded spend reaches the cap. Failed attempts do not consume a turn.
+Cost is checked between requests, not predicted in advance. A configured `post_turn` hook runs once per user
+prompt, not once per tool or retry.
+
+On a failed turn the TUI shows the error and waits for fresh input. It does not resubmit queued steering or rerun
+completed tools. Headless runs still return a nonzero status. Provider diagnostics include failure categories,
+HTTP status and recognized protocol codes, never arbitrary error bodies.
 
 A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
 On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
-refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
-rejected request counts toward the cap. This does not rerun completed tools. There is no automatic compaction.
+refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters.
+This does not rerun completed tools. There is no automatic compaction.
 
 When a provider rejects a pending transcript edit, mlld can retry with the unedited context, keeping completed
 calls, results and subsequent user input. A checkpoint containing an unconfirmed edit also saves its redacted
 fallback for same-account recovery. Transferring a session never sends that hidden fallback to a different account.
 Image validation failures can replace image parts with rejection markers in working context. Original snapshot
-references remain on tape. Repairs count against the prompt cap, retry only a changed request, and keep raw
+references remain on tape. Repairs retry only a changed request and keep raw
 provider errors out of the session. A successful retry checkpoints the repaired context.
 
 Transient network and 5xx failures allow `request_max_retries` (default 4); HTTP 408/409, temporary rate limits
 and explicit transient stream errors allow `stream_max_retries` (default 5). These counters apply to one model
-request, and all attempts count toward the prompt cap. An unclassified 429 needs `Retry-After` to qualify.
+request. An unclassified 429 needs `Retry-After` to qualify.
 Subscription exhaustion, quota and context errors are terminal even with retry advice. Without server advice,
 waits start at 0.2 seconds and double with ±10% jitter. `retry_budget_s` optionally caps cumulative waits for
 that request. Ctrl-C cancels a wait. Failed attempts do not add transcript items, turns or token charges.

@@ -20,14 +20,6 @@ def configure_api(tmp_path, monkeypatch, provider, url, **options):
     monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
 
 
-def shorten_budget(limit):
-    # Only the fixture driver can lower the cap; there is no session configuration knob.
-    module = run.AGENT_DIR / "settings.mld"
-    source = module.read_text()
-    assert "const @requestLimit = 20" in source
-    module.write_text(source.replace("const @requestLimit = 20", f"const @requestLimit = {limit}"))
-
-
 def history_events(directory, conversation=False):
     with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], directory)) as history:
         query = {"conversation": "main"} if conversation else {}
