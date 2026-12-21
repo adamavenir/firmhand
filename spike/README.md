@@ -15,6 +15,10 @@ python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 directory.
 Run the launcher from a trusted installation. To work in another folder, invoke it by absolute path from there.
 
+The launcher composes a `SessionHost` for locks, local files, hooks and script execution. Neither live runs nor
+forks construct the Python `Agent`. The mlld loop drives provider calls; the workspace adapter checks project
+policy and passes scripts to a separate mlld process without provider credentials.
+
 For the full-screen client, use the project's existing prompt_toolkit and Rich dependencies:
 
 ```sh

@@ -71,6 +71,8 @@ def launch(tmp_path, monkeypatch):
 
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
+    assert not issubclass(run.Spike, run.agent.Agent)
+    monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
     monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
     monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
     monkeypatch.setattr(run.providers.Responses, "tool_result", Mock(side_effect=AssertionError("Python tool result")))
@@ -159,9 +161,9 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
     image.write_bytes(b"GIF89a")
 
     def tool(self, args, number):
-        if self.meta["turn"] == 2:
+        if self.host.meta["turn"] == 2:
             edited = {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": str(image)}]}
-            (self.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
+            (self.host.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
         return "finished"
 
     monkeypatch.setattr(run.Spike, "tool_mlld", tool)
@@ -358,19 +360,23 @@ def provider_call(launch):
 def test_native_request_matches_responses_body(launch, tmp_path, provider_call, options):
     _, store = launch
     worker = run.Spike(tmp_path / "session", store)
-    worker.cfg.update(options)
-    worker.user = "someone"
-    worker.prompt = "Use the tool.\nKeep `source` intact."
-    worker.items = [
-        worker.provider.user([{"type": "input_text", "text": "Hello!"}]),
+    worker.host.cfg.update(options)
+    worker.host.user = "someone"
+    worker.host.prompt = "Use the tool.\nKeep `source` intact."
+    worker.host.items = [
+        worker.host.provider.user([{"type": "input_text", "text": "Hello!"}]),
         {"type": "reasoning", "id": "missing", "summary": []},
         {"type": "reasoning", "id": "rs", "encrypted_content": "enc", "summary": []},
         {"type": "message", "id": "m", "role": "assistant", "content": [{"id": "nested", "text": "ok"}]},
         fakes.call("mlld", 1, source='show "hi"', description="Say hello"),
-        worker.provider.tool_result("call_mlld_1", "hi"),
+        worker.host.provider.tool_result("call_mlld_1", "hi"),
         {"type": "other", "id": "keep", "extra": None},
     ]
-    expected = worker.provider.body(worker, plan=True)
+    reference = run.agent.Agent(tmp_path / "reference")
+    reference.cfg.update(worker.host.cfg)
+    reference.user, reference.prompt = worker.host.user, worker.host.prompt
+    reference.items, reference.meta = worker.host.items, worker.host.meta.copy()
+    expected = reference.provider.body(reference, plan=True)
     cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
     assert provider_call("body", cfg=cfg, items=worker.transcript()) == expected
 
@@ -378,19 +384,19 @@ def test_native_request_matches_responses_body(launch, tmp_path, provider_call, 
 def test_native_settings_separate_options_from_host_controls(launch, tmp_path, provider_call):
     _, store = launch
     worker = run.Spike(tmp_path / "session", store)
-    worker.prompt = "Use the tool."
-    worker.user = "someone"
+    worker.host.prompt = "Use the tool."
+    worker.host.user = "someone"
     worker.next_prompt = Mock()
-    worker.cfg.update(max_turns=999, limit=999, api_base="not-a-destination", mlld_box="off",
+    worker.host.cfg.update(max_turns=999, limit=999, api_base="not-a-destination", mlld_box="off",
                       request_extra={"store": True}, shell_environment_policy={"inherit": "all"})
-    del worker.cfg["parallel_tool_calls"], worker.cfg["prompt_cache_key"]
+    del worker.host.cfg["parallel_tool_calls"], worker.host.cfg["prompt_cache_key"]
     inputs = worker.settings_inputs()
     assert set(inputs["options"]) == {"model", "accounts", "reasoning_effort", "reasoning_summary",
                                       "service_tier", "pricing_per_token"}
     inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
     cfg = provider_call("settings", module="./settings.mld", **inputs)
     assert cfg["limit"] == 20 and cfg["chat"] is True
-    assert cfg["session"] == worker.meta["session_id"] and cfg["prompt"] == worker.prompt
+    assert cfg["session"] == worker.host.meta["session_id"] and cfg["prompt"] == worker.host.prompt
     assert cfg["parallel_tool_calls"] is True and cfg["prompt_cache_key"] is True
     inputs["options"].update(parallel_tool_calls=None, prompt_cache_key=None)
     cfg = provider_call("settings", module="./settings.mld", **inputs)
@@ -406,9 +412,11 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
 def test_native_settings_match_reference_pricing(launch, tmp_path, provider_call, monkeypatch, model, override):
     _, store = launch
     worker = run.Spike(tmp_path / "session", store)
-    worker.cfg.update(model=model, pricing_per_token=override)
+    worker.host.cfg.update(model=model, pricing_per_token=override)
     monkeypatch.setattr(run.agent, "cached_pricing", lambda name: {"input": 0.002, "long_above": 4000})
-    expected = worker._rates(0)
+    reference = run.agent.Agent(tmp_path / "reference")
+    reference.cfg.update(worker.host.cfg)
+    expected = reference._rates(0)
     cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
     assert cfg["rates"] == expected
     assert cfg["long_above"] == int(expected.get("long_above") or run.agent.LONG_CONTEXT_ABOVE)
@@ -467,8 +475,8 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
 
     def configure(self):
         load(self)
-        self.cfg.update(pricing_per_token=rates, model="test-custom")
-        reference.cfg.update(self.cfg)
+        self.host.cfg.update(pricing_per_token=rates, model="test-custom")
+        reference.cfg.update(self.host.cfg)
 
     def send(handler, events):
         frames = list(events)
@@ -483,8 +491,8 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
         original(handler, frames)
 
     monkeypatch.setattr(run.Spike, "load_config", configure)
-    monkeypatch.setattr(run.Spike, "account", Mock(side_effect=AssertionError("Python counted tokens")))
-    monkeypatch.setattr(run.Spike, "_rates", Mock(side_effect=AssertionError("Python selected rates")))
+    assert not hasattr(run.agent.SessionHost, "account")
+    assert not hasattr(run.agent.SessionHost, "_rates")
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[fakes.call("other", 1)], [fakes.call("other", 2)], [fakes.say("Done.")]]
     assert run.main() == 0
@@ -770,8 +778,8 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
         original(handler, events)
 
     def tool(self, args, number):
-        if self.meta["turn"] == 2:
-            (self.h / "transcript.json").write_text('{"items": []}')
+        if self.host.meta["turn"] == 2:
+            (self.host.h / "transcript.json").write_text('{"items": []}')
             return "remaining result"
         return "earlier result"
 
@@ -905,7 +913,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     def tool(self, args, number):
         self.tool_security = {"secret": True} if edit else {"labels": [".secret"]}
         if edit:
-            (self.h / "transcript.json").write_text('{"items": []}')
+            (self.host.h / "transcript.json").write_text('{"items": []}')
         return "private example output"
 
     monkeypatch.setattr(run.Spike, "tool_mlld", tool)
@@ -936,13 +944,13 @@ def test_live_edit_cannot_restore_withheld_output(launch, tmp_path, monkeypatch,
         return request(self, method, **params)
 
     def tool(self, args, number):
-        if self.meta["turn"] == 1:
+        if self.host.meta["turn"] == 1:
             self.tool_security = {"secret": True}
             return "protected result"
-        context = fakes.transcript(self.h)
+        context = fakes.transcript(self.host.h)
         output, = (item for item in context if item.get("type") == "function_call_output")
         output["output"] = "restored marker"
-        (self.h / "transcript.json").write_text(json.dumps(context))
+        (self.host.h / "transcript.json").write_text(json.dumps(context))
         return "second result"
 
     monkeypatch.setattr(run.History, "request", check)
@@ -982,12 +990,12 @@ def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
 
     def remember(self, batch):
         result = accept(self, batch)
-        snapshots.append(fakes.transcript(self.h))
+        snapshots.append(fakes.transcript(self.host.h))
         return result
 
     def tool(self, args, number):
-        if self.meta["turn"] == 2:
-            (self.h / "transcript.json").write_text('{"items": []}')
+        if self.host.meta["turn"] == 2:
+            (self.host.h / "transcript.json").write_text('{"items": []}')
         return "completed script"
 
     monkeypatch.setattr(run.Spike, "accept", remember)
@@ -1220,12 +1228,13 @@ def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
 
 def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch, capsys):
     server, store = launch
+    monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
     image = tmp_path / "workspace" / "example.gif"
     image.write_bytes(b"GIF89a")
 
     def edit(self, args, number):
         edited = {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": str(image)}]}
-        (self.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
+        (self.host.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
         return "finished"
 
     monkeypatch.setattr(run.Spike, "tool_mlld", edit)
@@ -1359,7 +1368,9 @@ export { @rules }
     server.script = [[fakes.call("mlld", 1, source='const .untrusted @x = "orchid"\nshow @x')],
                      [fakes.say("Done.")], [fakes.call("mlld", 2, source="show 2")], [fakes.say("Next.")]]
     with monkeypatch.context() as patch:
-        patch.setattr(run.Project, "for_tool", lambda worker, live: None)
+        # Only the original driver knows how to write the pre-migration policy store.
+        patch.setattr(run.agent, "SessionHost", run.agent.Agent)
+        patch.setattr(run.Project, "execute", run.agent.Agent._run_mlld)
         assert run.main() == 0
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert fakes.meta(directory)["mlld_store"]
@@ -1884,7 +1895,7 @@ def test_killed_batch_checks_account_and_preserves_edits_and_withholding(launch,
 import os, signal
 def stop(self, args, number):
     if number == 2:
-        (self.h / "transcript.json").write_text('{"items": []}')
+        (self.host.h / "transcript.json").write_text('{"items": []}')
         os.kill(os.getpid(), signal.SIGKILL)
     self.tool_security = {"secret": True}
     return "private example output"
@@ -1970,7 +1981,7 @@ def test_steering_at_last_tool_after_edit_resets_request_budget(launch, tmp_path
     waiting = []
 
     def tool(self, args, number):
-        (self.h / "transcript.json").write_text('{"items": []}')
+        (self.host.h / "transcript.json").write_text('{"items": []}')
         waiting.append(["One.", "Two."])
         return "Saved."
 

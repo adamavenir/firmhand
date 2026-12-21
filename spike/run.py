@@ -35,9 +35,9 @@ class EndChat(Exception):
     """Left a resumed session without sending a message."""
 
 
-class Spike(agent.Agent):
+class Spike:
     def __init__(self, directory, store, *, followup=None, pins=None, allow_account_change=False):
-        super().__init__(directory)
+        self.host = agent.SessionHost(directory)
         self.store = store
         self.allow_account_change = allow_account_change
         self.next_prompt = None
@@ -49,14 +49,18 @@ class Spike(agent.Agent):
         self.replace_pending = False
         self.withheld = set()
 
+    def run(self):
+        return self.host.run_task(self.start, self.run_turn)
+
     def start(self):
         self.account = self.store.load().get("active")
         if not isinstance(self.account, str) or not self.account:
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
-        resumed = super().start()
-        hooks.attach(self, self.h, Path.cwd())
-        self.observe("session", model=self.cfg["model"], turn=self.meta["turn"],
-                     effort=self.cfg.get("reasoning_effort"), window=self.cfg.get("context_window"))
+        resumed = self.load_state()
+        self.load_config()
+        self.host.prepare(resumed)
+        hooks.attach(self.host, self.host.h, Path.cwd())
+        self.show_session(self.host.meta["turn"])
         return resumed
 
     def account_tag(self, history):
@@ -65,15 +69,15 @@ class Spike(agent.Agent):
 
     def load_state(self):
         if self.followup is None and not self.resume_prompt:
-            return super().load_state()
-        # Agent.start holds the session lock here. Check the tape before writing or running any tools.
-        info = agent.read_json(self.h / "session.json", {})
+            return self.host.load_state()
+        # The host holds the session lock here. Check the tape before writing or running any tools.
+        info = agent.read_json(self.host.h / "session.json", {})
         if info.get("cwd") != str(Path.cwd()):
             raise Stop("Resume from the original working directory.")
-        meta = agent.read_json(self.state_dir / "meta.json", {})
+        meta = agent.read_json(self.host.state_dir / "meta.json", {})
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
-        with conversation(self.pins["mlld_bin"], self.h) as self.history:
+        with conversation(self.pins["mlld_bin"], self.host.h) as self.history:
             script = (HERE / "history.mld").read_text(encoding="utf-8")
             restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
             if not self.allow_account_change and restored.get("account_tag") != self.account_tag(self.history):
@@ -86,8 +90,7 @@ class Spike(agent.Agent):
             recovery = restored.get("recovery")
             if self.resume_prompt:
                 # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
-                self.observe("session", model=self.cfg["model"], turn=restored["turn"],
-                             effort=self.cfg.get("reasoning_effort"), window=self.cfg.get("context_window"))
+                self.show_session(restored["turn"])
                 self.show_context(restored["items"], meta, restored["tail_count"])
                 self.followup = self.resume_prompt(restored)
                 if self.followup is None:
@@ -98,77 +101,55 @@ class Spike(agent.Agent):
                 self.history.open()
                 self.history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
                 self.notice("Recovered an unfinished batch. Check for running scripts and file changes.")
-            self.items = restored["items"]
+            self.host.items = restored["items"]
             self.previous = restored["previous"]
             self.withheld = self.history.withheld
             self.replace_pending = restored["replace_pending"]
-            self.meta.update(meta)
-            self.meta.update(restored["meta"])
-            self.transcript_sha = meta.get("transcript_sha", "")
-            self.saved_len = restored["saved_len"]
+            self.host.meta.update(meta)
+            self.host.meta.update(restored["meta"])
+            self.host.transcript_sha = meta.get("transcript_sha", "")
+            self.host.saved_len = restored["saved_len"]
             self.load_transcript_if_edited(when="between turns")
-            if self.edited_pending:
+            if self.host.edited_pending:
                 self.replace_pending = True
         return True
 
-    def merge_transcript_edit(self, items, tail):
-        return self.history.merge_edit(items, tail)
+    def load_transcript_if_edited(self, when):
+        self.host.load_transcript_if_edited(when, merge=self.history.merge_edit)
 
     def load_config(self):
-        super().load_config()
+        self.host.load_config()
         if self.followup is not None:
             # Never let a saved config redirect the credentialed driver or change the workspace sandbox.
-            self.cfg.update(self.pins, workdir=str(Path.cwd()))
+            self.host.cfg.update(self.pins, workdir=str(Path.cwd()))
 
-    def _run_mlld(self, live, args, cmd, timeout, write):
+    def tool_mlld(self, args, number):
+        return self.host.execute_script(args, number, self.dispatch)
+
+    def dispatch(self, live, args, cmd, timeout, write):
         try:
-            project = Project.for_tool(self, live)
-            if not project:
-                result = super()._run_mlld(live, args, cmd, timeout, write)
-            else:
-                result = self.run_in_project(project, args, cmd, timeout, write)
+            result = Project.execute(self.host, live, args, cmd, timeout, write)
         except (OSError, RuntimeError, ValueError) as exc:
             raise Stop("Cannot verify or update workspace policy history; check mlld and the project tape.") from exc
+        if (result.get("error") or {}).get("code") == "INVALID_REQUEST":
+            raise Stop("Model-authored workspace sessions require mlld with host_session.author support.")
         self.tool_security = result.get("security") or {}
         self.tool_failed = result["status"] != "ok"
         return result
 
-    def run_in_project(self, project, args, cmd, timeout, write):
-        self._check_cancel()
-        with project.opened(self.meta.get("mlld_parent_session")):
-            self.meta.update(mlld_session=project.key["session"], mlld_store=False)
-            self.save_meta()
-            key, check = project.check(args)
-            verdict = check.get("verdict")
-            if verdict != "allow":
-                reason = "requires approval" if verdict == "ask" else "denied"
-                write(f"mlld: project policy {reason}; the script was not run\n")
-                return {"status": "denied", "denials": [{"verdict": verdict, "check": check.get("check")}]}
-        path = str(Path(project.live.cwd) / "firmhand-script.mld")
-        with self._cancel_lock:
-            self._check_cancel()
-            self._request = project.live.request("process", script=cmd, filePath=path,
-                                                 host_session={**project.key, "author": "model"})
-        try:
-            result = self._request.run(timeout, write, on_wait=self._cache_keepalive())
-        finally:
-            with self._cancel_lock:
-                self._request = None
-        if (result.get("error") or {}).get("code") == "INVALID_REQUEST":
-            raise Stop("Model-authored workspace sessions require mlld with host_session.author support.")
-        if not self._cancel.is_set():
-            with project.opened():
-                project.record(key, result)
-        return result
+    def show_session(self, turn):
+        cfg = self.host.cfg
+        self.host.observe("session", model=cfg["model"], turn=turn, effort=cfg.get("reasoning_effort"),
+                          window=cfg.get("context_window"))
 
     def show_context(self, items, meta, tail=0):
-        if self.observer:
-            self.observe("working", items=items[:], path=self.h / "transcript.json",
-                         saved=meta.get("transcript_sha", ""), tail=tail)
+        if self.host.observer:
+            self.host.observe("working", items=items[:], path=self.host.h / "transcript.json",
+                              saved=meta.get("transcript_sha", ""), tail=tail)
 
     def notice(self, text):
-        if self.observer:
-            self.observe("notice", text=text)
+        if self.host.observer:
+            self.host.observe("notice", text=text)
         else:
             print(text, file=sys.stderr)
 
@@ -194,19 +175,19 @@ class Spike(agent.Agent):
         if "skip" in call:
             item = {**call["result"], "output": call["error"]}
             self.history.result(item, True, {})
-            self.observe("skipped", reason=call["skip"])
+            self.host.observe("skipped", reason=call["skip"])
             return item
         self.history.call(call)
         self.tool_security = {}
         self.tool_failed = "error" in call
-        self.meta["tool_calls"] += 1
+        self.host.meta["tool_calls"] += 1
         if "error" in call:
             result = call["error"]
         else:
             args = call["args"]
             title = args.get("description") or "Run mlld script"
-            if self.observer:
-                self.observe("script", id=call["result"]["call_id"], title=title, source=args["source"])
+            if self.host.observer:
+                self.host.observe("script", id=call["result"]["call_id"], title=title, source=args["source"])
             else:
                 print(title, file=sys.stderr)
             try:
@@ -225,57 +206,57 @@ class Spike(agent.Agent):
         # The same item feeds disk, the renderer and the next model request, including full context replacements.
         if item["call_id"] in self.history.withheld:
             item["output"] = "[withheld: secret]"
-        if self.observer:
-            self.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=item["output"])
+        if self.host.observer:
+            self.host.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=item["output"])
         return item
 
     def begin(self, batch):
         self.redirects = []
-        turn = self.meta["turn"] = batch["turn"]
-        self.edited_pending = False
+        turn = self.host.meta["turn"] = batch["turn"]
+        self.host.edited_pending = False
         reply = batch["reply"]
-        self.meta.update(batch["usage"]["totals"])
-        self.meta.update(batch["balance"])
-        self.context_est = None
-        self.journal(**batch["journal"])
+        self.host.meta.update(batch["usage"]["totals"])
+        self.host.meta.update(batch["balance"])
+        self.host.context_est = None
+        self.host.journal(**batch["journal"])
         if reply.get("refusal") is not None:
-            raise Stop(self.handle_refusal(reply))
-        self.observe("usage", turn=turn, **batch["usage"]["totals"])
+            raise Stop(self.host.handle_refusal(reply))
+        self.host.observe("usage", turn=turn, **batch["usage"]["totals"])
         if batch["answer"] and batch["more"]:
-            self.observe("commentary", text=batch["answer"])
+            self.host.observe("commentary", text=batch["answer"])
         if batch["answer"]:
-            self.journal("assistant", text=batch["answer"])
-        self.items.extend(reply["output"])
+            self.host.journal("assistant", text=batch["answer"])
+        self.host.items.extend(reply["output"])
         if reply["status"] == "incomplete":
             detail = json.dumps(reply.get("incomplete_details"))
-            self.notes.append(f"[harness] the model response was cut off: {detail}")
+            self.host.notes.append(f"[harness] the model response was cut off: {detail}")
         if batch["calls"]:
             # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
-            prefix = self.items if self.replace_pending else None
+            prefix = self.host.items if self.replace_pending else None
             self.history.checkpoint(batch, [], prefix, self.account_tag(self.history),
-                                    pending=True, model=self.cfg["model"])
-            self.save_meta()
+                                    pending=True, model=self.host.cfg["model"])
+            self.host.save_meta()
 
     def accept(self, batch):
         turn, reply = batch["turn"], batch["reply"]
         self.load_transcript_if_edited(when="mid-turn")
-        plan = self.history.finish_turn(edited=self.edited_pending, pending=self.replace_pending,
+        plan = self.history.finish_turn(edited=self.host.edited_pending, pending=self.replace_pending,
                                         roles=[item.get("role") for item in reply["output"]],
-                                        notices=self.notes, status=self.status_line(), empty=batch["empty"])
-        self.items.extend(plan["notes"])
-        self.notes = []
+                                        notices=self.host.notes, status=self.host.status_line(), empty=batch["empty"])
+        self.host.items.extend(plan["notes"])
+        self.host.notes = []
         if self.interrupted:
-            self.meta["status"] = "interrupted"
-        self.save_transcript()
-        self.save_meta()
-        snapshot = self.items if plan["snapshot"] else None
+            self.host.meta["status"] = "interrupted"
+        self.host.save_transcript()
+        self.host.save_meta()
+        snapshot = self.host.items if plan["snapshot"] else None
         self.history.checkpoint(batch, plan["notes"], snapshot, self.account_tag(self.history),
-                                model=self.cfg["model"])
-        self.show_context(self.items, self.meta)
+                                model=self.host.cfg["model"])
+        self.show_context(self.host.items, self.host.meta)
         self.replace_pending = False
         if not batch["more"] and (self.next_prompt is None or batch["empty"]):
             return None
-        # outgoing() may return self.items itself. Freeze the prefix before appending new messages locally.
+        # outgoing() may return self.host.items itself. Freeze the prefix before appending new messages locally.
         ack = {"turn": turn}
         if plan["replace"]:
             ack["replace"] = self.transcript()[:]
@@ -289,7 +270,7 @@ class Spike(agent.Agent):
                 for text in steering:
                     self.history.user(text)
                     self.append_user(text)
-                    self.observe("steered", text=text)
+                    self.host.observe("steered", text=text)
                 ack["steer"] = steering
         return ack
 
@@ -297,18 +278,18 @@ class Spike(agent.Agent):
         # The full session config can contain environment overrides and connection details.
         fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
                   "reasoning_summary", "service_tier", "pricing_per_token")
-        model = str(self.cfg["model"])
+        model = str(self.host.cfg["model"])
         standard = agent.PRICING.get(agent.base_model(model))
         return {
-            "options": {key: self.cfg[key] for key in fields if key in self.cfg},
+            "options": {key: self.host.cfg[key] for key in fields if key in self.host.cfg},
             "prices": {"standard": standard, "cached": None if standard else agent.cached_pricing(model),
                        "long_above": agent.LONG_CONTEXT_ABOVE},
-            "host": {"id": self.meta["session_id"], "user": self.user, "prompt": self.prompt,
+            "host": {"id": self.host.meta["session_id"], "user": self.host.user, "prompt": self.host.prompt,
                      "chat": self.next_prompt is not None},
         }
 
     def transcript(self):
-        return imagefiles.outgoing(self, self.provider.name)
+        return imagefiles.outgoing(self.host, self.host.provider.name)
 
     @staticmethod
     def expected_ask(ask, question, label, *, free_text=True):
@@ -326,10 +307,10 @@ class Spike(agent.Agent):
             return None, {"chosen": "1"}
         self.check_login()
         self.load_transcript_if_edited(when="between turns")
-        self.replace_pending = self.edited_pending
+        self.replace_pending = self.host.edited_pending
         self.history.user(text)
         self.append_user(text)
-        if self.edited_pending:
+        if self.host.edited_pending:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
         return ack, {"text": text}
@@ -394,7 +375,7 @@ class Spike(agent.Agent):
                     raise Stop("Unexpected tool dispatch from agent.mld")
                 dispatched = number
                 item = self.tool(value)
-                self.items.append(item)
+                self.host.items.append(item)
                 receipt = {"turn": active["turn"], "number": number, "output": item["output"]}
                 return
             elif not (path == "commit" and active and value == active["turn"] and dispatched == len(active["calls"])):
@@ -412,9 +393,9 @@ class Spike(agent.Agent):
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
-        balance = {key: self.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
+        balance = {key: self.host.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
         payload = {**self.settings_inputs(), "previous": self.previous, "items": self.transcript(),
-                   "checkpoint": checkpoint, "balance": balance, "request": self._req}
+                   "checkpoint": checkpoint, "balance": balance, "request": self.host._req}
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
         with stack:
@@ -445,18 +426,18 @@ class Spike(agent.Agent):
         return result["answer"]
 
     def append_user(self, text):
-        self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
-        self.journal("user", text=text)
-        self.save_transcript()
-        self.save_meta()
-        self.show_context(self.items, self.meta)
+        self.host.items.append(self.host.provider.user([{"type": "input_text", "text": text}]))
+        self.host.journal("user", text=text)
+        self.host.save_transcript()
+        self.host.save_meta()
+        self.show_context(self.host.items, self.host.meta)
 
     def run_turn(self, interactive=False):
         try:
-            with conversation(self.cfg["mlld_bin"], self.h) as self.history:
+            with conversation(self.host.cfg["mlld_bin"], self.host.h) as self.history:
                 if self.followup is None:
-                    self.history.open(self.items[0]["content"][0]["text"])
-                    self.show_context(self.items, self.meta)
+                    self.history.open(self.host.items[0]["content"][0]["text"])
+                    self.show_context(self.host.items, self.host.meta)
                 else:
                     self.history.withheld.update(self.withheld)
                     self.history.open(self.followup)
@@ -471,8 +452,8 @@ class Spike(agent.Agent):
 
     def run_driver(self):
         # Never add the credential to os.environ, the workspace process or the RPC.
-        self.meta["auth"] = "chatgpt"
-        argv = [self.cfg["mlld_bin"], "serve", "live", "--stdio"]
+        self.host.meta["auth"] = "chatgpt"
+        argv = [self.host.cfg["mlld_bin"], "serve", "live", "--stdio"]
         checkpoint = None
         try:
             while True:
@@ -537,7 +518,7 @@ def fork_session(binary, source, turn):
     name = "branch-" + uuid.uuid4().hex
     temporary = source / ".llm" / "tapes" / name
     script = (HERE / "history.mld").read_text(encoding="utf-8")
-    parent = agent.Agent(source)
+    parent = agent.SessionHost(source)
     with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
         try:
             data = tape.replay(script, turn, branch=name)
@@ -563,7 +544,7 @@ def save_branch(source, temporary, data):
         tapes.mkdir(parents=True)
         temporary.rename(tapes / "history")
         copy_images(source, target, branch["images"])
-        with contextlib.closing(agent.Agent(target)) as child:
+        with contextlib.closing(agent.SessionHost(target)) as child:
             # Workspace policy history is never rewound, even when conversation context is.
             meta = agent.read_json(source / ".state" / "meta.json", {})
             for field in ("mlld_session", "mlld_parent_session", "mlld_store"):
@@ -754,8 +735,8 @@ def run_session(args, store, binary, screen):
             worker.next_prompt = prompt
         if screen:
             # Direct stderr writes move the cursor behind the full-screen renderer’s back.
-            worker.log_to_stderr = False
-            worker.observer = screen.event
+            worker.host.log_to_stderr = False
+            worker.host.observer = screen.event
             worker.steering = screen.steering
         try:
             rc = worker.run()
@@ -765,7 +746,7 @@ def run_session(args, store, binary, screen):
         except KeyboardInterrupt:
             worker.notice("Interrupted. Check workspace files before continuing; scripts may have made changes.")
             # Never interpret the next line of a pipe as a decision to continue after an interrupt.
-            if not (args.chat and sys.stdin.isatty() and worker.meta["turn"]):
+            if not (args.chat and sys.stdin.isatty() and worker.host.meta["turn"]):
                 return 130
             if screen:
                 screen.interrupted()
@@ -776,9 +757,9 @@ def run_session(args, store, binary, screen):
             worker.check_login()
             worker = Spike(directory, store, followup=text, pins=overrides)
     if screen and rc:
-        raise Stop(worker.meta["finish_summary"])
+        raise Stop(worker.host.meta["finish_summary"])
     if rc or not args.chat:
-        print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
+        print(worker.host.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc
 
 

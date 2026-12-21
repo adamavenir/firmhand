@@ -78,3 +78,23 @@ class Project(mlldlive.HostSession):
         if current or parent:
             project.verify(current or parent)
         return project
+
+    @classmethod
+    def execute(cls, host, live, args, cmd, timeout, write):
+        project = cls.for_tool(host, live)
+        if not project:
+            return host.process_script(live, cmd, timeout, write)
+        with project.opened(host.meta.get("mlld_parent_session")):
+            host.meta.update(mlld_session=project.key["session"], mlld_store=False)
+            host.save_meta()
+            key, check = project.check(args)
+            verdict = check.get("verdict")
+            if verdict != "allow":
+                reason = "requires approval" if verdict == "ask" else "denied"
+                write(f"mlld: project policy {reason}; the script was not run\n")
+                return {"status": "denied", "denials": [{"verdict": verdict, "check": check.get("check")}]}
+        result = host.process_script(live, cmd, timeout, write, host_session={**project.key, "author": "model"})
+        if (result.get("error") or {}).get("code") != "INVALID_REQUEST":
+            with project.opened():
+                project.record(key, result)
+        return result
