@@ -73,15 +73,16 @@ class Spike(agent.Agent):
         meta = agent.read_json(self.state_dir / "meta.json", {})
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
-        with conversation(self.pins["mlld_bin"], self.h) as history:
+        with conversation(self.pins["mlld_bin"], self.h) as self.history:
             script = (HERE / "history.mld").read_text(encoding="utf-8")
-            restored = history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
-            if not self.allow_account_change and restored.get("account_tag") != self.account_tag(history):
+            restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
+            if not self.allow_account_change and restored.get("account_tag") != self.account_tag(self.history):
                 reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
                           "The previous ChatGPT account is unknown")
                 raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
+            self.history.withheld.update(restored["withheld"])
             recovery = restored.get("recovery")
             if self.resume_prompt:
                 # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
@@ -94,27 +95,26 @@ class Spike(agent.Agent):
                 self.check_login()
             if recovery:
                 # Checkpoint the recovered context before a new prompt can add events to this batch.
-                history.withheld.update(restored["withheld"])
-                history.open()
-                history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
+                self.history.open()
+                self.history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
                 meta["tool_calls"] = recovery["tool_calls"]
                 self.notice("Recovered an unfinished batch. Check for running scripts and file changes.")
-        self.items = restored["items"]
-        self.previous = {"turn": restored["turn"], "totals": restored["totals"]}
-        self.withheld.update(restored["withheld"])
-        self.replace_pending = restored["interrupted"]
-        self.meta.update(meta)
-        self.meta.update(restored["totals"])
-        self.meta.update(status="running", finish_summary=None)
-        self.transcript_sha = meta.get("transcript_sha", "")
-        self.saved_len = len(self.items) - (recovery["tail_count"] if recovery else 0)
-        self.load_transcript_if_edited(when="between turns")
-        if self.edited_pending:
-            self.replace_pending = True
-            for item in self.items:
-                if item.get("type") == "function_call_output" and item.get("call_id") in self.withheld:
-                    item["output"] = "[withheld: secret]"
+            self.items = restored["items"]
+            self.previous = {"turn": restored["turn"], "totals": restored["totals"]}
+            self.withheld = self.history.withheld
+            self.replace_pending = restored["interrupted"]
+            self.meta.update(meta)
+            self.meta.update(restored["totals"])
+            self.meta.update(status="running", finish_summary=None)
+            self.transcript_sha = meta.get("transcript_sha", "")
+            self.saved_len = len(self.items) - (recovery["tail_count"] if recovery else 0)
+            self.load_transcript_if_edited(when="between turns")
+            if self.edited_pending:
+                self.replace_pending = True
         return True
+
+    def merge_transcript_edit(self, items, tail):
+        return self.history.merge_edit(items, tail)
 
     def load_config(self):
         super().load_config()
@@ -272,18 +272,17 @@ class Spike(agent.Agent):
     def accept(self, batch):
         turn, reply = batch["turn"], batch["reply"]
         self.load_transcript_if_edited(when="mid-turn")
-        notes_start = len(self.items)
-        self.flush_notes()
-        if not batch["empty"]:
-            self.append_note(self.status_line())
+        plan = self.history.finish_turn(edited=self.edited_pending, pending=self.replace_pending,
+                                        roles=[item.get("role") for item in reply["output"]],
+                                        notices=self.notes, status=self.status_line(), empty=batch["empty"])
+        self.items.extend(plan["notes"])
+        self.notes = []
         if self.interrupted:
             self.meta["status"] = "interrupted"
         self.save_transcript()
         self.save_meta()
-        # User messages can include image paths that save_transcript freezes into snapshots.
-        replace = self.edited_pending or any(item.get("role") == "user" for item in reply["output"])
-        snapshot = self.items if replace or self.replace_pending else None
-        self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history),
+        snapshot = self.items if plan["snapshot"] else None
+        self.history.checkpoint(batch, plan["notes"], snapshot, self.account_tag(self.history),
                                 model=self.cfg["model"])
         self.show_context(self.items, self.meta)
         self.replace_pending = False
@@ -291,10 +290,10 @@ class Spike(agent.Agent):
             return None
         # outgoing() may return self.items itself. Freeze the prefix before appending new messages locally.
         ack = {"turn": turn}
-        if replace:
+        if plan["replace"]:
             ack["replace"] = self.transcript()[:]
         else:
-            ack["append"] = self.items[notes_start:]
+            ack["append"] = plan["notes"]
         if self.next_prompt and batch["more"] and not self.interrupted:
             # Also catch input during the last tool. All calls must be paired before the new user messages.
             steering = self.redirects + self.steering()

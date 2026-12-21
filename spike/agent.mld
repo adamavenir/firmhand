@@ -1,5 +1,6 @@
 import { @complete, @digest, @tokenUsage, @toolResult } from "./openai.mld"
 import { @account } from "./usage.mld"
+import { @advance } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -94,17 +95,13 @@ const @result = loop(endless) [
     let @pause = run cmd { /bin/sleep 0.1 }
     continue
   ]
-  >> An edit replaces the saved prefix and already includes this turn. Never replay the turn twice.
-  let @context = @ack.replace ?? [...@items, ...@kept, ...@results, ...@ack.append]
   >> Steering arrives at a tool boundary, after every requested call has an outcome.
   let @messages = @more ? (@ack.steer ?? []) : [@message]
-  let @users = for @text in @messages [
-    => { type: "message", role: "user", content: [{ type: "input_text", text: @text }] }
-  ]
+  let @context = @advance(@items, @kept, @results, @ack, @messages)
   let @continuing = @messages.length == 0
   if @empty && @continuing [ let @delay = run cmd { /bin/sleep 0.2 } ]
   continue {
-    items: [...@context, ...@users], turn: @turn, totals: @usage.totals, blanks: @continuing ? @blanks : 0,
+    items: @context, turn: @turn, totals: @usage.totals, blanks: @continuing ? @blanks : 0,
     attempt: @continuing ? @attempt : 0, refreshed: @continuing && @prior.refreshed
   }
 ]

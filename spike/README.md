@@ -100,6 +100,9 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
 - `usage.mld` tracks session token totals and prices each request using the configured rates or reported cost.
+- `transcript.mld` merges edits with the unsaved turn, builds developer messages from the original harness text,
+  and chooses between incremental updates and replacements for the live loop and the tape. The host still validates
+  the file, masks withheld results before the merge, reports edit diagnostics and freezes image paths on disk.
 - `recording.mld` constructs user, assistant, tool and checkpoint records for `history.mld` to replay.
   `spike_history.py` withholds protected values before calling the packaged module with `noEffects` in the
   credential-free history process. Only the host writes the returned batch, in one `tape:record` operation.

@@ -8,7 +8,7 @@ from pathlib import Path
 from firmhand.runtime import mlldlive
 
 
-RECORDING = Path(__file__).resolve().with_name("recording.mld")
+MODULES = Path(__file__).resolve().parent
 
 
 class HistoryError(Exception):
@@ -51,10 +51,13 @@ class History:
         finally:
             self.live.close()
 
+    def pure(self, module, function, **args):
+        # Never resolve executable code relative to the session directory.
+        response = self.request("call", module=str(MODULES / module), function=function, args=args, noEffects=True)
+        return response.get("value")
+
     def write(self, function, **args):
-        # Never resolve executable code relative to the session directory. The same pure module serves every turn.
-        response = self.request("call", module=str(RECORDING), function=function, args=args, noEffects=True)
-        records = response.get("value")
+        records = self.pure("recording.mld", function, **args)
         if not isinstance(records, list) or not records:
             raise HistoryError("Missing conversation records")
         self.record(records)
@@ -79,13 +82,32 @@ class History:
         self.write("resultRecord", id=key, labels=labels, failed=failed,
                    output=None if key in self.withheld else item["output"])
 
+    def redact(self, items):
+        # An external edit can restore the original text of a previously withheld call.
+        return [
+            {**item, "output": "[withheld: secret]"}
+            if (item.get("type") == "function_call_output" and isinstance(item.get("call_id"), str)
+                and item["call_id"] in self.withheld) else item
+            for item in items
+        ]
+
+    def merge_edit(self, items, tail):
+        edited = self.redact(items)
+        merged = self.pure("transcript.mld", "mergeEdit", edited=edited, tail=tail)
+        if not isinstance(merged, list) or len(merged) != len(edited) + len(tail):
+            raise HistoryError("Cannot reconcile edited transcript")
+        return edited, merged
+
+    def finish_turn(self, **args):
+        plan = self.pure("transcript.mld", "finishTurn", **args)
+        if (not isinstance(plan, dict) or not isinstance(plan.get("notes"), list)
+                or not all(isinstance(plan.get(flag), bool) for flag in ("replace", "snapshot"))):
+            raise HistoryError("Cannot reconcile transcript notes")
+        return plan
+
     def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False, model=None):
         if replacement is not None:
-            replacement = [
-                {**item, "output": "[withheld: secret]"}
-                if item.get("type") == "function_call_output" and item.get("call_id") in self.withheld else item
-                for item in replacement
-            ]
+            replacement = self.redact(replacement)
         self.write("checkpoint", batch=batch, model=model, notes=notes, replacement=replacement,
                    account=account_tag, pending=pending)
 

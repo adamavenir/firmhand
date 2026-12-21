@@ -1029,6 +1029,12 @@ class Agent:
         if good and not self.edited_pending:
             shutil.copyfile(self.h / "transcript.json", self.state_dir / "transcript.last_good.json")
 
+    def merge_transcript_edit(
+        self, items: list[dict[str, Any]], tail: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return the accepted prefix for edit diagnostics and the complete working context."""
+        return items, items + tail
+
     def load_transcript_if_edited(self, when: str = "before the call") -> None:
         """Adopt an edited transcript.json. Items appended since the file was written (this turn's model output and tool
         results, when the edit happened mid-turn through bash) are kept after the edited items."""
@@ -1051,8 +1057,9 @@ class Agent:
             return
         before = self.saved_len
         old = self.items[:before]
+        items, merged = self.merge_transcript_edit(items, tail)
         self.trace.edit(self.meta["turn"], when, old, items)
-        self.items = items + tail
+        self.items = merged
         self.transcript_sha = sha(raw)
         self.edited_pending = True
         self.meta["transcript_edits"] += 1

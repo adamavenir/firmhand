@@ -35,6 +35,7 @@ def launch(tmp_path, monkeypatch):
     shutil.copy(run.HERE / "sessions.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
     shutil.copy(run.HERE / "usage.mld", root)
+    shutil.copy(run.HERE / "transcript.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
     source = (run.HERE / "openai.mld").read_text()
     source = source.replace("https://api.openai.com", server.url).replace("api.openai.com", "127.0.0.1")
@@ -818,7 +819,8 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
         if method == "call":
             assert params["noEffects"] is True
             assert "private example output" not in json.dumps(params["args"])
-            functions.append(params["function"])
+            if Path(params["module"]).name == "recording.mld":
+                functions.append(params["function"])
         return request(self, method, **params)
 
     monkeypatch.setattr(run.History, "request", check)
@@ -842,6 +844,58 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     assert "private example output" not in json.dumps(replay_screen(directory))
     assert ".secret" in next(e["payload"]["asserted_labels"] for e in events if e["type"] == "tool_result")
     assert all(b"private example output" not in p.read_bytes() for p in (directory / ".llm").rglob("*") if p.is_file())
+
+
+def test_live_edit_cannot_restore_withheld_output(launch, tmp_path, monkeypatch, updates):
+    server, _ = launch
+    request = run.History.request
+    merges = []
+
+    def check(self, method, **params):
+        if method == "call":
+            assert "restored marker" not in json.dumps(params)
+            if params["function"] == "mergeEdit":
+                merges.append(params["args"])
+        return request(self, method, **params)
+
+    def tool(self, args, number):
+        if self.meta["turn"] == 1:
+            self.tool_security = {"secret": True}
+            return "protected result"
+        context = fakes.transcript(self.h)
+        output, = (item for item in context if item.get("type") == "function_call_output")
+        output["output"] = "restored marker"
+        (self.h / "transcript.json").write_text(json.dumps(context))
+        return "second result"
+
+    monkeypatch.setattr(run.History, "request", check)
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", i, source="show 1")] for i in (1, 2)] + [[fakes.say("Done.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert len(merges) == 1 and merges[0]["tail"][-1]["output"] == "second result"
+    for context in (updates[1]["replace"], server.requests[-1]["input"], fakes.transcript(directory),
+                    replay_screen(directory)["items"]):
+        outputs = [item["output"] for item in context if item.get("type") == "function_call_output"]
+        assert outputs == ["[withheld: secret]", "second result"]
+    assert "restored marker" not in json.dumps(history_events(directory))
+
+
+def test_transcript_note_and_snapshot_parity(launch, tmp_path):
+    provider = run.providers.Responses()
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        def plan(**changes):
+            args = dict(edited=False, pending=False, roles=[None, "assistant"], notices=["first", "second"],
+                        status="[harness] status", empty=False)
+            return history.finish_turn(**{**args, **changes})
+
+        warning = provider.note("first\nsecond")
+        notes = [warning, provider.note("[harness] status")]
+        assert plan() == {"notes": notes, "replace": False, "snapshot": False}
+        assert plan(pending=True) == {"notes": notes, "replace": False, "snapshot": True}
+        assert plan(edited=True) == plan(roles=["user"]) == {"notes": notes, "replace": True, "snapshot": True}
+        assert plan(empty=True)["notes"] == [warning]
+        assert plan(empty=True, notices=[])["notes"] == []
 
 
 def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):

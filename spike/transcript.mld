@@ -1,0 +1,28 @@
+>> An edit replaces only the prefix last saved to disk. The unsaved tail can include a recovered tool batch.
+exe @mergeEdit(edited, tail) = [
+  => [...@edited, ...@tail]
+]
+
+exe @developer(text) = [
+  => { type: "message", role: "developer", content: [{ type: "input_text", text: @text }] }
+]
+
+>> A between-prompt edit was already sent to the live loop, but the tape still needs a replacement.
+>> A new user item can contain local images that the host freezes on save, so refresh both views.
+exe @finishTurn(edited, pending, roles, notices, status, empty) = [
+  let @replace = @edited || @roles.includes("user")
+  let @warnings = @notices.length ? [@developer(@notices.join("\n"))] : []
+  let @notes = @empty ? @warnings : [...@warnings, @developer(@status)]
+  => { notes: @notes, replace: @replace, snapshot: @pending || @replace }
+]
+
+>> A replacement already contains the completed turn. New steering or follow-up messages come after it.
+exe @advance(items, kept, results, ack, messages) = [
+  let @context = @ack.replace ?? [...@items, ...@kept, ...@results, ...@ack.append]
+  let @users = for @text in @messages [
+    => { type: "message", role: "user", content: [{ type: "input_text", text: @text }] }
+  ]
+  => [...@context, ...@users]
+]
+
+export { @mergeEdit, @finishTurn, @advance }
