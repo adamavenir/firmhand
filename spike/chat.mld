@@ -1,0 +1,188 @@
+import { @mlldTool } from "./tools.mld"
+import { @chatOptions } from "./chat_options.mld"
+import { @event, @failure, @deployment, @messageText, @pick } from "./openai.mld"
+
+exe @part(block) = [
+  if @block.type == "input_image" [ => { type: "image_url", image_url: { url: @block.image_url } } ]
+  if @block.type == "input_text" || @block.type == "output_text" [ => { type: "text", text: @block.text } ]
+  => @block
+]
+
+exe @cache(message) = [
+  let @c = @message.content
+  if !@c [ => @message ]
+  let @parts = @c.isString() ? [{ type: "text", text: @c }] : @c
+  let @end = @parts.length - 1
+  let @last = @parts[@end]
+  if @last.cache_control [ => @message ]
+  let @mark = { ...@last, cache_control: { type: "ephemeral" } }
+  => { ...@message, content: [...@parts.slice(0, @end), @mark] }
+]
+
+exe @ids(mapping, raw) = [
+  if @mapping[@raw] [ => @mapping ]
+  let @clean = @raw.replaceAll(/[^a-zA-Z0-9]/, "")
+  let @seed = `${@clean}${@hash.sha256(@raw)}`
+  let @first = @seed.slice(0, 9)
+  let @id = loop(endless) [
+    let @candidate = @input ?? @first
+    if !@mapping.mx.keys.some(@mapping[@item] == @candidate) => done @candidate
+    continue @hash.sha256(`${@candidate}x`, 9)
+  ]
+  => { ...@mapping, [@raw]: @id }
+]
+
+exe @add(messages, it, opt, mapping) = [
+  let @end = @messages.length - 1
+  let @last = @messages[@end]
+  let @id = @mapping[@it.call_id] ?? @it.call_id
+  if @it.type == "function_call" [
+    let @fn = { name: @it.name, arguments: @it.arguments }
+    let @vendor = @it.vendor ?? {}
+    let @call = { ...@vendor, id: @id, type: "function", function: @fn }
+    let @join = @last.role == "assistant"
+    let @msg = @join ? @last : { role: "assistant", content: "" }
+    let @fill = @opt.fill && @msg.reasoning_content == null ? { reasoning_content: @msg.reasoning ?? "" } : {}
+    let @calls = @msg.tool_calls ?? []
+    let @out = { ...@msg, ...@fill, tool_calls: [...@calls, @call] }
+    let @prefix = @join ? @messages.slice(0, @end) : @messages
+    => [...@prefix, @out]
+  ]
+  if @it.type == "function_call_output" [
+    let @text = @it.output.isString() ? @it.output : @messageText(@it.output)
+    => [...@messages, { role: "tool", tool_call_id: @id, content: @text }]
+  ]
+  if @it.role == "assistant" [
+    let @reason = @opt.send ? @pick(@it.vendor ?? {}, ["reasoning_content", "reasoning_details", "reasoning"]) : {}
+    let @text = @messageText(@it.content)
+    if !@reason && !@text [ => @messages ]
+    => [...@messages, { role: "assistant", content: @text, ...@reason }]
+  ]
+  if @it.role != "user" && @it.role != "developer" [ => @messages ]
+  let @parts = @it.content
+  let @content = @parts.isArray() && @parts.some(@item.type == "input_image" || @item.type == "image_url")
+    ? @parts.map(@part(@item)) : @messageText(@parts)
+  let @gap = @opt.mistral && @last.role == "tool" ? [{ role: "assistant", content: "Done." }] : []
+  => [...@messages, ...@gap, { role: "user", content: @content }]
+]
+
+exe @chatMessages(items, opt) = [
+  let @idsList = @items.filter(@item.call_id).map(@item.call_id)
+  let @mapping = @opt.mistral ? @idsList.reduce(@ids(@acc, @item), {}) : {}
+  => @items.reduce(@add(@acc, @item, @opt, @mapping), [])
+]
+
+exe @chatBody(cfg, items) = [
+  let @opt = @chatOptions(@cfg, @items)
+  let @history = @chatMessages(@items, @opt)
+  let @messages = [{ role: "system", content: @cfg.prompt }, ...@history]
+  let @wire = for @msg in @messages [
+    let @edge = @mx.for.index == 0 || @mx.for.index == @messages.length - 1
+    => @opt.cache && @edge ? @cache(@msg) : @msg
+  ]
+  let @tool = @pick(@mlldTool(@cfg.user), ["name", "description", "parameters"])
+  let @stream = @cfg.stream ?? true
+  let @fields = @cfg.request_extra ?? {}
+  let @extra = @cfg.no_options ? @pick(@fields, @fields.mx.keys.filter(@item != "stream_options")) : @fields
+  let @include = @stream && !@cfg.no_options ? { stream_options: { include_usage: true } } : {}
+  => {
+    model: @deployment(@cfg.model, @cfg.accounts), messages: @wire, stream: @stream,
+    tools: [{ type: "function", function: @tool }], ...@include, ...@opt.options, ...@extra
+  }
+]
+
+exe @chatUsage(u) = [
+  let @d = @u.prompt_tokens_details
+  let @cached = @d.cached_tokens ? @d.cached_tokens : (@u.prompt_cache_hit_tokens ?? 0)
+  => {
+    input_tokens: @u.prompt_tokens ?? 0, output_tokens: @u.completion_tokens ?? 0,
+    input_tokens_details: { cached_tokens: @cached, cache_write_tokens: @d.cache_write_tokens ?? 0 },
+    output_tokens_details: { reasoning_tokens: @u.completion_tokens_details.reasoning_tokens ?? 0 },
+    "cost_usd"?: @u.cost.isNumber() ? @u.cost : null
+  }
+]
+
+>> Keep provider-specific reasoning and signatures alongside, not inside, the editable tool arguments.
+exe @chatOutput(msg) = [
+  let @reason = @pick(@msg, ["reasoning_content", "reasoning_details", "reasoning"])
+  let @text = @messageText(@msg.content ?? "")
+  let @message = {
+    type: "message", role: "assistant", content: [{ type: "output_text", text: @text }], "vendor"?: @reason
+  }
+  let @tools = @msg.tool_calls ?? []
+  let @calls = for @tc in @tools [
+    let @keys = @tc.mx.keys.filter(@item != "index" && @item != "id" && @item != "type" && @item != "function")
+    let @args = @tc.function.arguments
+    => {
+      type: "function_call", call_id: @tc.id ? @tc.id : `call_${@mx.for.index}`, name: @tc.function.name,
+      arguments: @args ? @args : "{}", "vendor"?: @keys.length ? @pick(@tc, @keys) : null
+    }
+  ]
+  => [@message, ...@calls]
+]
+
+exe @chatReply(msg, finish, model, usage) = [
+  let @cut = @finish == "length"
+  let @refused = @msg.refusal || @finish == "content_filter"
+  if !@refused && @cut && @msg.tool_calls [ => { status: "interrupted" } ]
+  => {
+    status: @cut ? "incomplete" : "completed", model: @model, usage: @chatUsage(@usage),
+    output: @refused ? [] : @chatOutput(@msg), refusal: @refused ? { type: "refusal" } : null,
+    incomplete_details: @cut ? { reason: "length" } : null
+  }
+]
+
+exe @mergeCall(slots, part) = [
+  let @index = @part.index ?? @slots.mx.keys.length
+  let @key = `slot${@index}`
+  let @old = @slots[@key]
+  let @name = `${@old.function.name ?? ""}${@part.function.name ?? ""}`
+  let @args = `${@old.function.arguments ?? ""}${@part.function.arguments ?? ""}`
+  let @extra = @part.extra_content ? { extra_content: { ...@old.extra_content, ...@part.extra_content } } : {}
+  let @fn = { name: @name, arguments: @args }
+  let @call = { ...@old, ...@part, ...@extra, id: @part.id ?? @old.id, index: @index * 1, function: @fn }
+  => { ...@slots, [@key]: @call }
+]
+
+exe @mergeDetail(list, part) = [
+  let @i = @part.index
+  if !@i.isNumber() || @i < 0 || @i >= @list.length || @list[@i].type != @part.type [ => [...@list, @part] ]
+  let @prev = @list[@i]
+  let @fields = ["text", "summary", "data", "signature"]
+  let @keys = @fields.filter(@part[@item].isString())
+  let @joined = @keys.reduce({ ...@acc, [@item]: (@prev[@item] ?? "") + @part[@item] }, {})
+  => [...@list.slice(0, @i), { ...@prev, ...@part, ...@joined }, ...@list.slice(@i + 1)]
+]
+
+exe @assembleChat(body) = [
+  if @body.isObject() [
+    if @body.error [ => @failure(@body, null, null) ]
+    let @choice = @body.choices[0]
+    if !@choice.message.isObject() || @choice.finish_reason == null [ => { status: "interrupted" } ]
+    => @chatReply(@choice.message, @choice.finish_reason, @body.model, @body.usage)
+  ]
+  let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
+  let @frames = for @block in @blocks => @event(@block, @mx.for.index)
+  let @done = @frames.find(@item.type == "[DONE]")
+  let @chunks = @frames.filter(@item && (!@done || @item.index < @done.index))
+  let @error = @chunks.find(@item.error)
+  if @error [ => @failure(@error, null, null) ]
+  let @choices = @chunks.filter(@item.choices.length).map(@item.choices[0])
+  let @finish = @choices.find(@item.finish_reason).finish_reason
+  if !@finish && !@done [ => { status: "interrupted" } ]
+  let @deltas = @choices.map(@item.delta ?? {})
+  let @pieces = @deltas.map(@item.tool_calls ?? []).flat()
+  if @pieces.length && !@finish [ => { status: "interrupted" } ]
+  let @slots = @pieces.reduce(@mergeCall(@acc, @item), {})
+  let @calls = @slots.mx.keys.map(@slots[@item]).sortBy(@item.index)
+  let @details = @deltas.map(@item.reasoning_details ?? []).flat().reduce(@mergeDetail(@acc, @item), [])
+  let @msg = {
+    content: @deltas.map(@item.content ?? "").join(""), refusal: @deltas.some(@item.refusal), tool_calls: @calls,
+    "reasoning_content"?: @deltas.map(@item.reasoning_content ?? @item.reasoning ?? "").join(""),
+    "reasoning_details"?: @details.length ? @details : null
+  }
+  let @latest = @chunks.reverse()
+  => @chatReply(@msg, @finish, @latest.find(@item.model).model, @latest.find(@item.usage).usage)
+]
+
+export { @chatBody, @assembleChat, @chatMessages, @chatOutput }

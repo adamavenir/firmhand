@@ -1,3 +1,4 @@
+import { @chatBody, @assembleChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "./retry.mld"
 import { @body, @assemble, @failure } from "./openai.mld"
 
@@ -10,17 +11,26 @@ exe @send(cfg, url, options) = [
 
 exe @apiComplete(cfg, items) = [
   let @id = @cfg.session.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")
-  let @extra = @cfg.prompt_cache_key ? { session_id: @id } : {}
+  let @chat = @cfg.provider == "openai-chat"
+  let @extra = match [
+    @chat && @cfg.hostname.includes("openrouter.ai") => { "x-session-id": @id }
+    !@chat && @cfg.prompt_cache_key => { session_id: @id }
+    * => {}
+  ]
   let @headers = { "Content-Type": "application/json", ...@extra }
-  let @options = { method: "POST", headers: @headers, body: @body(@cfg, @items) }
-  let @url = `${@cfg.base}/responses`
+  let @options = { method: "POST", headers: @headers, body: @chat ? @chatBody(@cfg, @items) : @body(@cfg, @items) }
+  let @url = @chat ? `${@cfg.base}/chat/completions` : `${@cfg.base}/responses`
   let @start = @now.parseTime()
   let @sent = try @send(@cfg, @url, @options)
   let @end = @now.parseTime()
   if !@sent.ok [ => @transportFailure(@sent.error) ]
   let @r = @sent.value
+  if @chat && @r.status == 400 && @options.body.stream_options && !@cfg.no_options [
+    let @error = @r.body | @pretty
+    if @error.includes("stream_options") [ => { status: "unsupported_options", http: 400 } ]
+  ]
   if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
-  let @reply = @assemble(@r.body)
+  let @reply = @chat ? @assembleChat(@r.body) : @assemble(@r.body)
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]

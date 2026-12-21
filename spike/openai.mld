@@ -98,10 +98,10 @@ exe @transcriptItem(entry) = [
     => @pick(@entry, ["type", "id", "summary", "encrypted_content", "content"])
   ]
   if @entry.type == "function_call" [
-    => @pick(@entry, ["type", "id", "call_id", "name", "arguments"])
+    => @pick(@entry, ["type", "id", "call_id", "name", "arguments", "vendor"])
   ]
   if @entry.type == "message" && @entry.role != "user" [
-    let @message = @pick(@entry, ["role", "content"])
+    let @message = @pick(@entry, ["role", "content", "vendor"])
     => { type: "message", role: "assistant", id: @entry.id, content: [], ...@message }
   ]
   => @entry
@@ -149,8 +149,8 @@ exe @digest(reply) = [
 >> Keep provider IDs in the editable transcript, but never replay them on stateless Responses calls.
 exe @wireItem(entry) = [
   let @strip = ["message", "reasoning", "function_call"]
-  if !@strip.includes(@entry.type) || !@entry.mx.keys.includes("id") [ => @entry ]
-  let @keys = @entry.mx.keys.filter(@item != "id")
+  if !@strip.includes(@entry.type) [ => @entry ]
+  let @keys = @entry.mx.keys.filter(@item != "id" && @item != "vendor")
   => @keys.reduce({ ...@acc, [@item]: @entry[@item] }, {})
 ]
 

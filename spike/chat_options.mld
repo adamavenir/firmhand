@@ -1,0 +1,74 @@
+>> OpenAI-compatible gateways share the messages format, not their thinking controls.
+exe @effort(effort, host, slug) = [
+  if !@effort [ => {} ]
+  let @off = @effort == "off" || @effort == "none"
+  let @reason = { reasoning_effort: @effort }
+  let @optional = @off ? {} : @reason
+  let @level = { reasoning_effort: @off ? "none" : @effort }
+  let @enabled = { thinking: { type: "enabled" } }
+  let @toggle = @off ? { thinking: { type: "disabled" } } : @enabled
+  if @host.includes("openrouter.ai") [ => { reasoning: { effort: @level.reasoning_effort } } ]
+  if @host.endsWith(".mistral.ai") && @slug.startsWith("deepseek-v4") [ => @level ]
+  if @host.endsWith("deepseek.com") || @slug.match(/^deepseek-(reasoner|v3\.2|v4)/) [
+    => @slug.match(/^deepseek-(v4|flash)/) ? { ...@toggle, ...@optional } : @toggle
+  ]
+  if @host.match(/(moonshot\.(ai|cn)|kimi\.(ai|com))$/) || @slug.match(/^kimi-k[23]/) [
+    => match [
+      @slug.startsWith("kimi-k3") => @optional
+      @slug.startsWith("kimi-k2.7") => @enabled
+      @slug.match(/^kimi-k2\.[56]/) => @toggle
+      * => {}
+    ]
+  ]
+  if @host.match(/(bigmodel\.cn|z\.ai)$/) || @slug.match(/^glm-(4\.[567]|5)/) [
+    if @slug.match(/^glm-(5\.[3-9]|[6-9])/) [ => { ...@enabled, ...@optional } ]
+    => @slug.startsWith("glm-5.2") ? { ...@toggle, ...@optional } : @toggle
+  ]
+  if @host.match(/(minimax\.(io|cn)|minimaxi\.com)$/) || @slug.match(/^minimax-m[23]/) [
+    if @slug == "minimax-m4" [ => @effort.match(/^(low|medium|high|xhigh|max)$/) ? @reason : {} ]
+    if @slug.startsWith("minimax-m3.1") [ => @optional ]
+    if @slug.startsWith("minimax-m3") [ => @off ? @toggle : { thinking: { type: "adaptive" } } ]
+    => {}
+  ]
+  if @host.match(/(aliyuncs|qwencloud)\.com$/) [
+    let @qwen = @slug.match(/^qwen(3\.8|4)/) ? @optional : {}
+    => { enable_thinking: !@off, ...@qwen }
+  ]
+  if @host.endsWith("mistral.ai") || @slug.match(/^mistral-(large-4|medium-(26|3))/) [
+    if @slug.startsWith("mistral-large-4") [ => @optional ]
+    => @slug.match(/^mistral-medium-(26|3)/) ? @level : {}
+  ]
+  if @host.endsWith("groq.com") && @slug.match(/^(gpt-oss|qwen3)/) [
+    => @slug.startsWith("qwen3") ? @level : @optional
+  ]
+  if @host.includes("generativelanguage.googleapis.com") [ => @optional ]
+  => @slug.match(/^(gemini-(2\.5|3|4)|o[134]|gpt-[56]|grok-(3-mini|4)|qwen[34])/) ? @reason : {}
+]
+
+exe @chatOptions(cfg, items) = [
+  let @host = @cfg.hostname
+  let @raw = @cfg.model.toLowerCase()
+  let @slug = @raw.split("/").reverse()[0].split("@")[0]
+  let @router = @host.includes("openrouter.ai")
+  let @requires = @host.match(/(deepseek\.com|moonshot\.(ai|cn)|kimi\.(ai|com)|bigmodel\.cn|z\.ai)$/)
+  let @fill = @requires || @slug.match(/^(deepseek-(reasoner|r\d|v[4-9])|kimi-k[2-9]|glm-)/)
+  let @also = @host.match(/(minimax\.(io|cn)|minimaxi\.com|aliyuncs\.com|qwencloud\.com)$/)
+  let @interleaved = @slug.match(/^(deepseek-(v3\.2|flash)|minimax-m[2-9]|qwen[3-9]|qwq)/)
+  let @flag = @cfg.send_reasoning
+  let @send = match [
+    @cfg.provider == "copilot" => true
+    @flag == true || @flag == "on" || @flag == "true" || @flag == "always" => true
+    @flag == false || @flag == "off" || @flag == "false" || @flag == "never" => false
+    * => @router || @fill || @also || @interleaved || @items.some(@item.vendor.reasoning_details)
+  ]
+  let @key = @slug.match(/^(o[134]|gpt-[56])/) ? "max_completion_tokens" : "max_tokens"
+  let @limit = @cfg.max_output_tokens ? { [@key]: @cfg.max_output_tokens } : {}
+  let @thinking = @effort(@cfg.effort, @host, @slug)
+  => {
+    send: @send, fill: @send && @fill, cache: @router && (@raw.includes("anthropic/") || @slug.startsWith("claude-")),
+    mistral: @host.endsWith("mistral.ai") || @slug.match(/^(mistral|codestral|devstral|ministral|pixtral)/),
+    options: { ...@limit, ...@thinking }
+  }
+]
+
+export { @effort, @chatOptions }

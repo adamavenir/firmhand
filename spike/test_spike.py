@@ -19,6 +19,7 @@ import run
 
 sys.path.insert(0, str(run.HERE.parent / "tests"))
 import fakes
+import fake_providers as fake
 
 
 @pytest.fixture
@@ -31,7 +32,8 @@ def launch(tmp_path, monkeypatch):
     root = tmp_path / "driver"
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
-    shutil.copy(run.HERE / "transport.mld", root)
+    for name in ("transport", "chat", "chat_options"):
+        shutil.copy(run.HERE / f"{name}.mld", root)
     shutil.copy(run.HERE / "history.mld", root)
     shutil.copy(run.HERE / "sessions.mld", root)
     shutil.copy(run.HERE / "tools.mld", root)
@@ -112,6 +114,66 @@ def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch)
     with pytest.raises(run.Stop, match="allow-account-change"):
         run.main()
     assert server.paths == ["/v1/responses"] * 2
+
+
+def test_chat_provider(launch, tmp_path, monkeypatch):
+    extra = {"extra_content": {"google": {"thought_signature": "sample"}}}
+    first = {"reasoning": "Working", "reasoning_details": [{"index": 0, "type": "text", "text": "Thinking"}],
+             "tool_calls": [("mlld", {"source": 'show "7"'}, extra), ("mlld", {"source": 'show "8"'})]}
+    with contextlib.closing(fake.FakeChat([first, ("json", {"content": "Done!"}), {"content": "Resumed!"}])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="gemini-3-pro")
+        assert run.main() == 0
+        assert api.paths == ["/chat/completions"] * 2
+        assert api.requests[0]["stream_options"] == {"include_usage": True}
+        assert api.requests[0]["tools"][0]["function"]["name"] == "mlld"
+        messages = api.requests[1]["messages"]
+        assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "tool", "user"]
+        assert messages[2]["reasoning_content"] == "Working"
+        assert messages[2]["reasoning_details"] == first["reasoning_details"]
+        assert messages[2]["tool_calls"][0]["extra_content"] == extra["extra_content"]
+        assert [m["tool_call_id"] for m in messages[3:5]] == ["call_0_0", "call_0_1"]
+        assert "7" in messages[3]["content"] and "8" in messages[4]["content"]
+        directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+        meta = fakes.meta(directory)
+        assert meta["cached_tokens"] == 1600 and meta["reasoning_tokens"] == 10
+        (directory / "transcript.json").unlink()
+        monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Continue"])
+        assert run.main() == 0
+        assert api.requests[-1]["messages"][2:5] == messages[2:5]
+
+
+def test_chat_gateway_fallback_without_key(launch, tmp_path, monkeypatch):
+    with contextlib.closing(fake.FakeChat([("error", 400, {"error": "stream_options"}), {"content": "OK"}])) as api:
+        home = tmp_path / ".firmhand-next"
+        home.mkdir()
+        cfg = dict(provider=run.providers.CHAT, api_base=api.url, auth="none", model="local", max_output_tokens=100)
+        (home / "config.json").write_text(json.dumps(cfg))
+        assert run.main() == 0
+        first, second = api.requests
+        assert first.pop("stream_options") and first == second and first["max_tokens"] == 100
+        assert all("authorization" not in h for h in api.headers)
+
+
+def test_chat_rejects_partial_calls_and_refusals(provider_call):
+    msg = {"tool_calls": [{"function": {"name": "mlld", "arguments": "{}"}}]}
+    for reason in ["length", "content_filter", None]:
+        body = {"choices": [{"message": msg, "finish_reason": reason}]}
+        result = provider_call("assembleChat", module="./chat.mld", body=body)
+        assert result.get("refusal") or result["status"] == "interrupted"
+        assert not result.get("output")
+    chunks = [{"choices": [{"delta": msg}]}]
+    stream = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    assert provider_call("assembleChat", module="./chat.mld", body=stream)["status"] == "interrupted"
+
+
+def test_chat_effort_parity(provider_call):
+    for host, slug in [("openrouter.ai", "claude-opus"), ("api.deepseek.com", "deepseek-v4"),
+                       ("api.z.ai", "glm-5.3"), ("api.moonshot.ai", "kimi-k2.7"), ("api.groq.com", "gpt-oss"),
+                       ("generativelanguage.googleapis.com", "gemini-3"), ("api.mistral.ai", "mistral-medium-3"),
+                       ("api.qwencloud.com", "qwen4"), ("api.minimax.io", "minimax-m4"), ("local", "gpt-5")]:
+        for effort in ["off", "high"]:
+            actual = provider_call("effort", module="./chat_options.mld", host=host, slug=slug, effort=effort)
+            assert actual == run.providers._chat_effort(effort, host, slug), (host, slug, effort)
 
 
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):

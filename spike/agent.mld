@@ -63,7 +63,11 @@ const @result = loop(endless) [
   let @attempt = (@prior.attempt ?? 0) + 1
   if @attempt > @cfg.limit => done { status: "limit" }
   let @items = @prior.items ?? @start.items
-  let @reply = @cfg.provider ? @apiComplete(@cfg, @items) : @complete(@cfg, @items)
+  let @options = { ...@cfg, no_options: @prior.no_options }
+  let @reply = @cfg.provider ? @apiComplete(@options, @items) : @complete(@cfg, @items)
+  if @reply.status == "unsupported_options" && @attempt < @cfg.limit [
+    continue { ...@prior, attempt: @attempt, no_options: true }
+  ]
   >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
   if !@cfg.provider && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
     let @saved = {
@@ -119,7 +123,7 @@ const @result = loop(endless) [
   if @empty && @continuing [ let @delay = run cmd { /bin/sleep 0.2 } ]
   continue {
     items: @context, turn: @turn, totals: @accounting.usage.totals, balance: @accounting.balance,
-    blanks: @continuing ? @blanks : 0,
+    no_options: @prior.no_options, blanks: @continuing ? @blanks : 0,
     attempt: @continuing ? @attempt : 0, refreshed: @continuing && @prior.refreshed
   }
 ]
