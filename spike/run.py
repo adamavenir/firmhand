@@ -538,14 +538,24 @@ def main():
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
         worker = Spike(directory, store)
-    if args.chat:
-        worker.next_prompt = read_prompt
     print(f"Session: {directory.name}", file=sys.stderr)
-    try:
-        rc = worker.run()
-    except KeyboardInterrupt:
-        print("Interrupted. Check workspace files before continuing; scripts may have made changes.", file=sys.stderr)
-        return 130
+    while True:
+        if args.chat:
+            worker.next_prompt = read_prompt
+        try:
+            rc = worker.run()
+            break
+        except KeyboardInterrupt:
+            print("Interrupted. Check workspace files before continuing; scripts may have made changes.", file=sys.stderr)
+            # Never interpret the next line of a pipe as a decision to continue after an interrupt.
+            if not (args.chat and sys.stdin.isatty() and worker.meta["turn"]):
+                return 130
+            text = read_prompt()
+            if text is None:
+                return 130
+            # Reopen from tape, not from a possibly incomplete driver. Do not reuse an account override.
+            worker.check_login()
+            worker = Spike(directory, store, followup=text, pins=overrides)
     if rc or not args.chat:
         print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc

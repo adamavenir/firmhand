@@ -20,7 +20,9 @@ limit). Only the fixed chat question gets an answer, never a guard or policy rev
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
 ends the run. The driver restarts on credential refresh, not between prompts.
 
-Ctrl-C during a request or tool exits with status 130. An interrupted script may already have changed files.
+Ctrl-C during a request or tool stops work. Interactive `--chat` prompts again if a checkpoint exists; enter a
+new message to continue or Ctrl-D to exit with status 130. `-p` and piped chat exit immediately with status 130
+without consuming another prompt. An interrupted script may already have changed files.
 Inspect the workspace before continuing. During a tool batch, Ctrl-C checkpoints results already returned, marks
 an in-flight call interrupted and lists later calls as not started. `--resume` sends these outcomes alongside your
 next prompt; it never retries the batch. Interrupting a model request before any reply leaves the previous

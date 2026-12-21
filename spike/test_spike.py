@@ -1325,7 +1325,7 @@ def test_interrupt_preserves_partial_batch_without_retry(launch, tmp_path, monke
         raise KeyboardInterrupt
 
     monkeypatch.setattr(run.Spike, "tool_mlld", tool)
-    assert chat(monkeypatch, "Do all three.\n") == 130
+    assert chat(monkeypatch, "Do all three.\nDo not send.\n") == 130
     assert "scripts may have made changes" in capsys.readouterr().err
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert started == [1, 2] and len(server.requests) == 1
@@ -1404,3 +1404,51 @@ def test_interrupt_while_recording_result_keeps_it(launch, tmp_path, monkeypatch
     tool.assert_called_once()
     outputs = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
     assert outputs[0] == "Saved." and "Not started" in outputs[1]
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def test_terminal_waits_for_new_prompt_after_interruption(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Reviewed.")], [fakes.say("Done.")]]
+    tool = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--chat"])
+    monkeypatch.setattr(sys, "stdin", Terminal("Start.\nReview.\nFinish.\n"))
+    assert run.main() == 0
+    captured = capsys.readouterr()
+    assert "Interrupted" in captured.err
+    assert captured.out.splitlines() == ["Reviewed.", "Done."]
+    assert len(server.requests) == 3
+    assert len({r["prompt_cache_key"] for r in server.requests}) == 1
+    assert "Interrupted" in json.dumps(server.requests[1])
+    assert server.requests[1]["input"][-1]["content"][0]["text"] == "Review."
+    tool.assert_called_once()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 3
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)
+
+
+def test_terminal_interrupt_does_not_reuse_account_override(launch, tmp_path, monkeypatch):
+    server, store = launch
+    server.script = [[fakes.say("Start.")], [fakes.call("mlld", 1, source="show 1")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    store.load.return_value = {"active": "second"}
+
+    def interrupt(*args):
+        store.load.return_value = {"active": "third"}
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", interrupt)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--chat", "--resume", directory.name, "--allow-account-change"])
+    monkeypatch.setattr(sys, "stdin", Terminal("Continue.\nDo not send.\n"))
+    with pytest.raises(run.Stop, match="login changed"):
+        run.main()
+    assert len(server.requests) == 2
+    assert "Do not send" not in json.dumps(history_events(directory))
