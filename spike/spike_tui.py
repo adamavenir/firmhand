@@ -23,7 +23,7 @@ from rich.console import Console, Group
 from rich.table import Table
 from rich.text import Text
 
-from firmhand import __version__, attachments, brand, connections, inputs, session, style, tui, ui
+from firmhand import __version__, attachments, brand, connections, inputs, mcp, session, style, tui, ui
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
@@ -129,10 +129,12 @@ class Composer(tui.InputArea):
     groups = [
         ("Conversation", {"/context": "view the working transcript", "/tool": "toggle the latest script or /tool N",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
-        ("Session", {"/sessions": "switch conversations", "/new": "start a new conversation",
+        ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
+        ("Project", {"/skills": ui.COMMANDS["/skills"], "/mcp": "list configured MCP servers"}),
+        ("Session", {"/quit": ui.COMMANDS["/quit"], "/resume": "alias for /sessions",
+                     "/sessions": "switch conversations", "/new": "start a new conversation",
                      "/fork": "branch at a completed turn", "/rename": "name this conversation",
                      "/status": ui.COMMANDS["/status"], "/usage": ui.COMMANDS["/usage"], "/help": "commands and keys"}),
-        ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
         ("Accounts", credentials),
         ("Display and input", preferences),
     ]
@@ -201,7 +203,17 @@ class Composer(tui.InputArea):
             self.flash("Wait for the shell or press Esc to stop it")
             return
         shell = self.shell_mode()
-        command = text.split(maxsplit=1)[0]
+        name = text.split(maxsplit=1)[0]
+        command = ui.ALIASES.get(name, name)
+        if command == "/resume":
+            command = "/sessions"
+        # Keep typos and unsupported local actions out of chat, prompt recall and steering. A path is not a command.
+        if name.startswith("/") and "/" not in name[1:] and command not in self.commands:
+            host.renderer.notice("Unknown command. See /help for available commands.", "warn")
+            return
+        if command in ("/quit", "/context") and text != name:
+            host.renderer.notice(f"Use {command} without arguments.")
+            return
         if command in self.credentials and text != command:
             buf.reset()
             host.renderer.notice("Use the command alone. Only enter credentials in the sign-in dialog.", "warn")
@@ -222,7 +234,11 @@ class Composer(tui.InputArea):
         if shell:
             host.start_shell(text)
         elif command in ("/sessions", "/new", "/fork", "/rename"):
-            host._navigate(*text.split())
+            host._navigate(command, *text.split()[1:])
+        elif command == "/quit":
+            self.app.exit()
+            if host.busy:
+                host.interrupt()
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
         elif command in self.credentials:
@@ -234,7 +250,7 @@ class Composer(tui.InputArea):
             self.app.exit(result=command)
         elif command in self.preferences:
             host._preference(command, text[len(command):].strip())
-        elif command in ("/help", "/usage", "/status", "/copy", "/export"):
+        elif command in ("/help", "/usage", "/status", "/copy", "/export", "/skills", "/mcp"):
             host._local(command, text[len(command):].strip())
         elif text == "/context":
             host._toggle_context()
@@ -628,6 +644,17 @@ class Terminal(ui.PasteBuffer):
                                                                     Composer.shortcuts)))
             if not self.busy:
                 self.log.show_line(start)
+        elif command == "/skills":
+            skills = session.skills(self.cwd, project=session.trust(self.cwd) is True)
+            grid = Table.grid(padding=(0, 2))
+            for skill in skills:
+                grid.add_row(Text(clean(skill["name"]), style="accent"), Text(clean(skill["description"])))
+            self.renderer.info(grid if skills else Text("No skills. See `firmhand skills`.", style="dim"))
+        elif command == "/mcp":
+            # Only names: URLs and command arguments may contain secrets. Never start a server just to list it.
+            names = sorted(clean(name) for name in mcp.servers(session.load_settings()))
+            message = "MCP servers: " + ", ".join(names) if names else "No MCP servers."
+            self.renderer.info(Text(message + " See `firmhand mcp --help`."))
         elif command == "/status":
             self._status()
         elif command == "/usage":

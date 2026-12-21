@@ -4201,3 +4201,42 @@ def test_check_rejects_older_live_protocol(monkeypatch):
     with pytest.raises(run.Stop, match="host_session.author"):
         run.check_mlld("mlld")
     assert request.call_args.kwargs["host_session"]["author"] == "model"
+
+
+def test_tui_local_project_commands_and_quit(launch, tmp_path):
+    server, _ = launch
+    home = tmp_path / ".firmhand-next"
+    skill = home / "skills/demo"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Sample project skill\n---\nBody")
+    servers = {"local-fixture": {"command": "should-not-start"}}
+    (home / "config.json").write_text(json.dumps({"mcp_servers": servers}))
+    with terminal_client(exits=True) as (send, expect):
+        send(b"/skills\r")
+        expect(b"Sample project skill")
+        send(b"/mcp\r")
+        assert b"should-not-start" not in expect(b"local-fixture")
+        send(b"/resume\r")
+        expect(b"No saved sessions")
+        send(b"/context wrong\r")
+        expect(b"without arguments")
+        send(b"\x15/typo private\r")
+        expect(b"Unknown command")
+        send(b"\x15/quit\r")
+    assert not server.requests and not (home / "sessions").exists()
+
+
+def test_tui_unsupported_commands_dont_steer(launch, screen):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, description="Wait briefly", source="run cmd { sleep 2 }"),
+                      fakes.call("mlld", 2, description="Next script", source="show 1")], [fakes.say("Completed.")]]
+    send, expect = screen
+    send(b"Run.\r")
+    expect(b"Wait briefly")
+    send(b"/diff secret-argument\r")
+    expect(b"Unknown command")
+    send(b"\x15/skills\r")
+    expect(b"No skills")
+    expect(b"Next script")
+    expect(b"Completed.")
+    assert "secret-argument" not in json.dumps(server.requests)
