@@ -487,6 +487,10 @@ def save_branch(source, key, temporary, data):
     try:
         info = agent.read_json(target / "session.json", {})
         info.update(history_session=key, forked_from=source.name, fork_turn=data["turn"])
+        title = agent.read_json(source / "session.json", {}).get("title")
+        if isinstance(title, str) and title:
+            suffix = " (branch)"
+            info["title"] = session.clip_title(title.removesuffix(suffix), 80 - len(suffix)) + suffix
         agent.write_json(target / "session.json", info)
         for filename in ("config.json", "prompt.md"):
             shutil.copyfile(source / filename, target / filename)
@@ -626,7 +630,7 @@ def main():
         try:
             while True:
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
-                with Terminal(lambda: list_sessions(binary)) as screen:
+                with Terminal(lambda: list_sessions(binary), resuming=args.resume is not None) as screen:
                     rc = run_session(args, store, binary, screen)
                 if not screen.switch:
                     return rc
@@ -650,7 +654,7 @@ def run_session(args, store, binary, screen):
     if args.resume is not None:
         directory = session_directory(args.resume)
         if screen:
-            screen.session(directory.name)
+            screen.session(directory)
     if args.resume is not None and screen:
         # Delay the first prompt until the locked tape has passed the normal resume checks.
         text = None
@@ -665,11 +669,14 @@ def run_session(args, store, binary, screen):
             worker.resume_prompt = screen.resume_prompt
     else:
         directory = session.create(cwd, interactive=False, overrides=overrides)
+        # Use the original prompt before adding project context or applying any future transcript edits.
+        first = " ".join(text.splitlines()[0].split()) if text else ""
+        session.set_title(directory, session.clip_title("".join(c for c in first if c.isprintable())))
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
         worker = Spike(directory, store)
         if screen:
-            screen.session(directory.name)
+            screen.session(directory)
     if not screen:
         print(f"Session: {directory.name}", file=sys.stderr)
     while True:

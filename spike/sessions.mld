@@ -4,7 +4,8 @@ exe @lookup(id, cwd) = [
   if @info.cwd != @cwd || @info.id != @id [ => null ]
   let @meta = <@id/.state/meta.json>
   if !@meta.turn.isNumber() || @meta.turn < 1 [ => null ]
-  => { id: @id, turn: @meta.turn, status: @meta.status }
+  let @title = @info.title.isString() ? @info.title : ""
+  => { id: @id, title: @title, turn: @meta.turn, status: @meta.status }
 ]
 
 const @sessions = for @id in @input.sdk.ids [

@@ -949,7 +949,14 @@ def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
     store.has_login.return_value = False
     monkeypatch.setattr(sys, "argv", ["run.py", "--sessions"])
     assert run.main() == 0
-    assert json.loads(capsys.readouterr().out) == [{"id": directory.name, "turn": 1, "status": "done"}]
+    assert json.loads(capsys.readouterr().out) == [
+        {"id": directory.name, "title": "Compute a number.", "turn": 1, "status": "done"}]
+    path = directory / "session.json"
+    info = json.loads(path.read_text())
+    del info["title"]
+    path.write_text(json.dumps(info))
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out) == [{"id": directory.name, "title": "", "turn": 1, "status": "done"}]
     monkeypatch.chdir(tmp_path)
     assert run.main() == 0
     assert json.loads(capsys.readouterr().out) == []
@@ -2069,7 +2076,7 @@ def test_tui_navigation_never_steers(launch, screen):
                       fakes.call("mlld", 2, source="run cmd { touch last }")], [fakes.say("Batch finished.")]]
     send(b"Start.\r")
     expect(b"First script")
-    send(b"/fork\r/new\r/sessions\r")
+    send(b"/fork\r/new\r/sessions\r/rename Not now\r")
     expect(b"Switch sessions between prompts.")
     expect(b"Batch finished.")
     assert Path("last").exists()
@@ -2084,7 +2091,14 @@ def test_tui_switch_drops_account_override(launch, tmp_path):
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     setup = """
+import time
 main = run.main
+original = run.run_session
+def delayed(args, *rest):
+    if not args.resume:
+        time.sleep(0.4)
+    return original(args, *rest)
+run.run_session = delayed
 def blocked():
     try:
         return main()
@@ -2103,3 +2117,57 @@ run.main = blocked
         send(b"\r")
         expect(b"Switch blocked.")
     assert len(server.requests) == 1
+
+
+def test_session_title_from_first_prompt(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("First answer.")], [fakes.say("Second answer.")]]
+    first = "Explain the function that reads the settings and initializes the service for our environment"
+    monkeypatch.setattr(sys, "argv", ["run.py", "-p", first + "\nSecond line."])
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    title = json.loads((directory / "session.json").read_text())["title"]
+    assert title == first.rsplit(" ", 2)[0] + "…" and len(title) <= 80
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Follow up."])
+    assert run.main() == 0
+    assert json.loads((directory / "session.json").read_text())["title"] == title
+    assert "Second line." in json.dumps(server.requests[-1])
+    assert len(server.requests) == 2
+
+
+def test_tui_rename_is_local_and_fork_is_independent(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("Ready to review.")], [fakes.say("Review complete.")]]
+    root = tmp_path / ".firmhand-next" / "sessions"
+    with terminal_client() as (send, expect):
+        send(b"/rename Not yet\r")
+        expect(b"Send a message before naming")
+        send(b"Review this project.\r")
+        expect(b"Ready to review.")
+        parent, = root.iterdir()
+        send(b"/rename\r")
+        expect(b"Use /rename TITLE.")
+        send(b"/rename Project   review\r")
+        expect(b"Renamed: Project review")
+        send(b"Continue.\r")
+        expect(b"Review complete.")
+    before = history_events(parent)
+    with terminal_client("--resume", parent.name) as (send, expect):
+        expect(b"End of saved history")
+        send(b"/sessions\r")
+        expect(b"Workspace sessions")
+        expect(b"Project review")
+        send(b"\r")
+        expect(b"End of saved history")
+        send(b"/fork\r")
+        expect(b"End of saved history")
+        child, = set(root.iterdir()) - {parent}
+        assert json.loads((child / "session.json").read_text())["title"] == "Project review (branch)"
+        send(b"/rename Separate work\r")
+        expect(b"Renamed: Separate work")
+    assert json.loads((parent / "session.json").read_text())["title"] == "Project review"
+    assert json.loads((child / "session.json").read_text())["title"] == "Separate work"
+    assert history_events(parent) == before
+    assert len(server.requests) == 2
+    assert "Project review" not in json.dumps([before, server.requests])
+    assert "/rename" not in json.dumps([before, server.requests])

@@ -30,6 +30,9 @@ The session ID is printed on exit. Input recall is in memory only.
 Between prompts, use these local commands to change conversations:
 
 - `/sessions` lists sessions for this workspace, newest activity first. Choose with ↑/↓ and Enter, or Esc to cancel.
+- `/rename Project review` changes the current title without adding a turn. New sessions use the first line of
+  the first prompt, clipped to 80 characters. Titles are saved in local session metadata and shown by `--sessions`.
+  Older untitled sessions appear by ID. Forks copy the title with a `(branch)` suffix and can be renamed separately.
 - `/new` opens a blank chat. It creates a session only when you send the first prompt.
 - `/fork` opens an independent copy through the latest completed turn. `/fork 3` copies through turn 3.
   Turn numbers count model responses, including tool batches. Forking never rewinds workspace files.

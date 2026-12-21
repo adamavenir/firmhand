@@ -21,7 +21,7 @@ from prompt_toolkit.widgets import TextArea
 from rich.console import Console
 from rich.text import Text
 
-from firmhand import style, tui, ui
+from firmhand import session, style, tui, ui
 from firmhand.runtime import agent
 
 
@@ -112,13 +112,14 @@ class ToolEntry(ui.Deferred):
 class Terminal:
     BROWSE = object()
 
-    def __init__(self, sessions):
+    def __init__(self, sessions, *, resuming=False):
         self.sessions = sessions
         self.loading = False
         self.picker = []
         self.selected = self.turn = 0
         self.switch = None
-        self.waiting = False
+        # The terminal can receive input before the main thread enters its first prompt.
+        self.waiting = not resuming
         palette = style.PALETTES[style.detect()]
         self.syntax = style.syntax_theme(palette)
         self.log = tui.ScreenLog()
@@ -132,7 +133,7 @@ class Terminal:
         self.scrollback = tui.LogConsole(self.console, self.log)
         self.tools = []
         self.messages = queue.SimpleQueue()
-        self.session_id = None
+        self.directory = None
         self.model = self.usage = ""
         self.activity = ""
         self.ready = threading.Event()
@@ -164,13 +165,17 @@ class Terminal:
         rows = []
         for row in self.picker:
             status = "current" if row["id"] == self.session_id else clean(str(row["status"]))
-            rows.append((row["id"], f"turn {row['turn']} · {status}"))
+            title = " ".join(clean(row["title"]).split())
+            detail = f"turn {row['turn']} · {status}"
+            if title:
+                detail += " · " + row["id"]
+            rows.append((title or row["id"], detail))
         return tui.picker_body("Workspace sessions", rows, list(range(len(rows))), self.selected, size.columns,
                                height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
 
     def _hints(self):
         if self.picker:
-            return " /new starts a fresh chat  ·  /fork [turn] branches the current chat"
+            return " /new fresh chat  ·  /fork [turn] branch  ·  /rename TITLE name this chat"
         if self.viewing:
             return " Esc back to chat  ·  PgUp/PgDn scroll  ·  Snapshot frozen until closing"
         if self.activity:
@@ -183,6 +188,20 @@ class Terminal:
         self.viewing = False
         if not self.waiting or not self.messages.empty():
             self.console.print("Switch sessions between prompts.", style="dim")
+            return
+        if command == "/rename":
+            title = session.clip_title(clean(" ".join(args)).strip())
+            if not self.directory:
+                self.console.print("Send a message before naming this chat.", style="dim")
+            elif not title:
+                self.console.print("Use /rename TITLE.", style="dim")
+            else:
+                try:
+                    session.set_title(self.directory, title)
+                except (OSError, ValueError):
+                    self.console.print("Could not save the session title.", style="warn")
+                else:
+                    self.console.print("Renamed: " + title, style="dim")
             return
         if command == "/fork":
             if not self.turn:
@@ -228,7 +247,7 @@ class Terminal:
                 if target != self.session_id:
                     self.switch = ("resume", target)
                     self.messages.put(None)
-            elif text and text.split(maxsplit=1)[0] in ("/sessions", "/new", "/fork"):
+            elif text and text.split(maxsplit=1)[0] in ("/sessions", "/new", "/fork", "/rename"):
                 buf.reset()
                 self._navigate(*text.split())
             elif text == "/context":
@@ -326,8 +345,12 @@ class Terminal:
         if self.app.future and not self.app.is_done:
             self.app.exit()
 
-    def session(self, name):
-        self.session_id = name
+    @property
+    def session_id(self):
+        return self.directory.name if self.directory else None
+
+    def session(self, directory):
+        self.directory = directory
         self.app.invalidate()
 
     def _message(self, text, user=False):
