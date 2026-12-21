@@ -210,7 +210,6 @@ class Spike(agent.Agent):
         self.record_usage(reply, batch["usage"])
         if reply.get("refusal") is not None:
             raise Stop(self.handle_refusal(reply))
-        self.history.assistant(batch, self.cfg["model"])
         self.observe("usage", turn=turn, **batch["usage"]["totals"])
         if batch["answer"] and batch["more"]:
             self.observe("commentary", text=batch["answer"])
@@ -224,7 +223,9 @@ class Spike(agent.Agent):
         if batch["calls"]:
             # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
             prefix = self.items if self.replace_pending else None
-            self.history.checkpoint(batch, [], prefix, self.account_tag(self.history), pending=True)
+            with self.history.atomic():
+                self.history.assistant(batch, self.cfg["model"])
+                self.history.checkpoint(batch, [], prefix, self.account_tag(self.history), pending=True)
             self.save_meta()
         steering = []
         for number, call in enumerate(batch["calls"], 1):
@@ -243,7 +244,10 @@ class Spike(agent.Agent):
         # User messages can include image paths that save_transcript freezes into snapshots.
         replace = self.edited_pending or any(item.get("role") == "user" for item in reply["output"])
         snapshot = self.items if replace or self.replace_pending else None
-        self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history))
+        with self.history.atomic():
+            if not batch["calls"]:
+                self.history.assistant(batch, self.cfg["model"])
+            self.history.checkpoint(batch, self.items[notes_start:], snapshot, self.account_tag(self.history))
         self.show_context(self.items, self.meta)
         self.replace_pending = False
         if not batch["more"] and (self.next_prompt is None or batch["empty"]):

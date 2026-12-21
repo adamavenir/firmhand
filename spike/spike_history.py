@@ -1,6 +1,7 @@
 """Host side of the private conversation tape, separate from workspace policy checks."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 
@@ -19,6 +20,7 @@ class History:
                                       {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}, os.devnull)
         self.tape = None
         self.withheld = set()
+        self.pending = None
 
     def request(self, method, **params):
         try:
@@ -47,8 +49,22 @@ class History:
         finally:
             self.live.close()
 
+    @contextlib.contextmanager
+    def atomic(self):
+        if self.pending is not None:
+            raise HistoryError("Nested history writes")
+        self.pending = []
+        try:
+            yield
+            self.request("tape:record", tape=self.tape, records=self.pending)
+        finally:
+            self.pending = None
+
     def record(self, **fields):
-        self.request("tape:record", tape=self.tape, **fields)
+        if self.pending is not None:
+            self.pending.append(fields)
+        else:
+            self.request("tape:record", tape=self.tape, **fields)
 
     def assistant(self, batch, model):
         reply = batch["reply"]

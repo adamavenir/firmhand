@@ -710,6 +710,30 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
     ]
 
 
+@pytest.mark.parametrize("with_tool", [True, False])
+def test_invalid_checkpoint_rolls_back_assistant(launch, tmp_path, monkeypatch, with_tool):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1") if with_tool else fakes.say("Done.")]]
+    execute = Mock(side_effect=AssertionError("ran before checkpoint"))
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    request = run.History.request
+
+    def reject(self, method, **params):
+        if method == "tape:record" and "records" in params:
+            reply, checkpoint = params["records"]
+            assert reply["kind"] == "assistant"
+            assert checkpoint["type"] == ("firmhand.batch" if with_tool else "firmhand.context")
+            checkpoint["kind"] = "invalid"
+        return request(self, method, **params)
+
+    monkeypatch.setattr(run.History, "request", reject)
+    assert run.main() == 1
+    execute.assert_not_called()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert not any(e["type"] == "assistant_turn" for e in history_events(directory))
+    assert "tape:record" in fakes.meta(directory)["finish_summary"]
+
+
 def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")]]
