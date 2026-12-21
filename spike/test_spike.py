@@ -4127,3 +4127,22 @@ def test_session_budget_stops_followup(launch, tmp_path, key, cap, capsys):
     assert len(server.requests) == 3
     outputs = [item["output"] for item in server.requests[-1]["input"] if item.get("type") == "function_call_output"]
     assert len(outputs) == 1 and "retained-result" in outputs[0]
+
+
+def test_post_turn_per_message_not_per_tool_or_driver(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    home = tmp_path / ".firmhand-next"
+    home.mkdir()
+    hooks = {"post_turn": "cat >> events.jsonl; exit 1"}
+    (home / "config.json").write_text(json.dumps({"hooks": hooks}))
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("OK")], [fakes.say("Done")]]
+    assert chat(monkeypatch, "Hello\nFollow up\n") == 0
+    directory, = (home / "sessions").iterdir()
+    server.script.extend([[fakes.say("Headless")], [fakes.call("mlld", 2, source="show 2")]])
+    assert run.main(["--resume", directory.name, "-p", "Hello"]) == 0
+    monkeypatch.setattr(run.Spike, "tool_mlld", Mock(side_effect=KeyboardInterrupt))
+    assert run.main(["--resume", directory.name, "-p", "Hello"]) == 130
+    events = [json.loads(line) for line in Path("events.jsonl").read_text().splitlines()]
+    assert [e["status"] for e in events] == ["replied", "replied", "done", "interrupted"]
+    assert all(e["event"] == "post_turn" and e["session"] == directory.name for e in events)
+    assert all(e["cwd"] == str(Path.cwd()) and e["elapsed_s"] >= 0 for e in events)

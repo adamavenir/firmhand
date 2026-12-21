@@ -65,6 +65,7 @@ class Spike:
         self.initial = initial
         self.pins = pins or {}
         self.previous = None
+        self.turn_started = None
         self.replace_pending = False
         self.withheld = set()
         self.rollback = None
@@ -415,9 +416,12 @@ class Spike:
         if not pending or not self.expected_ask(ask, "Next message", "End chat"):
             raise Stop("Unexpected question from agent.mld")
         answer, ack = pending
+        # Persistent chat waits inside the same execution. Finish before waiting, not at driver exit.
+        self.post_turn("replied")
         message = self.next_prompt(answer)
         if message is None:
             return None, {"chosen": "1"}
+        self.turn_started = time.monotonic()
         self.check_login()
         self.load_transcript_if_edited(when="between turns")
         self.replace_pending = self.host.edited_pending
@@ -600,7 +604,18 @@ class Spike:
             self.host.save_meta()
         self.show_context(self.host.items, self.host.meta)
 
+    def post_turn(self, status):
+        if self.turn_started is None:
+            return
+        elapsed = time.monotonic() - self.turn_started
+        self.turn_started = None
+        cwd = Path.cwd()
+        hooks.run_event("post_turn", {"session": self.host.h.name, "cwd": str(cwd), "status": status,
+                                      "elapsed_s": round(elapsed, 1)}, cwd=cwd, blocking=False)
+
     def run_turn(self, interactive=False):
+        self.turn_started = time.monotonic()
+        status = "error"
         try:
             with conversation(self.host.cfg["mlld_bin"], self.host.h) as self.history:
                 self.history.withheld.update(self.withheld)
@@ -614,9 +629,15 @@ class Spike:
                     self.initial = None
                 else:
                     self.append_user(self.followup)
-                return self.run_driver()
+                status, summary = self.run_driver()
+                return status, summary
         except (HistoryError, Stop) as exc:
             return "error", str(exc)
+        except KeyboardInterrupt:
+            status = "interrupted"
+            raise
+        finally:
+            self.post_turn(status)
 
     def check_login(self):
         if self.link:
