@@ -1,8 +1,3 @@
->> An edit replaces only the prefix last saved to disk. The unsaved tail can include a recovered tool batch.
-exe @mergeEdit(edited, tail) = [
-  => [...@edited, ...@tail]
-]
-
 exe @developer(text) = [
   => { type: "message", role: "developer", content: [{ type: "input_text", text: @text }] }
 ]
@@ -98,4 +93,4 @@ exe @summaries(output) = [
   => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
 ]
 
-export { @turnRoute, @userItem, @summaries, @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }
+export { @turnRoute, @userItem, @summaries, @finishTurn, @advance, @recoverInput, @portable }

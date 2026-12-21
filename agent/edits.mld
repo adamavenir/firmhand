@@ -1,0 +1,115 @@
+const @imageTypes = ["input_image", "image", "image_url"]
+const @textTypes = [null, "text", "input_text", "output_text"]
+const @imageTokens = 1500
+const @maxLabel = 400
+
+>> JSON character counts and label limits are in Unicode code points, not UTF-16 units.
+exe @chars(text) = [ => @text.replaceAll(/[\u{10000}-\u{10ffff}]/u, "x").length ]
+
+>> Count images separately: a base64 string is much larger than its token cost.
+exe @strip(value) = [
+  if @value.isArray() [
+    let @parts = for @v in @value => @strip(@v)
+    => { cleaned: @parts.map(@item.cleaned), images: @parts.reduce(@acc + @item.images, 0) }
+  ]
+  if !@value.isObject() [ => { cleaned: @value, images: 0 } ]
+  if @imageTypes.includes(@value.type) [ => { cleaned: { type: @value.type }, images: 1 } ]
+  let @fields = for @k, @v in @value [
+    let @child = @strip(@v)
+    => { key: @k, ...@child }
+  ]
+  let @data = @fields.reduce({ ...@acc, [@item.key]: @item.cleaned }, {})
+  => { cleaned: @data, images: @fields.reduce(@acc + @item.images, 0) }
+]
+
+exe @size(items) = [
+  let @clean = @strip(@items)
+  let @jsonText = @clean.cleaned | @pretty
+  >> Match the working transcript's comma-space and colon-space separators, without pretty indentation.
+  let @text = @jsonText.replaceAll(/,\n +/, ", ").replaceAll(/\n */, "")
+  => { chars: @chars(@text), images: @clean.images }
+]
+
+exe @estimate(tokens, before, after) = [
+  if !@tokens || !@before.chars [ => null ]
+  let @text = @tokens - @before.images * @imageTokens
+  let @scaled = (@text > 0 ? @text : 0) * @after.chars / @before.chars + @after.images * @imageTokens
+  let @fraction = @scaled % 1
+  let @whole = @scaled - @fraction
+  >> The host's estimates round ties to even.
+  => @fraction > 0.5 || (@fraction == 0.5 && @whole % 2 == 1) ? @whole + 1 : @whole
+]
+
+exe @imagePayload(part) = [
+  if @part.type == "image" [ => @part.source.data || @part.source.url || "" ]
+  let @url = @part.image_url
+  => (@url.isObject() ? @url.url : @url) || ""
+]
+
+>> Plain strings and equivalent text blocks must compare equal. Keep other fields as structural data.
+exe @editParts(value) = [
+  if @value == null [ => [] ]
+  if @value.isArray() [
+    let @parts = for @v in @value => @editParts(@v)
+    => @parts.flat()
+  ]
+  if @value.isString() [ => [{ kind: "text", data: @value }] ]
+  if !@value.isObject() [ => [{ kind: "other", data: @value }] ]
+  if @imageTypes.includes(@value.type) [ => [{ kind: "image", data: @imagePayload(@value) }] ]
+  let @keys = @value.mx.keys
+  if @textTypes.includes(@value.type) && @value.text.isString() && !@keys.includes("content") [
+    => [{ kind: "text", data: @value.text }]
+  ]
+  let @own = @keys.filter(@item != "content").reduce({ ...@acc, [@item]: @value[@item] }, {})
+  let @user = @value.role == "user" && (@value.type == null || @value.type == "message")
+  let @content = @editParts(@value.content)
+  => [{ kind: @user ? "user" : "other", data: @own }, ...@content]
+]
+
+>> Viewing can add short labels and user wrappers, and replace existing screenshots, but never change prior text.
+exe @viewed(before, after) = [
+  let @a = @editParts(@before)
+  let @b = @editParts(@after)
+  let @had = @a.filter(@item.kind == "image").map(@item.data)
+  let @added = @b.filter(@item.kind == "image" && !@had.includes(@item.data)).map(@item.data)
+  if !@added.length [ => null ]
+  let @old = @a.filter(@item.kind != "image")
+  let @new = @b.filter(@item.kind != "image")
+  let @check = loop(endless) [
+    let @state = @input ?? { i: 0, j: 0, label: 0 }
+    if @state.label > @maxLabel => done false
+    if @state.j == @new.length => done @state.i == @old.length
+    let @part = @new[@state.j]
+    if @part == @old[@state.i] => continue { ...@state, i: @state.i + 1, j: @state.j + 1 }
+    if @part.kind == "user" => continue { ...@state, j: @state.j + 1 }
+    if @part.kind != "text" => done false
+    continue { ...@state, j: @state.j + 1, label: @state.label + @chars(@part.data) }
+  ]
+  => @check ? @added : null
+]
+
+>> An edit replaces only the last saved prefix. Never count the unsaved batch in the edit diagnostics.
+exe @mergeEdit(before, edited, tail, tokens, between) = [
+  let @a = @size(@before)
+  let @b = @size(@edited)
+  let @view = !@between && @b.images ? @viewed(@before, @edited) : null
+  => {
+    items: [...@edited, ...@tail], estimate: @estimate(@tokens, @a, @b),
+    images_before: @a.images, images_after: @b.images, viewed: @view
+  }
+]
+
+>> Insert missing outputs at the end of each contiguous group of tool calls and results, in dispatch order.
+exe @pairCalls(items, text) = [
+  let @have = @items.filter(@item.type == "function_call_output").map(@item.call_id)
+  let @types = ["function_call", "function_call_output"]
+  let @ends = for @row in [...@items, {}] if !@types.includes(@row.type) => @mx.for.index
+  let @gaps = for @call in @items if @call.type == "function_call" && !@have.includes(@call.call_id) [
+    let @index = @mx.for.index
+    let @at = @ends.find(@item > @index)
+    => { at: @at, item: { type: "function_call_output", call_id: @call.call_id, output: @text } }
+  ]
+  => @gaps
+]
+
+export { @mergeEdit, @pairCalls }

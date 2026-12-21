@@ -228,12 +228,16 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   Providers classify errors. The shared loop emits a `retry` event with the delay and sanitized status for the TUI.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
+- `results.mld` truncates the visible output by Unicode code point and adds status and labels. Python withholds
+  protected results and supplies bounded windows from the log, never the omitted middle of a large result.
 - `usage.mld` tracks tokens, cumulative cost and model latency, and builds each model-call journal entry.
   The host supplies the saved cost and latency when starting or refreshing the driver, timestamps journal entries
   and persists them locally. Tape checkpoints keep only per-call tokens, token totals and the unrounded call cost.
-- `transcript.mld` merges edits with the unsaved turn, builds developer messages from the original harness text,
-  and chooses between incremental updates and replacements for the live loop and the tape. The host still validates
-  the file, masks withheld results before the merge, reports edit diagnostics and freezes image paths on disk.
+- `transcript.mld` constructs user items for live, recorded and replayed submissions. It plans turn transitions,
+  builds developer messages and chooses between incremental updates and replacements for the live loop and tape.
+- `edits.mld` merges the unsaved tail, estimates edited context size, distinguishes viewing images from rewriting
+  messages, and plans missing result repairs on resume. The host validates the file, masks withheld results before
+  the merge, inspects image headers, reports diagnostics and freezes image paths on disk.
 - `history.mld` prepares the state for resuming or branching a session. It restores usage counters, separates
   any unsaved tool batch from the editable prefix, and tells the terminal the last completed turn it can fork.
   A branch gets its own metadata and references the original tape key, even when branching from another branch.
@@ -298,8 +302,7 @@ its result and returns it via untrusted external state. A fixed `match ask` sign
 polling; neither tool output nor script text travels through the chat input channel. The host checks turn,
 sequence number and call ID before executing. After the last receipt, mlld emits `commit` and appends the ordered
 results to its own conversation. A turn receipt wakes the loop after the host saves the checkpoint.
-It carries only the delta unless an edit or
-image snapshot requires replacing the entire context.
+It carries only the delta unless an edit or image snapshot requires replacing the entire context.
 
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 

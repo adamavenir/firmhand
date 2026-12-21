@@ -105,12 +105,24 @@ class History:
             for item in items
         ]
 
-    def merge_edit(self, items, tail):
+    def merge_edit(self, before, items, tail, tokens, when):
         edited = self.redact(items)
-        merged = self.pure("transcript.mld", "mergeEdit", edited=edited, tail=tail)
-        if not isinstance(merged, list) or len(merged) != len(edited) + len(tail):
+        plan = self.pure("edits.mld", "mergeEdit", before=self.redact(before), edited=edited, tail=self.redact(tail),
+                         tokens=tokens, between=when == "between turns")
+        if (not isinstance(plan, dict) or not isinstance(plan.get("items"), list)
+                or len(plan["items"]) != len(edited) + len(tail)):
             raise HistoryError("Cannot reconcile edited transcript")
-        return edited, merged
+        return edited, plan
+
+    def pair_calls(self, items, text):
+        # The insertion plan needs no conversation text, arguments or tool output.
+        rows = [{"type": i.get("type"), "call_id": i.get("call_id")} for i in items]
+        gaps = self.pure("edits.mld", "pairCalls", items=rows, text=text)
+        if not isinstance(gaps, list):
+            raise HistoryError("Cannot repair missing tool results")
+        for gap in reversed(gaps):
+            items.insert(gap["at"], gap["item"])
+        return len(gaps)
 
     def finish_turn(self, **args):
         plan = self.pure("transcript.mld", "finishTurn", **args)

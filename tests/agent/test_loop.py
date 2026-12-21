@@ -85,6 +85,8 @@ def test_mlld_carries_history_across_turns(launch, updates, tmp_path, monkeypatc
 
 def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypatch):
     server, _ = launch
+    monkeypatch.setattr(run.agent, "estimate_tokens", Mock(side_effect=AssertionError("Python estimated edit")))
+    monkeypatch.setattr(run.agent, "viewed_images", Mock(side_effect=AssertionError("Python classified edit")))
     image = tmp_path / "workspace" / "example.gif"
     image.write_bytes(b"GIF89a")
 

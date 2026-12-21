@@ -824,9 +824,9 @@ class SessionHost:
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
-    def repair_tool_pairs(self) -> int:
+    def repair_tool_pairs(self, pair_calls: Callable | None = None) -> int:
         """Give tool calls left without a result (a crash mid-turn) an error result, so the next request is valid."""
-        added = self.provider.pair_calls(self.items, NO_RESULT)
+        added = (pair_calls or self.provider.pair_calls)(self.items, NO_RESULT)
         if added:
             self.notes.append(f"[harness] {added} tool call(s) had no result because the agent process stopped "
                               "before they returned; each got an error result. Re-run them if still needed.")
@@ -893,7 +893,17 @@ class SessionHost:
             return
         before = self.saved_len
         old = self.items[:before]
-        items, merged = merge(items, tail) if merge else (items, items + tail)
+        # Consecutive edits use the previous estimate until the next provider request.
+        t0 = self.context_est or int(self.meta.get("last_context_tokens") or 0)
+        if merge:
+            items, plan = merge(old, items, tail, t0, when)
+            merged = plan["items"]
+            t1, i0, i1 = plan["estimate"], plan["images_before"], plan["images_after"]
+            viewed = [image_size(data) for data in plan["viewed"]] if plan["viewed"] else None
+        else:
+            merged = items + tail
+            t1, i0, i1 = estimate_tokens(t0, old, items)
+            viewed = viewed_images(old, items) if when != "between turns" else None
         self.trace.edit(self.meta["turn"], when, old, items)
         self.items = merged
         self.transcript_sha = sha(raw)
@@ -901,13 +911,7 @@ class SessionHost:
         self.meta["transcript_edits"] += 1
         kept = f"; the {len(tail)} items of the current turn were appended after them" if tail else ""
         self.notes.append(f"[harness] loaded your edited transcript.json ({before} -> {len(items)} items{kept}).")
-        # tokens: the context before the edit (the last request's real input, or the previous edit's estimate when
-        # two edits come before the next request), and an estimate of the edited context until the next request
-        t0 = self.context_est or int(self.meta.get("last_context_tokens") or 0)
-        t1, i0, i1 = estimate_tokens(t0, old, items)
         self.context_est = t1
-        # the model viewing images (adding them, as the prompt says to) rather than editing what it has seen
-        viewed = viewed_images(old, items) if when != "between turns" else None
         self.journal("transcript_edit", when=when, items_before=before, items_after=len(items), tail=len(tail),
                      bytes_before=self.saved_bytes, bytes_after=len(raw), tokens_before=t0 or None, tokens_after_est=t1,
                      images_before=i0, images_after=i1, viewed=viewed)
@@ -1106,7 +1110,7 @@ class SessionHost:
         cost = f"${self.meta['cost_usd']:.2f}" if self.meta.get("cost_known", True) else "cost unknown"
         self.log(f"finished: {status} after {self.meta['turn']} turns, {cost}")
 
-    def prepare(self, resumed: bool) -> None:
+    def prepare(self) -> None:
         self.state_loaded = True
         previous = getattr(self, "provider", None)
         if hasattr(previous, "close"):
@@ -1116,8 +1120,6 @@ class SessionHost:
             self.provider.apply_window(self)
         self.load_prompt()
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
-        if resumed:
-            self.repair_tool_pairs()
 
     def run_task(self, start: Callable[[], bool], turn: Callable[[], tuple[str, str]],
                  *, seed_task: bool = True) -> int:
@@ -1851,7 +1853,9 @@ class Agent(SessionHost):
         """Load state, config and prompt. Returns whether an earlier run of this session was resumed."""
         resumed = self.load_state()
         self.load_config()
-        self.prepare(resumed)
+        self.prepare()
+        if resumed:
+            self.repair_tool_pairs()
         return resumed
 
     def run(self) -> int:

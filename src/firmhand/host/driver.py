@@ -92,7 +92,7 @@ class Driver:
                 raise Stop(f"Invalid session limit: {name}")
         resumed = self.load_state()
         self.load_config()
-        self.host.prepare(resumed)
+        self.host.prepare()
         if self.link and self.link.sdk:
             self.window = providers.Copilot()
             self.window.apply_window(self.host)
@@ -172,11 +172,11 @@ class Driver:
         return True
 
     def load_transcript_if_edited(self, when):
-        def merge(items, tail):
+        def merge(before, items, tail, tokens, when):
             # Save the unedited prefix with the completed batch. Never use a mutable last-good file for rollback.
             if self.rollback is None:
                 self.rollback = self.history.redact(self.host.items)
-            return self.history.merge_edit(items, tail)
+            return self.history.merge_edit(before, items, tail, tokens, when)
 
         self.host.load_transcript_if_edited(when, merge=merge)
 
@@ -626,6 +626,7 @@ class Driver:
                     self.submit([first], initial=True, prefix=prefix)
                     self.initial = None
                 else:
+                    self.host.repair_tool_pairs(self.history.pair_calls)
                     self.submit([self.followup])
                 status, summary = self.run_driver()
                 return status, summary
