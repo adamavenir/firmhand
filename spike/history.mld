@@ -124,10 +124,21 @@ exe @display(event, replies) = [
     ]
     if @texts.length [ => { kind: "assistant", text: @texts.join("") } ]
   ]
-  if @event.type == "tool_call" [ => { kind: "script", title: @entry.args.description ?? "Run mlld script" } ]
-  if @event.type == "tool_failed" [
-    let @skipped = @entry.error.isString() && @entry.error.startsWith("Not started:")
-    => { kind: "notice", text: @skipped ? "Script not started" : "Script failed or interrupted" }
+  if @event.type == "tool_call" [
+    if @entry.args_withheld [
+      => { kind: "script", id: @entry.tool_use_id, title: "Run mlld script", source: "[source withheld]" }
+    ]
+    >> Rejected calls have no validated script. Never use the assistant's raw arguments as a fallback.
+    if !@entry.args.source.isString() [ => null ]
+    let @title = @entry.args.description ?? "Run mlld script"
+    => { kind: "script", id: @entry.tool_use_id, title: @title, source: @entry.args.source }
+  ]
+  if @event.type == "tool_result" || @event.type == "tool_failed" [
+    let @result = @items(@event, [])
+    => {
+      kind: "outcome", id: @entry.tool_use_id, failed: @event.type == "tool_failed",
+      output: @result[0].output ?? "[result unavailable]"
+    }
   ]
   if @event.type == "firmhand.context" [
     >> Recovery can also replace the working prefix. Only an adopted edit generates this harness note.

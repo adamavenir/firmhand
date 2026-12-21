@@ -701,8 +701,10 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
     assert rows[0]["kind"] == "user" and rows[0]["text"].endswith("Compute a number.\n")
     assert rows[1:] == [
         {"kind": "assistant", "text": "First"},
-        {"kind": "script", "title": "Run mlld script"},
-        {"kind": "script", "title": "Run mlld script"},
+        {"kind": "script", "id": "call_mlld_1", "title": "Run mlld script", "source": "show 1"},
+        {"kind": "outcome", "id": "call_mlld_1", "failed": False, "output": "earlier result"},
+        {"kind": "script", "id": "call_mlld_2", "title": "Run mlld script", "source": "show 2"},
+        {"kind": "outcome", "id": "call_mlld_2", "failed": False, "output": "remaining result"},
         {"kind": "transcript_edit", "turn": 2},
         {"kind": "assistant", "text": "Last"},
     ]
@@ -1354,10 +1356,10 @@ def test_interrupt_preserves_partial_batch_without_retry(launch, tmp_path, monke
     assert "Interrupted" in results[1]["output"] and "may have changed" in results[1]["output"]
     assert "Not started" in results[2]["output"]
     rows = replay_screen(directory)["timeline"]
-    assert [row["text"] for row in rows if row["kind"] == "notice"] == [
-        "Script failed or interrupted", "Script not started"
-    ]
-    assert "First finished." not in json.dumps(rows)
+    outcomes = [row for row in rows if row["kind"] == "outcome"]
+    assert [row["failed"] for row in outcomes] == [False, True, True]
+    assert [row["output"] for row in outcomes] == [r["output"] for r in results]
+    assert [row["source"] for row in rows if row["kind"] == "script"] == ["show 1", "show 2"]
     (directory / "transcript.json").unlink()
     monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
     assert run.main() == 0
@@ -1693,7 +1695,7 @@ def test_steering_refreshes_login_without_replaying_completed_tool(launch, monke
 
 
 @contextlib.contextmanager
-def terminal_client(*args):
+def terminal_client(*args, setup=""):
     if os.name != "posix":
         pytest.skip("POSIX terminal")
     import fcntl
@@ -1707,7 +1709,7 @@ def terminal_client(*args):
         modes = termios.ECHO | termios.ICANON | termios.ISIG
         before = termios.tcgetattr(slave)[3] & modes
         env = dict(os.environ, TERM="xterm-256color", PROMPT_TOOLKIT_NO_CPR="1")
-        command = chat_command(f"sys.argv[1:] = {['--tui', *args]!r}")
+        command = chat_command(setup + f"\nsys.argv[1:] = {['--tui', *args]!r}")
         with subprocess.Popen(command, stdin=terminal, stdout=terminal, stderr=terminal, env=env) as proc:
             pending = bytearray()
 
@@ -1892,3 +1894,93 @@ def test_context_never_dumps_tool_or_provider_payloads():
              {"type": "function_call", "arguments": "hidden source"},
              {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": "data:..."}]}]
     assert [context_line(i)[1] for i in items] == ["[result hidden]", "[reasoning hidden]", "[call]", "[image]"]
+
+
+def test_tui_toggle_live_and_resumed_tools(launch, tmp_path):
+    server, _ = launch
+    Path("first").write_text("firstValue")
+    Path("second").write_text("secondValue")
+    first = "run cmd { sleep 1 }\nrun cmd { cat first }"
+    second = "run cmd { cat second }"
+    server.script = [[fakes.call("mlld", 1, description="Read first file", source=first),
+                      fakes.call("mlld", 2, description="Read second file", source=second)], [fakes.say("Both read.")]]
+    with terminal_client() as (send, expect):
+        send(b"Read both.\r")
+        assert b"cat first" not in expect(b"Read first file")
+        send(b"\x0f")
+        expect(b"cat first")
+        expect(b"firstValue")
+        expect(b"Read second file")
+        collapsed = expect(b"Both read.")
+        assert b"secondValue" not in collapsed and b"cat second" not in collapsed
+        send(b"\x0f")
+        expect(b"secondValue")
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = history_events(directory)
+    Path("first").unlink()
+    Path("second").unlink()
+    (directory / "transcript.json").unlink()
+    with terminal_client("--resume", directory.name) as (send, expect):
+        collapsed = expect(b"End of saved history")
+        assert b"firstValue" not in collapsed and b"cat first" not in collapsed
+        assert b"secondValue" not in collapsed and b"cat second" not in collapsed
+        send(b"/tool 1\r")
+        expect(b"cat first")
+        expect(b"firstValue")
+        send(b"/tool 99\r")
+        expect(b"Choose /tool")
+        send(b"/tool 2\r")
+        expect(b"secondValue")
+    assert len(server.requests) == 2
+    assert history_events(directory) == before
+
+
+def test_tui_protected_result_never_expands(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, description="Protected script", source="show 42")], [fakes.say("OK.")]]
+    setup = """
+def tool(self, args, number):
+    self.tool_security = {"labels": [".secret"]}
+    return "protectedValue"
+run.Spike.tool_mlld = tool
+"""
+    with terminal_client(setup=setup) as (send, expect):
+        send(b"Start.\r")
+        assert b"protectedValue" not in expect(b"OK.")
+        send(b"\x0f")
+        output = expect(b"withheld: secret")
+        assert b"protectedValue" not in output and b"show 42" in output
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    with terminal_client("--resume", directory.name) as (send, expect):
+        assert b"protectedValue" not in expect(b"End of saved history")
+        send(b"/tool 1\r")
+        assert b"protectedValue" not in expect(b"withheld: secret")
+    assert len(server.requests) == 2
+
+
+def test_tool_entry_collapses_after_resize(monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    import spike_tui
+
+    monkeypatch.setattr(spike_tui.style, "detect", lambda: "dark")
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        screen = spike_tui.Terminal()
+
+        def visible():
+            return "\n".join(screen.log.plain(i) for i in range(len(screen.log.lines)))
+
+        screen.event("script", {"id": "first", "title": "Check status", "source": "show 123"})
+        screen.event("outcome", {"id": "first", "failed": True, "output": "[red]error\x1b]52;c;bogus\x07"})
+        screen.event("script", {"id": "second", "title": "Try again", "source": "show 456"})
+        assert "Check status" in visible() and "failed" in visible()
+        assert "show 123" not in visible() and "error" not in visible()
+        screen._toggle_tool("1")
+        screen.scrollback.reflow(35)
+        assert "show 123" in visible() and "[red]error" in visible()
+        assert "bogus" not in visible() and "show 456" not in visible()
+        screen._toggle_tool("1")
+        screen.scrollback.reflow(90)
+        assert "show 123" not in visible() and "error" not in visible()
+        assert "failed" in visible() and "Try again" in visible()

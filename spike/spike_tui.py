@@ -76,6 +76,38 @@ def context_line(item):
     return role.title(), "\n".join(texts)
 
 
+class ToolEntry(ui.Deferred):
+    """A scrollback block that keeps its expansion state across redraws and terminal resizes."""
+
+    def __init__(self, number, block, data, replay):
+        super().__init__(self.render)
+        self.number, self.block = number, block
+        self.call_id = data["id"]
+        self.title = " ".join(clean(data["title"]).split()) or "Run mlld script"
+        self.source = clean(data["source"])
+        self.output = None
+        self.status = "outcome unknown" if replay else "running"
+        self.expanded = False
+
+    def finish(self, data):
+        self.output = clean(data["output"])
+        self.status = "failed" if data["failed"] else ""
+        self.changed()
+
+    def render(self):
+        arrow = "▾" if self.expanded else "▸"
+        text = Text.assemble((f"  {arrow} {self.number}  ", "accent"), self.title)
+        if self.status:
+            text.append("  · " + self.status, style="err" if self.status == "failed" else "dim")
+        if self.expanded:
+            text.append("\n    Source\n", style="dim")
+            text.append("    " + self.source.replace("\n", "\n    "), style="code")
+            if self.output is not None:
+                text.append("\n    Result\n", style="dim")
+                text.append("    " + self.output.replace("\n", "\n    "))
+        return text
+
+
 class Terminal:
     def __init__(self):
         palette = style.PALETTES[style.detect()]
@@ -88,7 +120,8 @@ class Terminal:
         self.preview = tui.ScreenLog()
         self.context = Console(file=self.preview, **options)
         self.context_log = tui.LogConsole(self.context, self.preview)
-        tui.LogConsole(self.console, self.log)
+        self.scrollback = tui.LogConsole(self.console, self.log)
+        self.tools = []
         self.messages = queue.SimpleQueue()
         self.session_id = None
         self.model = self.usage = ""
@@ -119,7 +152,9 @@ class Terminal:
         if self.viewing:
             return " Esc back to chat  ·  PgUp/PgDn scroll  ·  Snapshot frozen until closing"
         if self.activity:
-            return " Enter steer  ·  Ctrl-C interrupt  ·  PgUp/PgDn scroll"
+            return " Enter steer  ·  Ctrl-C interrupt  ·  Ctrl-O latest tool  ·  /tool N"
+        if self.tools:
+            return " Enter send  ·  Ctrl-O latest tool  ·  /tool N  ·  /context  ·  Ctrl-D quit"
         return " Enter send  ·  Esc Enter newline  ·  ↑ history  ·  /context  ·  Ctrl-D quit"
 
     def _bindings(self):
@@ -132,11 +167,18 @@ class Terminal:
             if text == "/context":
                 buf.reset()
                 self._toggle_context()
+            elif text == "/tool" or text.startswith("/tool "):
+                buf.reset()
+                self._toggle_tool(text.removeprefix("/tool").strip())
             elif text:
                 self.viewing = False
                 self.messages.put(text)
                 buf.reset(append_to_history=True)
                 self.log.bottom()
+
+        @keys.add("c-o")
+        def latest(event):
+            self._toggle_tool()
 
         @keys.add("escape")
         def back(event):
@@ -221,6 +263,39 @@ class Terminal:
         body = Text(clean(text)) if user else ui.Md(clean(text), self.syntax)
         self.console.print(ui.Deferred(lambda: ui.gutter(self.console, mark, body)))
 
+    def _toggle_tool(self, target=""):
+        self.viewing = False
+        if not self.tools:
+            self.console.print("No scripts in this conversation yet.", style="dim")
+            return
+        number = len(self.tools)
+        if target:
+            if not target.isdecimal() or len(target) > 9 or not 1 <= int(target) <= number:
+                self.console.print(f"Choose /tool 1 through /tool {number}.", style="dim")
+                return
+            number = int(target)
+        with self.scrollback.lock:
+            entry = self.tools[number - 1]
+            entry.expanded = not entry.expanded
+            entry.changed()
+            self.log.show_line(self.scrollback.starts[entry.block])
+
+    def _tool_event(self, kind, data, replay=False):
+        # Dispatch is serial. A skipped call has a result but no script; never attach it to a previous one.
+        with self.scrollback.lock:
+            if kind == "script":
+                entry = ToolEntry(len(self.tools) + 1, self.scrollback.mark(), data, replay)
+                self.console.print(entry)
+                self.tools.append(entry)
+                return
+            entry = self.tools[-1] if self.tools else None
+            if entry and entry.call_id == data["id"] and entry.output is None:
+                entry.finish(data)
+            elif data["output"].startswith("Not started:"):
+                self.console.print("    Script not started", style="warn")
+            else:
+                self.console.print("    Call rejected", style="err")
+
     def resume_prompt(self, restored):
         first = True
         for row in restored["timeline"]:
@@ -233,7 +308,9 @@ class Terminal:
                 self._message(text, user=True)
             elif kind == "assistant":
                 self._message(row["text"])
-            elif kind in ("script", "notice", "transcript_edit"):
+            elif kind in ("script", "outcome"):
+                self._tool_event(kind, row, replay=True)
+            elif kind in ("notice", "transcript_edit"):
                 self.event(kind, row)
         if restored.get("recovery") or restored.get("interrupted"):
             self.console.print("  Unfinished turn · check the workspace before continuing", style="warn")
@@ -295,13 +372,9 @@ class Terminal:
         elif kind == "usage":
             self.usage = (f"turn {data['turn']}  ·  {ui.kfmt(data['input_tokens'])} in  "
                           f"{ui.kfmt(data['output_tokens'])} out")
-        elif kind == "script":
-            self.activity = "Running script"
-            self.console.print(Text.assemble(("  ↳ ", "accent"), " ".join(clean(data["title"]).split())))
-        elif kind == "outcome":
-            self.activity = "Working"
-            if data["failed"]:
-                self.console.print("    Call rejected" if data["rejected"] else "    Script failed", style="err")
+        elif kind in ("script", "outcome"):
+            self.activity = "Running script" if kind == "script" else "Working"
+            self._tool_event(kind, data)
         elif kind == "skipped":
             self.console.print("    Not started: " + data["reason"], style="warn")
         elif kind == "commentary":

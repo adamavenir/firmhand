@@ -166,7 +166,7 @@ class Spike(agent.Agent):
             args = call["args"]
             title = args.get("description") or "Run mlld script"
             if self.observer:
-                self.observe("script", title=title)
+                self.observe("script", id=call["result"]["call_id"], title=title, source=args["source"])
             else:
                 print(title, file=sys.stderr)
             try:
@@ -182,7 +182,10 @@ class Spike(agent.Agent):
                 self.executing = False
         item = {**call["result"], "output": result}
         self.history.result(item, self.tool_failed, self.tool_security)
-        self.observe("outcome", failed=self.tool_failed, rejected="error" in call)
+        if self.observer:
+            # The recorder decides what may be shown. Never send a protected result to the tool renderer.
+            shown = "[withheld: secret]" if item["call_id"] in self.history.withheld else result
+            self.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=shown)
         return item
 
     def record_usage(self, reply, usage):

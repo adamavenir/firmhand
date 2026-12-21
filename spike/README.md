@@ -27,6 +27,12 @@ keeps earlier messages and script descriptions even when a context edit removed 
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
 
+Each dispatched script has a numbered, collapsed entry. **Ctrl-O** or `/tool` toggles the latest entry;
+`/tool 3` toggles entry 3. Expand a running script to see its source. Its result appears when it finishes.
+Entries show the result returned to the model, including any truncation, not a raw log. Secret results remain
+withheld. Resumed sessions use recorded source and results, never the current workspace. The controls are local
+and work during a batch without steering it.
+
 Type `/context` to inspect a local snapshot of the working transcript, including harness notes and a preview of
 any pending edits. It is not the full provider request. Calls, results, reasoning and images appear as placeholders.
 Esc returns to scrollback. Open `/context` again for a new snapshot. This command is local to the TUI: it never
