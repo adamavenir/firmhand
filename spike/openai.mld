@@ -201,4 +201,5 @@ exe @complete(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-export { @failure, @event, @deployment, @messageText, @pick, @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }
+export { @failure, @event, @deployment, @messageText, @pick,
+  @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }

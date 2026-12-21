@@ -49,15 +49,24 @@ class Spike:
         self.withheld = set()
 
     def run(self):
-        return self.host.run_task(self.start, self.run_turn)
+        try:
+            return self.host.run_task(self.start, self.run_turn)
+        finally:
+            if self.link and self.link.sdk:
+                self.link.sdk.close()
 
     def start(self):
+        if self.link and self.link.sdk:
+            self.link.check()
         self.account = self.link.identity if self.link else self.store.load().get("active")
         if not isinstance(self.account, str) or not self.account:
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
         resumed = self.load_state()
         self.load_config()
         self.host.prepare(resumed)
+        if self.link and self.link.sdk:
+            self.window = providers.Copilot()
+            self.window.apply_window(self.host)
         hooks.attach(self.host, self.host.h, Path.cwd())
         self.show_session(self.host.meta["turn"])
         return resumed
@@ -329,7 +338,7 @@ class Spike:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = receipt = None
+        pending = active = receipt = sdk_body = None
         dispatched = 0
         stack = contextlib.ExitStack()
 
@@ -339,10 +348,22 @@ class Spike:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def receive(frame):
-            nonlocal deadline, pending, active, receipt, dispatched
+            nonlocal deadline, pending, active, receipt, dispatched, sdk_body
             if frame["type"] == "guard_ask":
                 ask = frame["guard_ask"]
-                if receipt is not None:
+                if sdk_body is not None:
+                    if not self.expected_ask(ask, "Copilot response", "Ready", free_text=False):
+                        raise Stop("Unexpected SDK question from agent.mld")
+                    response = self.link.call_sdk(sdk_body)
+                    limit = response.get("_provider_context_window")
+                    if type(limit) is int and limit > 0:
+                        self.host.meta["copilot_window"] = {"model": self.host.cfg["model"], "limit": limit}
+                        self.window.apply_window(self.host)
+                        self.show_session(self.host.meta["turn"])
+                    update(response, "sdk_reply")
+                    reply = {"chosen": "1"}
+                    sdk_body = None
+                elif receipt is not None:
                     if not self.expected_ask(ask, "Workspace receipt", "Ready", free_text=False):
                         raise Stop("Unexpected question from agent.mld")
                     if self.next_prompt and not self.interrupted and not self.redirects:
@@ -364,8 +385,13 @@ class Spike:
             if frame["type"] != "state:write":
                 return
             path, value = frame["write"]["path"], frame["write"]["value"]
-            if pending or receipt is not None:
+            if pending or receipt is not None or sdk_body is not None:
                 raise Stop("Unexpected state write from agent.mld")
+            if path == "sdk_request" and active is None and self.link and self.link.sdk:
+                if set(value) != {"model", "prompt", "items", "tools", "effort"}:
+                    raise Stop("Unexpected SDK request from agent.mld")
+                sdk_body = value
+                return
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)
                 if not self.host.observer:
@@ -472,7 +498,7 @@ class Spike:
         argv = [self.host.cfg["mlld_bin"], "serve", "live", "--stdio"]
         if self.link:
             self.check_login()
-            self.host.meta["auth"] = "api_key" if self.link.access else "none"
+            self.host.meta["auth"] = "copilot" if self.link.sdk else ("api_key" if self.link.access else "none")
             env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"]}
             if self.link.access:
                 env["FIRMHAND_NEXT_ACCESS"] = self.link.access

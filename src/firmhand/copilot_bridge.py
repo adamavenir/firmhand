@@ -314,6 +314,8 @@ async def serve(emit: Callable[[dict], Any]) -> None:
                         result = {"status": info, "models": [{"slug": m.id, "name": m.name}
                                                              for m in await client.list_models()]}
                     elif operation == "call":
+                        if "expected_login" in request and request["expected_login"] != info["login"]:
+                            raise CopilotError("The active Copilot account changed.", 401)
                         result = await call(client, sdk, request, emit)
                     else:
                         raise CopilotError("Unknown Copilot adapter operation.")

@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from firmhand.runtime import agent, providers
+from firmhand.runtime import agent, copilot, providers
 
 
 class Stop(Exception):
@@ -28,10 +28,18 @@ class Connection:
                         if k in cfg}
         default = providers.get(self.provider)
         own = self.base == default.api_base.rstrip("/")
-        self.plan = (self.provider == providers.RESPONSES and own and
-                     (self.mode == "chatgpt" or (self.mode == "auto" and self.env in (None, default.api_key_env)
-                                                 and store.has_login())))
+        # No implicit billing change when a subscription expires or is signed out.
+        self.plan = self.provider == providers.RESPONSES and own and self.mode in ("auto", "chatgpt")
         if self.plan:
+            return
+        self.sdk = None
+        if self.provider == providers.COPILOT:
+            if (not own or self.mode != "auto" or cfg.get("gateway") or cfg.get("request_extra")
+                    or cfg.get("max_output_tokens") or self.env not in (None, default.api_key_env)):
+                raise Stop("Copilot requires its official SDK connection without custom request options.")
+            self.sdk = copilot.Bridge(home=store.root)
+            self.access = self.identity = None
+            self.hostname = "api.githubcopilot.com"
             return
         if self.mode not in ("api_key", "auto", "none"):
             raise Stop("Unsupported provider authentication or subscription address.")
@@ -45,6 +53,8 @@ class Connection:
         if self.mode == "none":
             self.env = None
         self.access = self.key()
+        if self.access is not None and not isinstance(self.access, str):
+            raise Stop("Invalid API key configuration.")
         if not self.access and (self.env or self.provider == providers.ANTHROPIC or self.mode == "api_key"):
             raise Stop("Missing provider API key. Set api_key_env in the next configuration and supply the key.")
         self.identity = agent.sha(json.dumps([self.provider, self.base, self.access]).encode())
@@ -55,8 +65,28 @@ class Connection:
         return None
 
     def check(self):
+        if self.sdk:
+            try:
+                status = self.sdk.request("status")
+            except copilot.CopilotError:
+                raise Stop("Cannot check Copilot sign-in. Install the copilot extra and run `firmhand login copilot`.")
+            login = status.get("login")
+            if not status.get("authenticated") or not login:
+                raise Stop("Cannot identify the signed-in GitHub account. Run `firmhand login copilot`.")
+            if self.identity is not None and login != self.identity:
+                raise Stop("The active Copilot account changed during this session.")
+            self.identity = login
+            return
         if self.key() != self.access:
             raise Stop("Provider credential changed during the session; stopped before sending.")
+
+    def call_sdk(self, body):
+        self.check()
+        try:
+            return self.sdk.request("call", {**body, "expected_login": self.identity})
+        except copilot.CopilotError as error:
+            # SDK errors can echo request content. Only pass the numeric status to the retry planner.
+            return {"http": error.status}
 
     def inputs(self):
         return dict(self.options, provider=self.provider, base=self.base, hostname=self.hostname,
@@ -64,6 +94,9 @@ class Connection:
 
     @contextlib.contextmanager
     def driver(self, root):
+        if self.sdk:
+            yield root
+            return
         # mlld requires a literal host in a secret declaration. Only substitute a validated DNS name;
         # no secret, user data or arbitrary URL enters the module source.
         with tempfile.TemporaryDirectory(prefix="firmhand-provider-") as tmp:

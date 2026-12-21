@@ -1,0 +1,23 @@
+import { @chatMessages, @chatOutput } from "./chat.mld"
+import { @failure } from "./openai.mld"
+import { @mlldTool } from "./tools.mld"
+
+>> The SDK imports the supplied history into a disposable session. Its pending tool calls are data only.
+exe @sdkBody(cfg, items) = [
+  let @messages = @chatMessages(@items, { send: true })
+  => {
+    model: @cfg.model, prompt: @cfg.prompt, items: @messages,
+    tools: [@mlldTool(@cfg.user)], effort: @cfg.effort
+  }
+]
+
+exe @sdkReply(result) = [
+  if @result.http [ => @failure({}, @result.http, null) ]
+  if @result.refusal [ => { ...@result, output: [] } ]
+  if !@result.output.isObject() || (@result.status == "incomplete" && @result.output.tool_calls) [
+    => { status: "interrupted" }
+  ]
+  => { ...@result, output: @chatOutput(@result.output) }
+]
+
+export { @sdkBody, @sdkReply }

@@ -1,3 +1,4 @@
+import { @sdkBody, @sdkReply } from "./copilot.mld"
 import { @complete, @digest, @tokenUsage, @toolResult } from "./openai.mld"
 import { @apiComplete } from "./transport.mld"
 import { @settings } from "./settings.mld"
@@ -9,6 +10,7 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = {
+  sdk_request: object?, sdk_reply: object?,
   retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
 }
 
@@ -52,6 +54,21 @@ exe @prompt() = match ask "Next message" [
   * => @mx.answer.text
 ]
 
+exe @sdkResponse() = match ask "Copilot response" [
+  "Ready" => @bridge.sdk_reply
+]
+
+exe @copilot(cfg, items) = [
+  let @request = @sdkBody(@cfg, @items)
+  let @startTime = @now.parseTime()
+  @bridge.set({ sdk_request: @request })
+  let @received = @sdkResponse()
+  let @end = @now.parseTime()
+  let @elapsed = @end.seconds - @startTime.seconds + (@end.nanos - @startTime.nanos) / 1000000000
+  let @reply = @sdkReply(@received)
+  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
+]
+
 exe @pause(seconds) = cmd { /bin/sleep "$seconds" }
 
 const @start = @input.sdk
@@ -64,7 +81,11 @@ const @result = loop(endless) [
   if @attempt > @cfg.limit => done { status: "limit" }
   let @items = @prior.items ?? @start.items
   let @options = { ...@cfg, no_options: @prior.no_options }
-  let @reply = @cfg.provider ? @apiComplete(@options, @items) : @complete(@cfg, @items)
+  let @reply = match [
+    @cfg.provider == "copilot" => @copilot(@cfg, @items)
+    @cfg.provider => @apiComplete(@options, @items)
+    * => @complete(@cfg, @items)
+  ]
   if @reply.status == "unsupported_options" && @attempt < @cfg.limit [
     continue { ...@prior, attempt: @attempt, no_options: true }
   ]

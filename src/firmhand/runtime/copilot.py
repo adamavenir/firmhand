@@ -73,7 +73,9 @@ def ready() -> bool:
 
 
 class Bridge:
-    def __init__(self) -> None:
+    def __init__(self, *, home: Any = None) -> None:
+        # An isolated session host can still use the original SDK sign-in and its change notifications.
+        self.home = home
         self.process: Any = None
         self.events: Any = queue.Queue()
         self.lock = threading.Lock()
@@ -82,7 +84,7 @@ class Bridge:
 
     def start(self) -> None:
         try:
-            metadata = (auth.home() / "copilot-status.json").stat()
+            metadata = ((self.home or auth.home()) / "copilot-status.json").stat()
             identity = (metadata.st_ino, metadata.st_mtime_ns)
         except OSError:
             identity = None
@@ -98,6 +100,8 @@ class Bridge:
         for key in list(env):
             if key.startswith("COPILOT_PROVIDER") or key in ("GITHUB_COPILOT_API_TOKEN", "COPILOT_API_URL"):
                 env.pop(key)
+        if self.home is not None:
+            env["FIRMHAND_HOME"] = str(self.home)
         python = env.get("FIRMHAND_COPILOT_PYTHON") or sys.executable
         try:
             proc = subprocess.Popen(pylaunch.module_command("firmhand.copilot_bridge", python=python),

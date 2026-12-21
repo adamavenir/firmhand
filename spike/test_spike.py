@@ -32,7 +32,7 @@ def launch(tmp_path, monkeypatch):
     root = tmp_path / "driver"
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
-    for name in ("transport", "chat", "chat_options", "anthropic"):
+    for name in ("transport", "chat", "chat_options", "anthropic", "copilot"):
         shutil.copy(run.HERE / f"{name}.mld", root)
     shutil.copy(run.HERE / "history.mld", root)
     shutil.copy(run.HERE / "sessions.mld", root)
@@ -242,6 +242,94 @@ def test_chat_split_reasoning_details(provider_call):
     assert result["output"][0]["vendor"]["reasoning_details"] == [{**parts[0], "text": "first second"}]
 
 
+def setup_sdk(tmp_path, monkeypatch, **options):
+    from firmhand.runtime import copilot
+
+    home = tmp_path / ".firmhand-next"
+    home.mkdir()
+    cfg = dict(provider="copilot", model="gpt-5", **options)
+    (home / "config.json").write_text(json.dumps(cfg))
+    bridge = Mock()
+    monkeypatch.setattr(copilot, "Bridge", Mock(return_value=bridge))
+    return bridge
+
+
+def test_copilot_provider(launch, tmp_path, monkeypatch):
+    server, store = launch
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    store.has_login.return_value = False
+    calls = []
+
+    def sdk(operation, body=None):
+        if operation == "status":
+            return {"authenticated": True, "login": "fixture-user"}
+        assert operation == "call"
+        calls.append(body)
+        msg = {"role": "assistant", "content": "Done."}
+        if len(calls) == 1:
+            fn = {"name": "mlld", "arguments": json.dumps({"source": 'show "echo"'})}
+            msg = {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "function": fn}]}
+        return {"model": "gpt-5", "status": "completed", "output": msg, "_provider_context_window": 12345,
+                "usage": {"input_tokens": 50, "output_tokens": 10}}
+
+    bridge.request.side_effect = sdk
+    assert run.main() == 0
+    assert not server.requests and len(calls) == 2
+    assert calls[0]["expected_login"] == "fixture-user"
+    assert [t["name"] for t in calls[0]["tools"]] == ["mlld"]
+    assert calls[1]["items"][2]["tool_call_id"] == "one" and "echo" in calls[1]["items"][2]["content"]
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["copilot_window"] == {"model": "gpt-5", "limit": 12345} and meta["input_tokens"] == 100
+    assert "fixture-user" not in json.dumps(history_events(directory, conversation=True))
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    store.access_token.assert_not_called()
+    bridge.close.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["switch", "retry", "refusal"])
+def test_copilot_account_and_recovery(launch, tmp_path, monkeypatch, case):
+    from firmhand.runtime import copilot
+
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    calls = []
+    login = "first"
+
+    def sdk(operation, body=None):
+        nonlocal login
+        if operation == "status":
+            return {"authenticated": True, "login": login}
+        calls.append(body)
+        if case == "retry" and len(calls) == 1:
+            raise copilot.CopilotError("untrusted detail", 503)
+        if case == "retry":
+            return {"status": "completed", "output": {"content": "OK"}, "model": "gpt-5", "usage": {}}
+        login = "second"
+        fn = {"name": "mlld", "arguments": json.dumps({"source": 'show "test"'})}
+        reply = {"status": "completed", "usage": {}, "output": {"tool_calls": [{"id": "id", "function": fn}]}}
+        if case == "refusal":
+            reply["refusal"] = {"type": "content_filter"}
+        return reply
+
+    bridge.request.side_effect = sdk
+    runner = Mock(return_value="result")
+    monkeypatch.setattr(run.Spike, "tool_mlld", runner)
+    assert run.main() == (0 if case == "retry" else 1)
+    assert len(calls) == (2 if case == "retry" else 1) and calls[0] == calls[-1]
+    assert runner.call_count == (1 if case == "switch" else 0)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert all(b"untrusted detail" not in p.read_bytes() for p in directory.rglob("*") if p.is_file())
+    if case == "switch":
+        assert "account changed" in fakes.meta(directory)["finish_summary"]
+
+
+def test_copilot_rejects_custom_destination(launch, tmp_path, monkeypatch):
+    bridge = setup_sdk(tmp_path, monkeypatch, api_base=launch[0].url)
+    with pytest.raises(run.Stop, match="official SDK"):
+        run.main()
+    bridge.request.assert_not_called()
+
+
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
     assert not issubclass(run.Spike, run.agent.Agent)
@@ -431,12 +519,14 @@ def test_native_tool_arguments_match_python(launch, monkeypatch):
     ]
 
 
-def test_no_login_no_fallback(launch):
+def test_no_login_no_fallback(launch, monkeypatch):
     server, store = launch
+    monkeypatch.setenv("OPENAI_API_KEY", secrets.token_urlsafe())
     store.has_login.return_value = False
     with pytest.raises(run.Stop, match="firmhand login"):
         run.main()
     store.access_token.assert_not_called()
+    store.api_keys.assert_not_called()
     assert not server.requests
 
 
