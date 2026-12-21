@@ -104,6 +104,58 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert sum("Check files" in row for row in rows) == 1
 
 
+def test_tui_failed_first_request_waits_for_new_input(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) == 1:
+            return fakes.send_json(handler, 403, {})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    server.script = [[], [fakes.say("Recovered.")]]
+    with terminal_client() as (send, expect):
+        send(b"Failed prompt.\r")
+        expect(b"HTTP 403")
+        assert len(server.requests) == 1
+        send(b"Fresh input.\r")
+        expect(b"Recovered.")
+    assert len(server.requests) == 2
+    before, after = server.requests
+    assert before["prompt_cache_key"] == after["prompt_cache_key"]
+    assert "Failed prompt." not in json.dumps(after["input"])
+    assert "Fresh input." in json.dumps(after["input"])
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert "Failed prompt." not in json.dumps(fakes.transcript(directory))
+
+
+def test_tui_recovers_unfinished_tool_after_reconciliation_failure(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, description="Record result", source='show "saved result"')],
+                     [fakes.say("Back in business.")]]
+    setup = """
+finish = run.History.finish_turn
+def fail_once(self, **args):
+    run.History.finish_turn = finish
+    raise run.HistoryError('Cannot reconcile transcript notes')
+run.History.finish_turn = fail_once
+"""
+    with terminal_client(setup=setup) as (send, expect):
+        send(b"Start.\r")
+        expect(b"Cannot reconcile transcript notes")
+        assert len(server.requests) == 1
+        send(b"Continue.\r")
+        expect(b"Back in business.")
+    assert len(server.requests) == 2
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert sum(row["type"] == "tool_call" for row in history_events(directory)) == 1
+    items = server.requests[-1]["input"]
+    outputs = [item["output"] for item in items if item.get("type") == "function_call_output"]
+    assert len(outputs) == 1 and "saved result" in outputs[0]
+    assert items[-1]["content"][0]["text"] == "Continue."
+
+
 def test_tui_interrupt_retry_after_tool(launch, monkeypatch):
     server, _ = launch
     original = fakes.send_sse

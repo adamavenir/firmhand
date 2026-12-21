@@ -108,7 +108,14 @@ class Driver:
 
     def load_state(self):
         if self.followup is None and not self.resume_prompt:
-            return self.host.load_state()
+            existing = self.host.load_state()
+            if existing and self.initial:
+                if self.host.meta["turn"]:
+                    raise Stop("Session changed. Reopen it with /sessions.")
+                # No checkpoint yet. Don't resend the failed first submission with the new prompt.
+                self.host.items = []
+                self.replace_pending = True
+            return existing
         # The host holds the session lock here. Check the tape before writing or running any tools.
         info = agent.read_json(self.host.h / "session.json", {})
         if info.get("cwd") != str(Path.cwd()):
@@ -326,7 +333,11 @@ class Driver:
         self.host.context_est = None
         self.host.journal(**batch["journal"])
         if reply.get("refusal") is not None:
-            raise Stop(self.host.handle_refusal(reply))
+            # Keep usage resumable without recording any assistant output or tool calls from a refusal.
+            summary = self.host.handle_refusal(reply)
+            self.history.checkpoint({key: batch[key] for key in ("turn", "usage", "selection")}, [],
+                                    self.host.items, self.account_tag(self.history))
+            raise Stop(summary)
         self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
         for text in batch.get("summaries", []):
             self.host.observe("summary", text=text)
@@ -1067,7 +1078,14 @@ def run_session(args, link, binary, screen):
             worker.steering = screen.steering
         try:
             rc = worker.run()
-            break
+            if not screen or not rc:
+                break
+            error = worker.host.meta["finish_summary"]
+        except (Stop, HistoryError, agent.SessionBusy) as exc:
+            # Don't enter a session that failed its initial workspace or account checks.
+            if not screen or not screen.busy:
+                raise
+            error = str(exc)
         except EndChat:
             return 0
         except Reconnect as changed:
@@ -1087,8 +1105,16 @@ def run_session(args, link, binary, screen):
             # Reopen from tape, not from a possibly incomplete driver.
             if worker.target is link:
                 worker.check_login()
-    if screen and rc:
-        raise Stop(worker.host.meta["finish_summary"])
+            continue
+        # The failed driver has released both the lock and its credentials. Only new input can restart it.
+        authorized = False
+        screen.failed(error)
+        message = screen.prompt()
+        if message is None:
+            return 0
+        if args.resume is None and worker.followup is None and not worker.host.meta.get("turn"):
+            initial = context, message
+            message = None
     if rc or not args.chat:
         print(worker.host.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc

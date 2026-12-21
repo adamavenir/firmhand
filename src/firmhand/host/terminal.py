@@ -1087,6 +1087,13 @@ class Terminal(ui.PasteBuffer):
         if self.steering():
             self.console.print("Pending messages discarded. Send a new message to continue.", style="warn")
 
+    def failed(self, error):
+        self.interrupted()
+        self.renderer.retrying = self.renderer.call_state = None
+        self.renderer.settle(finished=False)
+        self.renderer.close_turn(Text(clean(error), style="err"))
+        self.busy = False
+
     def event(self, kind, data):
         if kind == "working":
             self.working = data
