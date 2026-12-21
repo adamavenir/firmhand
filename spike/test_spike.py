@@ -731,12 +731,14 @@ def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
     assert history_events(directory)[-1]["type"] == "session_end"
 
 
-def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, monkeypatch):
+@pytest.mark.parametrize("edit", [False, True])
+def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, monkeypatch, edit):
     server, _ = launch
 
     def tool(self, args, number):
-        self.tool_security = {"secret": True}
-        (self.h / "transcript.json").write_text('{"items": []}')
+        self.tool_security = {"secret": True} if edit else {"labels": [".secret"]}
+        if edit:
+            (self.h / "transcript.json").write_text('{"items": []}')
         return "private example output"
 
     monkeypatch.setattr(run.Spike, "tool_mlld", tool)
@@ -744,6 +746,9 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     events = history_events(directory)
+    for items in (server.requests[1]["input"], fakes.transcript(directory)):
+        assert "private example output" not in json.dumps(items)
+        assert [i["output"] for i in items if i.get("type") == "function_call_output"] == ["[withheld: secret]"]
     assert "private example output" not in json.dumps(events)
     assert "private example output" not in json.dumps(replay_screen(directory))
     assert ".secret" in next(e["payload"]["asserted_labels"] for e in events if e["type"] == "tool_result")

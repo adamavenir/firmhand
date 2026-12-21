@@ -182,10 +182,11 @@ class Spike(agent.Agent):
                 self.executing = False
         item = {**call["result"], "output": result}
         self.history.result(item, self.tool_failed, self.tool_security)
+        # The same item feeds disk, the renderer and the next model request, including full context replacements.
+        if item["call_id"] in self.history.withheld:
+            item["output"] = "[withheld: secret]"
         if self.observer:
-            # The recorder decides what may be shown. Never send a protected result to the tool renderer.
-            shown = "[withheld: secret]" if item["call_id"] in self.history.withheld else result
-            self.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=shown)
+            self.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=item["output"])
         return item
 
     def record_usage(self, reply, usage):

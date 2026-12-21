@@ -105,7 +105,8 @@ records the session under `.llm/tapes/history/` in the session directory, never 
 user message, accepted assistant items, calls and results, and a `firmhand.context` checkpoint with usage and notes
 for each completed turn. Before tool execution, `firmhand.batch` saves the turn, ordered call IDs, account
 fingerprint and usage. An edit adds a replacement checkpoint instead of rewriting prior events. Image snapshots
-remain in the session directory. Refused output is not recorded. Tool results marked secret are withheld on the tape.
+remain in the session directory. Refused output is not recorded. Tool results marked secret are withheld from
+the tape, transcript, terminal and subsequent requests.
 The tape is local and unsigned by default; treat it as private, untrusted data. Keep the entire session together.
 This tape is independent of workspace policy checks. A history write failure stops the run.
 
