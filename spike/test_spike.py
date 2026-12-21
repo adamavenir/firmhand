@@ -1868,6 +1868,7 @@ def test_tui_chat_editing_and_rendering(launch, screen):
     server.script = [[fakes.say("**First** answer.\x1b]52;c;bogus\x07")], [fakes.say("Second answer.")]]
     send(b"Delete this\x03First line\x1b\rsecond line\r")
     output = expect(b"answer.")
+    assert b"start: model=" not in output
     assert b"**First**" not in output and b"First" in output
     assert b"bogus" not in output + expect(b"Ctrl-D quit")
     assert "First line\nsecond line" in server.requests[0]["input"][-1]["content"][0]["text"]
@@ -1933,7 +1934,7 @@ def test_tui_resume_from_tape(launch, tmp_path):
     (directory / "transcript.json").unlink()
     with terminal_client("--resume", directory.name) as (send, expect):
         send(b"Continue.\r")
-        expect(b"Resumed.")
+        assert b"resumed at turn" not in expect(b"Resumed.")
     assert len(server.requests) == 2
     assert "Previous answer." in json.dumps(server.requests[1]["input"])
     assert server.requests[0]["prompt_cache_key"] == server.requests[1]["prompt_cache_key"]

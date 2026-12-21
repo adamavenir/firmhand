@@ -761,6 +761,8 @@ def run_session(args, store, binary, screen):
         if args.chat:
             worker.next_prompt = prompt
         if screen:
+            # Direct stderr writes move the cursor behind the full-screen renderer’s back.
+            worker.log_to_stderr = False
             worker.observer = screen.event
             worker.steering = screen.steering
         try:
