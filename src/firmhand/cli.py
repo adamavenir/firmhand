@@ -175,7 +175,7 @@ def login_google(args: argparse.Namespace) -> int:
     return 0
 
 
-def login_key(args: argparse.Namespace, label: str, provider: str | None, name: str) -> int:
+def login_key(args: argparse.Namespace, label: str, provider: str | None, name: str, *, save: Any = None) -> int:
     from firmhand import session
     preset = {} if args.key_env else session.SERVICES.get(args.service) or {}
     model = None
@@ -196,6 +196,8 @@ def login_key(args: argparse.Namespace, label: str, provider: str | None, name: 
     if not key:
         print("No key given; nothing was saved.", file=sys.stderr)
         return 1
+    if save is not None:
+        return save(key, places, model)
     said, other_default = save_key(label, provider, name, key, default=args.default, service=args.service,
                                    places=places, model=model)
     print("\n".join(said))
@@ -327,7 +329,7 @@ def cmd_logout(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_status(args: argparse.Namespace) -> int:
+def cmd_status(args: argparse.Namespace, *, settings: dict[str, Any] | None = None) -> int:
     """Every credential Firmhand could use, without showing any of them."""
     import os
 
@@ -356,9 +358,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     copilot_ready = copilot.ready()
     if copilot_ready:
         print("GitHub Copilot: configured (official runtime verifies credentials when used).")
-    settings = session.load_settings()
+    if settings is None:
+        settings = session.load_settings()
+    gateway = settings.get("gateway")
     print(f"Provider of new sessions: {settings.get('provider') or providers.RESPONSES}"
-          + (" (through the gateway in config.json)" if session.gateway() else ""))
+          + (" (through the gateway in config.json)" if isinstance(gateway, dict) and gateway.get("api_base") else ""))
     print(f"Credentials: {store.path}")
     return 0 if signed_in or found or copilot_ready else 1
 
@@ -1199,6 +1203,37 @@ def cmd_update(args: argparse.Namespace) -> int:
     return subprocess.call(cmd)
 
 
+def credential_commands(sub: Any, *, google: bool = True) -> None:
+    p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
+                                     "`login openai`, `login anthropic`, or sign in with `login copilot`")
+    choices = ["chatgpt", "copilot", *KEY_SERVICES]
+    help_text = "chatgpt (the default) signs in through the browser; openai and anthropic ask for an API key"
+    if google:
+        choices.extend(GOOGLE_SERVICES)
+        help_text += "; vertex and vertex-claude use the Google Cloud sign-in"
+    p.add_argument("service", nargs="?", default="chatgpt", choices=choices, help=help_text)
+    p.add_argument("--key-env", metavar="NAME", help="save a key under this variable's name instead, for a gateway "
+                   'or another service that config.json names with "api_key_env"')
+    p.add_argument("--default", action="store_true", help="make this the provider of new sessions")
+    p.add_argument("--region", help="the region of a regional service (bedrock: default AWS_REGION or us-east-1)")
+    p.add_argument("--resource", help="the resource name in an Azure service's address (azure, azure-claude)")
+    p.add_argument("--deployment", help="the deployment name an Azure service calls the model by")
+    if google:
+        p.add_argument("--project",
+                       help="the Google Cloud project of a Vertex AI service (default GOOGLE_CLOUD_PROJECT)")
+    p.add_argument("--new-account", action="store_true", help="register another ChatGPT account")
+    p.add_argument("--port", type=int, default=auth.DEFAULT_PORT, help="local callback port (default 1455)")
+    p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
+    p.add_argument("--allow-plaintext", action="store_true", help="copilot: agree, without being asked, that the "
+                   "GitHub sign-in is kept in a file under Firmhand's home instead of the system keychain")
+    p.set_defaults(func=cmd_login)
+    p = sub.add_parser("logout", help="revoke and remove the ChatGPT sign-in, or remove a saved API key")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES])
+    p.add_argument("--key-env", metavar="NAME", help="remove the key saved under this variable's name")
+    p.set_defaults(func=cmd_logout)
+    sub.add_parser("status", help="show the sign-in and which API keys are there").set_defaults(func=cmd_status)
+
+
 def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else list(argv)
     if sys.platform == "win32" and not any(a in ("-h", "--help", "--version") for a in raw):
@@ -1233,30 +1268,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-base", help="API base URL, e.g. https://openrouter.ai/api/v1 for --provider openai-chat")
     parser.add_argument("--api-key-env", help="environment variable that holds the API key")
     sub = parser.add_subparsers(dest="command")
-    p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
-                                     "`login openai`, `login anthropic`, or sign in with `login copilot`")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES,
-                                                                     *GOOGLE_SERVICES],
-                   help="chatgpt (the default) signs in through the browser; openai and anthropic ask for an API key; "
-                        "vertex and vertex-claude use the Google Cloud sign-in")
-    p.add_argument("--key-env", metavar="NAME", help="save a key under this variable's name instead, for a gateway "
-                   'or another service that config.json names with "api_key_env"')
-    p.add_argument("--default", action="store_true", help="make this the provider of new sessions")
-    p.add_argument("--region", help="the region of a regional service (bedrock: default AWS_REGION or us-east-1)")
-    p.add_argument("--resource", help="the resource name in an Azure service's address (azure, azure-claude)")
-    p.add_argument("--deployment", help="the deployment name an Azure service calls the model by")
-    p.add_argument("--project", help="the Google Cloud project of a Vertex AI service (default GOOGLE_CLOUD_PROJECT)")
-    p.add_argument("--new-account", action="store_true", help="register another ChatGPT account")
-    p.add_argument("--port", type=int, default=auth.DEFAULT_PORT, help="local callback port (default 1455)")
-    p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
-    p.add_argument("--allow-plaintext", action="store_true", help="copilot: agree, without being asked, that the "
-                   "GitHub sign-in is kept in a file under Firmhand's home instead of the system keychain")
-    p.set_defaults(func=cmd_login)
-    p = sub.add_parser("logout", help="revoke and remove the ChatGPT sign-in, or remove a saved API key")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES])
-    p.add_argument("--key-env", metavar="NAME", help="remove the key saved under this variable's name")
-    p.set_defaults(func=cmd_logout)
-    sub.add_parser("status", help="show the sign-in and which API keys are there").set_defaults(func=cmd_status)
+    credential_commands(sub)
     p = sub.add_parser("models", help="list the models you can use, or sync pricing/context windows")
     p.add_argument("--provider", choices=list(providers.PROVIDERS),
                    help="default: the provider of new sessions")

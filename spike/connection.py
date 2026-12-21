@@ -18,6 +18,10 @@ class Stop(Exception):
     pass
 
 
+class SetupNeeded(Stop):
+    """A missing credential or incomplete connection, not a malformed settings file."""
+
+
 class Connection:
     @classmethod
     def select(cls, store, provider=None, model=None, effort=None, *, resuming=False):
@@ -31,14 +35,14 @@ class Connection:
             cfg = session.new_config(Path.cwd(), interactive=False, overrides=overrides)
             cfg["stream"] = settings.get("stream", True)
             if not cfg.get("model") or not cfg.get("api_base"):
-                raise Stop("Set a model and api_base for this provider in the next configuration.")
+                raise SetupNeeded("Set a model and api_base for this provider in the next configuration.")
             if effort is not None and not resuming:
                 cfg["reasoning_effort"] = cls.effort(cfg, effort)
             target = cls(store, cfg)
         except (ValueError, session.SettingsError) as exc:
             raise Stop("Invalid provider configuration.") from exc
         if target.plan and not store.has_login():
-            raise Stop("No ChatGPT subscription login. Run `firmhand login` in the original installation.")
+            raise SetupNeeded("No ChatGPT subscription login. Run `firmhand login`.")
         target.requested = {"model": model, "effort": effort}
         target.explicit_provider = provider
         return target
@@ -149,7 +153,7 @@ class Connection:
         if self.access is not None and not isinstance(self.access, str):
             raise Stop("Invalid API key configuration.")
         if not self.access and (self.env or self.provider == providers.ANTHROPIC or self.mode == "api_key"):
-            raise Stop("Missing provider API key. Set api_key_env in the next configuration and supply the key.")
+            raise SetupNeeded("Missing provider API key. Run `firmhand login` or set the configured key variable.")
         self.identity = agent.sha(json.dumps([self.provider, self.base, self.access]).encode())
 
     def key(self):

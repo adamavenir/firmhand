@@ -28,8 +28,9 @@ from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
 if __package__:
-    from . import spike_export
+    from . import accounts, spike_export
 else:
+    import accounts
     import spike_export
 
 
@@ -122,6 +123,8 @@ class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
     shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("esc esc", "ctrl+r")]
+    credentials = {"/login": "sign in or configure a provider", "/logout": "remove a saved credential",
+                   "/accounts": "choose a saved account or provider"}
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
         ("Conversation", {"/context": "view the working transcript", "/tool": "toggle the latest script or /tool N",
@@ -130,6 +133,7 @@ class Composer(tui.InputArea):
                      "/fork": "branch at a completed turn", "/rename": "name this conversation",
                      "/status": ui.COMMANDS["/status"], "/usage": ui.COMMANDS["/usage"], "/help": "commands and keys"}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
+        ("Accounts", credentials),
         ("Display and input", preferences),
     ]
     commands = {key: value for _, group in groups for key, value in group.items()}
@@ -198,6 +202,13 @@ class Composer(tui.InputArea):
             return
         shell = self.shell_mode()
         command = text.split(maxsplit=1)[0]
+        if command in self.credentials and text != command:
+            buf.reset()
+            host.renderer.notice("Use the command alone. Only enter credentials in the sign-in dialog.", "warn")
+            return
+        if command not in self.commands and not shell and host.needs_login:
+            host.renderer.notice("Choose /login or /accounts before sending another message.", "warn")
+            return
         if command not in self.commands and not draft.startswith("!!"):
             # A literal prompt must stay literal on recall, even after expanding a pasted block.
             kept = host.for_history(draft).rstrip()
@@ -214,6 +225,13 @@ class Composer(tui.InputArea):
             host._navigate(*text.split())
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
+        elif command in self.credentials:
+            if not host.waiting or not host.messages.empty():
+                host.renderer.notice("Manage credentials between prompts.")
+                return
+            host.viewing = False
+            host.loading = True
+            self.app.exit(result=command)
         elif command in self.preferences:
             host._preference(command, text[len(command):].strip())
         elif command in ("/help", "/usage", "/status", "/copy", "/export"):
@@ -383,8 +401,10 @@ class Inbox(queue.Queue):
 class Terminal(ui.PasteBuffer):
     BROWSE = object()
 
-    def __init__(self, sessions, *, resuming=False, provider="ChatGPT"):
+    def __init__(self, sessions, *, resuming=False, provider="ChatGPT", store=None):
         super().__init__(Path.cwd())
+        self.store = store
+        self.needs_login = False
         self.sessions = sessions
         self.loading = False
         self.picker = []
@@ -640,7 +660,7 @@ class Terminal(ui.PasteBuffer):
         grid.add_column(style="dim", no_wrap=True)
         grid.add_column()
         grid.add_row("Model", Text(f"{self.model} · {clean(self.cfg['provider'])}"))
-        grid.add_row("Credentials", credentials)
+        grid.add_row("Credentials", "Sign-in required · /login" if self.needs_login else credentials)
         grid.add_row("Context", context)
         grid.add_row("Activity", f"{m['tool_calls']:,} tool calls · {m['transcript_edits']:,} context edits")
         grid.add_row("Usage", ui.usage_text(m))
@@ -836,7 +856,15 @@ class Terminal(ui.PasteBuffer):
             self.terminal_theme = TerminalTheme(self.app.input, self.app.output, self._appearance)
             try:
                 self.terminal_theme.set_auto(self.theme_setting == "auto")
-                self.app.run(pre_run=self.ready.set, handle_sigint=False, set_exception_handler=False)
+                while True:
+                    action = self.app.run(pre_run=self.ready.set, handle_sigint=False, set_exception_handler=False)
+                    if action not in Composer.credentials:
+                        break
+                    if accounts.Dialog(self.store, self).manage(action):
+                        self.waiting = False
+                        self.messages.put((action,))
+                    else:
+                        self.loading = False
             finally:
                 self.terminal_theme.close()
         except EOFError:

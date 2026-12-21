@@ -142,10 +142,26 @@ that stopped before its first reply or batch record has no turn to recover.
 
 ## Providers
 
-By default the launcher uses the active ChatGPT subscription from the original Firmhand login. It shares the
-OAuth refresh lock and credential store because refresh tokens rotate. **Do not copy auth.json.** There is no
-automatic API-key fallback. Select a different connection in `~/.firmhand-next/config.json` before starting
-`uv run firmhand`. Choose **one** of these examples and set a `model` available to that account:
+Run `uv run firmhand` to set up a missing login. No original Firmhand installation is needed. Between prompts:
+
+- `/login` offers ChatGPT browser sign-in (including another account), API keys, a local Chat Completions server,
+  and the official Copilot SDK. Pick a service to set the default for next. Enter keys only in the masked field.
+- `/accounts` selects a saved ChatGPT account or connection. Changing the default does not authorize sending
+  existing conversation history to another account: confirm that transfer separately before the next prompt.
+- `/logout` asks which credential to remove and requires confirmation. Environment variables are not removed.
+
+The original and next installations **share sign-ins, saved keys and the active ChatGPT account**. Switching
+ChatGPT accounts or signing out affects both. The OAuth refresh lock and credential store must stay together
+because refresh tokens rotate. **Do not copy auth.json.** Provider defaults, UI preferences and sessions live
+separately under `~/.firmhand-next`. The default is ChatGPT with no automatic API-key fallback.
+
+From the CLI, `uv run firmhand login`, `uv run firmhand login openai --default`, `uv run firmhand status` and
+`uv run firmhand logout openai` manage the same credentials. `--default` updates only next's configuration.
+Use `login --help` for supported presets. Vertex AI's Google Cloud authentication is not supported by the mlld
+transport. `--check`, `--chat` and `-p` never open interactive setup.
+
+To configure a connection manually in `~/.firmhand-next/config.json`, choose **one** of these examples and set a
+`model` available to that account:
 
 ```json
 {"provider": "openai-responses", "auth": "api_key", "api_key_env": "OPENAI_API_KEY", "model": "gpt-5"}

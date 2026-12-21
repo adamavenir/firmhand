@@ -16,13 +16,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 if __package__:
-    from .connection import Connection, Stop
+    from .connection import Connection, SetupNeeded, Stop
     from .spike_history import History, HistoryError
     from .spike_workspace import Project
 else:
     # Keep the isolated, dependency-free launcher for headless use from a checkout.
     sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
-    from connection import Connection, Stop
+    from connection import Connection, SetupNeeded, Stop
     from spike_history import History, HistoryError
     from spike_workspace import Project
 from firmhand import hooks, session
@@ -556,7 +556,7 @@ class Spike:
         if result["status"] == "rate_limit":
             raise Stop(f"{provider} rate limit reached. Try again later.")
         if result.get("http") == 401 and provider == "ChatGPT":
-            raise Stop("ChatGPT rejected the login. Run `firmhand login` in the original installation.")
+            raise Stop("ChatGPT rejected the login. Run `firmhand login`.")
         if result.get("http"):
             raise Stop(f"{provider} request failed (HTTP {result['http']})")
         if result["status"] == "network":
@@ -844,7 +844,19 @@ def main(argv=None, *, default_tui=False):
     def configured():
         return Connection.select(store, args.provider, args.model, args.effort, resuming=args.resume is not None)
 
-    link = configured()
+    try:
+        link = configured()
+    except SetupNeeded:
+        if not args.tui:
+            raise
+        if __package__:
+            from .accounts import Dialog
+        else:
+            from accounts import Dialog
+        if not Dialog(store).manage("/login"):
+            return 0
+        args.provider = None
+        link = configured()
     if args.check:
         label = "ChatGPT subscription login found" if link.plan else f"{link.provider} configured"
         print(f"{label}; mlld available (offline check).")
@@ -860,7 +872,7 @@ def main(argv=None, *, default_tui=False):
         try:
             while True:
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
-                with Terminal(lambda: list_sessions(binary), provider=link.label,
+                with Terminal(lambda: list_sessions(binary), provider=link.label, store=store,
                               resuming=args.resume is not None) as screen:
                     rc = run_session(args, link, binary, screen)
                 if not screen.switch:
@@ -886,16 +898,32 @@ def run_session(args, link, binary, screen):
         nonlocal link, authorized
         candidate = None
         try:
-            candidate = link.choose(command, *values)
+            if command in ("/login", "/logout", "/accounts"):
+                # A cancelled transfer must not leave the old driver using a removed or replaced credential.
+                if link.plan:
+                    active = link.store.load().get("active")
+                    screen.needs_login = not link.store.has_login() or link.identity not in (None, active)
+                elif link.sdk:
+                    screen.needs_login = command == "/logout"
+                else:
+                    screen.needs_login = link.key() != link.access
+                if command == "/logout":
+                    return "Signed out. Choose /login to continue." if screen.needs_login else "Credential removed."
+                candidate = Connection.select(link.store)
+            else:
+                candidate = link.choose(command, *values)
             candidate.pin()
             if worker and not candidate.same_account(link):
                 if not screen.confirm_transfer(candidate.label, candidate.base):
+                    if screen.needs_login:
+                        return "Transfer cancelled. Use /accounts or /login to reconnect."
                     return "Kept current connection."
                 authorized = True
             if link.sdk and (not worker or worker.target is not link):
                 link.sdk.close()
             link = candidate
             screen.set_target(link.label, link.cfg)
+            screen.needs_login = False
             return f"Selected {link.label} · {screen.model}"
         except Stop as exc:
             return str(exc)
@@ -1008,7 +1036,10 @@ def run_session(args, link, binary, screen):
 
 def console():
     args = sys.argv[1:]
-    # Keep account management and other existing subcommands available on this branch.
+    if args and args[0] in ("login", "logout", "status"):
+        from .accounts import command
+        return command(args)
+    # Keep other existing subcommands available on this branch.
     if args and (not args[0].startswith("-") or args[0] == "--version"):
         from firmhand.cli import main as command
         return command(args)
