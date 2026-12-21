@@ -346,7 +346,10 @@ class Driver:
         self.load_transcript_if_edited(when="mid-turn")
         plan = self.history.finish_turn(edited=self.host.edited_pending, pending=self.replace_pending,
                                         roles=[item.get("role") for item in reply["output"]],
-                                        notices=self.host.notes, status=self.host.status_line(), empty=batch["empty"])
+                                        notices=self.host.notes, status=self.host.status_line(), empty=batch["empty"],
+                                        more=batch["more"], chat=self.next_prompt is not None,
+                                        interrupted=self.interrupted)
+
         self.host.items.extend(plan["notes"])
         if self.rollback is not None:
             self.rollback.extend(plan["notes"])
@@ -360,15 +363,12 @@ class Driver:
                                 model=self.host.cfg["model"], rollback=self.rollback)
         self.show_context(self.host.items, self.host.meta)
         self.replace_pending = False
-        if not batch["more"] and (self.next_prompt is None or batch["empty"]):
+        if plan["route"] == "stop":
             return None
         # outgoing() may return self.host.items itself. Freeze the prefix before appending new messages locally.
-        ack = {"turn": turn}
-        if plan["replace"]:
-            ack["replace"] = self.transcript()[:]
-        else:
-            ack["append"] = plan["notes"]
-        if self.next_prompt and batch["more"] and not self.interrupted:
+        key = plan["update"]
+        ack = {"turn": turn, key: self.transcript()[:] if key == "replace" else plan["notes"]}
+        if plan["steer"] and not self.interrupted:
             # Also catch input during the last tool. All calls must be paired before the new user messages.
             steering = self.redirects + self.steering()
             if steering:
@@ -379,7 +379,7 @@ class Driver:
                     self.host.observe("steered", text=message.text, labels=message.labels)
                 ack["steer"] = [message.text for message in messages]
                 attach_images(ack, messages)
-        return ack
+        return plan["route"], ack
 
     def settings_inputs(self):
         # The full session config can contain environment overrides and connection details.
@@ -425,9 +425,7 @@ class Driver:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
         elif message.context_before:
-            # Ordinary follow-ups need only the newly shared text, not another copy of the entire transcript.
-            key = "replace" if "replace" in ack else "append"
-            ack[key] = [*ack[key], *self.host.items[-len(message.context_before) - 1:-1]]
+            ack["before"] = message.context_before
         attach_images(ack, [message])
         return ack, {"text": message.text}
 
@@ -438,7 +436,7 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = receipt = sdk_body = repair = None
+        pending = active = receipt = committed = sdk_body = repair = None
         dispatched = 0
         stack = contextlib.ExitStack()
 
@@ -448,7 +446,7 @@ class Driver:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def receive(frame):
-            nonlocal deadline, pending, active, receipt, dispatched, sdk_body, repair
+            nonlocal deadline, pending, active, receipt, committed, dispatched, sdk_body, repair
             if frame["type"] == "guard_ask":
                 ask = frame["guard_ask"]
                 if repair is not None:
@@ -469,6 +467,12 @@ class Driver:
                     update(response, "sdk_reply")
                     reply = {"chosen": "1"}
                     sdk_body = None
+                elif committed is not None:
+                    if not self.expected_ask(ask, "Turn receipt", "Ready", free_text=False):
+                        raise Stop("Unexpected turn receipt question from agent.mld")
+                    update(committed)
+                    reply = {"chosen": "1"}
+                    committed = None
                 elif receipt is not None:
                     if not self.expected_ask(ask, "Workspace receipt", "Ready", free_text=False):
                         raise Stop("Unexpected question from agent.mld")
@@ -491,7 +495,7 @@ class Driver:
             if frame["type"] != "state:write":
                 return
             path, value = frame["write"]["path"], frame["write"]["value"]
-            if pending or receipt is not None or sdk_body is not None or repair is not None:
+            if any(x is not None for x in (pending, receipt, committed, sdk_body, repair)):
                 raise Stop("Unexpected state write from agent.mld")
             if path == "sdk_request" and active is None and self.link and self.link.sdk:
                 if set(value) != {"model", "prompt", "items", "tools", "effort"}:
@@ -528,13 +532,14 @@ class Driver:
             elif not (path == "commit" and active and value == active["turn"] and dispatched == len(active["calls"])):
                 raise Stop("Unexpected state write from agent.mld")
             batch, active = active, None
-            ack = self.accept(batch)
+            transition = self.accept(batch)
             stack.close()
-            if ack is not None:
-                if batch["more"]:
+            if transition is not None:
+                route, ack = transition
+                if route == "continue":
                     if ack.get("steer"):
                         deadline = time.monotonic() + 3600
-                    update(ack)
+                    committed = ack
                 else:
                     pending = batch["answer"], ack
 

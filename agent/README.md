@@ -125,7 +125,7 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
 after its checkpoint. `agent.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
-limit). The launcher handles only the fixed chat question and workspace receipt signal, never a guard or
+limit). The launcher handles only fixed chat and receipt questions, never a guard or
 policy review. Ordinary follow-ups send
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
 ends the run. Only credential refresh or changing model settings restarts the driver between prompts.
@@ -297,7 +297,8 @@ a validated script, validation error or skipped outcome. The host runs at most o
 its result and returns it via untrusted external state. A fixed `match ask` signal wakes the driver without
 polling; neither tool output nor script text travels through the chat input channel. The host checks turn,
 sequence number and call ID before executing. After the last receipt, mlld emits `commit` and appends the ordered
-results to its own conversation. The final acknowledgment carries just notes and steering, unless an edit or
+results to its own conversation. A turn receipt wakes the loop after the host saves the checkpoint.
+It carries only the delta unless an edit or
 image snapshot requires replacing the entire context.
 
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.

@@ -232,14 +232,19 @@ def test_transcript_note_and_snapshot_parity(launch, tmp_path):
     with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
         def plan(**changes):
             args = dict(edited=False, pending=False, roles=[None, "assistant"], notices=["first", "second"],
-                        status="[harness] status", empty=False)
+                        status="[harness] status", empty=False, more=True, chat=True, interrupted=False)
             return history.finish_turn(**{**args, **changes})
 
         warning = provider.note("first\nsecond")
         notes = [warning, provider.note("[harness] status")]
-        assert plan() == {"notes": notes, "replace": False, "snapshot": False}
-        assert plan(pending=True) == {"notes": notes, "replace": False, "snapshot": True}
-        assert plan(edited=True) == plan(roles=["user"]) == {"notes": notes, "replace": True, "snapshot": True}
+        base = {"notes": notes, "update": "append", "snapshot": False, "route": "continue", "steer": True}
+        assert plan() == base
+        assert plan(pending=True) == {**base, "snapshot": True}
+        assert plan(edited=True) == plan(roles=["user"]) == {**base, "update": "replace", "snapshot": True}
+        assert plan(more=False) == {**base, "route": "prompt", "steer": False}
+        assert plan(chat=False) == {**base, "steer": False}
+        assert plan(interrupted=True) == plan(more=False, chat=False) == {**base, "route": "stop", "steer": False}
+        assert plan(empty=True, more=False)["route"] == "stop"
         assert plan(empty=True)["notes"] == [warning]
         assert plan(empty=True, notices=[])["notes"] == []
 

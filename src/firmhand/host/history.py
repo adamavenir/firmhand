@@ -101,7 +101,9 @@ class History:
     def finish_turn(self, **args):
         plan = self.pure("transcript.mld", "finishTurn", **args)
         if (not isinstance(plan, dict) or not isinstance(plan.get("notes"), list)
-                or not all(isinstance(plan.get(flag), bool) for flag in ("replace", "snapshot"))):
+                or not all(isinstance(plan.get(flag), bool) for flag in ("steer", "snapshot"))
+                or plan.get("update") not in ("append", "replace")
+                or plan.get("route") not in ("continue", "prompt", "stop")):
             raise HistoryError("Cannot reconcile transcript notes")
         return plan
 

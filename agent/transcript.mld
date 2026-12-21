@@ -7,13 +7,24 @@ exe @developer(text) = [
   => { type: "message", role: "developer", content: [{ type: "input_text", text: @text }] }
 ]
 
+exe @turnRoute(more, chat, empty, interrupted) = match [
+  @interrupted => "stop"
+  @more => "continue"
+  @chat && !@empty => "prompt"
+  * => "stop"
+]
+
 >> A between-prompt edit was already sent to the live loop, but the tape still needs a replacement.
 >> A new user item can contain local images that the host freezes on save, so refresh both views.
-exe @finishTurn(edited, pending, roles, notices, status, empty) = [
+exe @finishTurn(edited, pending, roles, notices, status, empty, more, chat, interrupted) = [
   let @replace = @edited || @roles.includes("user")
   let @warnings = @notices.length ? [@developer(@notices.join("\n"))] : []
   let @notes = @empty ? @warnings : [...@warnings, @developer(@status)]
-  => { notes: @notes, replace: @replace, snapshot: @pending || @replace }
+  let @route = @turnRoute(@more, @chat, @empty, @interrupted)
+  => {
+    notes: @notes, snapshot: @pending || @replace, update: @replace ? "replace" : "append",
+    route: @route, steer: @chat && @route == "continue"
+  }
 ]
 
 >> The live driver uses data URLs, but the working copy and replay use immutable snapshot references.
@@ -27,7 +38,8 @@ exe @advance(items, kept, results, ack, messages) = [
   let @users = for @text in @messages [
     => @userItem(@text, @ack.images[@mx.for.index] ?? [])
   ]
-  => [...@context, ...@users]
+  let @before = for @text in (@ack.before ?? []) => @userItem(@text, [])
+  => [...@context, ...@before, ...@users]
 ]
 
 >> A failed edit must not erase completed calls or the new prompt. The saved fallback includes both.
@@ -86,4 +98,4 @@ exe @summaries(output) = [
   => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
 ]
 
-export { @userItem, @summaries, @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }
+export { @turnRoute, @userItem, @summaries, @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }

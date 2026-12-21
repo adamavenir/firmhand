@@ -4,7 +4,7 @@ import { @apiComplete } from "./providers/transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
 import { @account } from "./usage.mld"
-import { @advance, @summaries } from "./transcript.mld"
+import { @advance, @summaries, @turnRoute } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -46,6 +46,11 @@ exe @dispatch(turn, calls) = [
   ]
   @bridge.set({ commit: @turn })
   => @results
+]
+
+>> A tool receipt precedes the checkpoint. Wait for the host to persist the turn before continuing.
+exe @committed() = match ask "Turn receipt" [
+  "Ready" => @bridge.ack
 ]
 
 >> Wait for the next message without polling external state while the user is thinking.
@@ -147,16 +152,12 @@ const @result = loop(endless) [
   if @response.reply.refusal != null => done { status: "refused" }
   let @results = @dispatch(@turn, @response.calls)
   if @blanks >= 3 => done { status: "empty" }
-  if !@more && !@cfg.chat => done { status: "done", answer: @response.answer }
-  let @message = @more ? null : @prompt()
+  let @route = @turnRoute(@more, @cfg.chat, @empty, false)
+  if @route == "stop" => done { status: "done", answer: @response.answer }
+  let @message = @route == "prompt" ? @prompt() : null
   if !@more && @message == null => done { status: "done", answer: @response.answer }
-  >> mlld 2.2 accepts a loop interval but does not sleep between iterations.
-  let @ack = loop(endless) [
-    let @current = @bridge.ack
-    if @current.turn == @turn => done @current
-    let @poll = run cmd { /bin/sleep 0.1 }
-    continue
-  ]
+  let @ack = @more ? @committed() : @bridge.ack
+  if @ack.turn != @turn => bail "Unexpected turn receipt"
   >> Steering arrives at a tool boundary, after every requested call has an outcome.
   let @messages = @more ? (@ack.steer ?? []) : [@message]
   let @context = @advance(@items, @kept, @results, @ack, @messages)

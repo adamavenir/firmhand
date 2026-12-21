@@ -37,7 +37,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     store.access_token.assert_called_once()
     assert len(server.requests) == 5
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
-    assert answers == ["1", "1", "Second?", "1", "1", "Third?", "1"]
+    assert answers == ["1", "1", "1", "Second?", "1", "1", "1", "Third?", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
     assert receipts[1]["output"].startswith("one\n") and receipts[3]["output"].startswith("two\n")
     assert all(len(u["append"]) == 1 for u in updates)
@@ -149,3 +149,17 @@ def test_chat_rejects_other_asks_before_reading_input(launch, tmp_path, source):
     with pytest.raises(run.Stop, match="Unexpected question"):
         worker.prompt_reply(ask, ("Answer.", {"turn": 1}))
     worker.next_prompt.assert_not_called()
+
+
+def test_chat_shared_context_matches_live_and_replayed_users(launch, tmp_path, monkeypatch, updates):
+    server, _ = launch
+    server.script = [[fakes.say("First")], [fakes.say("Second")]]
+    prompts = [run.Message("One", context_before=("start",)), run.Message("Two", context_before=("a", "b")), None]
+    monkeypatch.setattr(run, "read_prompt", Mock(side_effect=prompts))
+    monkeypatch.setattr(run.providers.Responses, "user", Mock(side_effect=AssertionError("Python built a user item")))
+    assert chat(monkeypatch, "") == 0
+    assert updates[0]["before"] == ("a", "b") and "replace" not in updates[0]
+    users = [item["content"][0]["text"] for item in server.requests[-1]["input"] if item.get("role") == "user"]
+    assert users[0].endswith("start") and users[1:] == ["One\n", "a", "b", "Two"]
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"] == users
