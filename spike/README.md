@@ -10,8 +10,27 @@ python3 -I spike/run.py --sessions
 python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 ```
 
-`--check` is offline. `-p` and `--chat` use ChatGPT plan usage and run scripts in the current directory.
+`--check` is offline. `-p`, `--chat` and `--tui` use ChatGPT plan usage and run scripts in the current
+directory.
 Run the launcher from a trusted installation. To work in another folder, invoke it by absolute path from there.
+
+For the full-screen client, use the project's existing prompt_toolkit and Rich dependencies:
+
+```sh
+uv run python -I spike/run.py --tui
+uv run python -I spike/run.py --tui --resume SESSION
+```
+
+`--tui` requires a POSIX terminal. It uses the same persistent mlld chat, steering, login checks and tape
+as `--chat`. The screen shows this invocation's messages, rendered Markdown, script descriptions, and cumulative
+input/output tokens. Resuming restores model context but does not redisplay old messages. Tool output is not
+printed. The session ID is printed on exit. No prompt history is written outside the session.
+
+- Enter sends a message, or steers at the next tool boundary while busy. Esc then Enter inserts a newline.
+- Paste multiple lines as one draft in terminals supporting bracketed paste. Up recalls earlier prompts.
+- PgUp/PgDn scroll through messages. End returns to the latest message.
+- Ctrl-C clears an idle draft or interrupts work. Pending messages are discarded on interruption; send a fresh
+  prompt to continue from a checkpoint. Ctrl-D at an empty idle prompt quits.
 
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately

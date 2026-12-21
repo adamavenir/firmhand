@@ -1668,3 +1668,130 @@ def test_steering_refreshes_login_without_replaying_completed_tool(launch, monke
     assert len(server.requests) == 4 and store.access_token.call_count == 3
     assert server.requests[2] == server.requests[3]
     assert json.dumps(server.requests[3]["input"]).count("Report the result.") == 1
+
+
+@contextlib.contextmanager
+def terminal_client(*args):
+    if os.name != "posix":
+        pytest.skip("POSIX terminal")
+    import fcntl
+    import select
+    import struct
+    import termios
+
+    master, slave = os.openpty()
+    with os.fdopen(master, "r+b", buffering=0) as tty, os.fdopen(slave, "r+b", buffering=0) as terminal:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 110, 0, 0))
+        modes = termios.ECHO | termios.ICANON | termios.ISIG
+        before = termios.tcgetattr(slave)[3] & modes
+        env = dict(os.environ, TERM="xterm-256color", PROMPT_TOOLKIT_NO_CPR="1")
+        command = chat_command(f"sys.argv[1:] = {['--tui', *args]!r}")
+        with subprocess.Popen(command, stdin=terminal, stdout=terminal, stderr=terminal, env=env) as proc:
+            pending = bytearray()
+
+            def expect(text):
+                deadline = time.monotonic() + 12
+                while text not in pending and time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.1)[0]:
+                        pending.extend(tty.read(65536))
+                    elif proc.poll() is not None:
+                        break
+                assert text in pending, bytes(pending[-2000:])
+                end = pending.index(text) + len(text)
+                seen = bytes(pending[:end])
+                del pending[:end]
+                return seen
+
+            try:
+                expect(b"Enter send")
+                yield tty.write, expect
+                tty.write(b"\x04")
+                assert proc.wait(timeout=5) == 0
+                assert termios.tcgetattr(slave)[3] & modes == before
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+@pytest.fixture
+def screen(launch):
+    with terminal_client() as client:
+        yield client
+
+
+def test_tui_chat_editing_and_rendering(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.say("**First** answer.\x1b]52;c;bogus\x07")], [fakes.say("Second answer.")]]
+    send(b"Delete this\x03First line\x1b\rsecond line\r")
+    output = expect(b"answer.")
+    assert b"**First**" not in output and b"First" in output
+    assert b"bogus" not in output + expect(b"Ctrl-D quit")
+    assert "First line\nsecond line" in server.requests[0]["input"][-1]["content"][0]["text"]
+    assert "Delete this" not in json.dumps(server.requests[0])
+    send(b"\x1b[200~Next\nquestion\x1b[201~\r")
+    expect(b"Second answer.")
+    assert server.requests[1]["input"][-1]["content"][0]["text"] == "Next\nquestion"
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_tui_during_tool(launch, screen, interrupt):
+    server, _ = launch
+    send, expect = screen
+    delay = 30 if interrupt else 1
+    first = f"run cmd {{ touch started }}\nrun cmd {{ sleep {delay} }}\nrun cmd {{ touch finished }}"
+    server.script = [[fakes.say("Checking."), fakes.call("mlld", 1, source=first, description="Check status"),
+                      fakes.call("mlld", 2, source="run cmd { touch unexpected }")], [fakes.say("Redirected.")]]
+    send(b"Start.\r")
+    expect(b"Checking.")
+    expect(b"Check status")
+    deadline = time.monotonic() + 5
+    while not Path("started").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert Path("started").exists()
+    if interrupt:
+        send(b"Discard.\r\x03")
+        expect(b"Pending messages discarded")
+        assert len(server.requests) == 1
+    send(b"Explain instead.\r")
+    expect(b"Redirected.")
+    assert Path("finished").exists() != interrupt
+    assert not Path("unexpected").exists()
+    assert len(server.requests) == 2
+    context = server.requests[1]["input"]
+    assert context[-1]["content"][0]["text"] == "Explain instead."
+    assert "Discard." not in json.dumps(context)
+    assert "Not started" in json.dumps(context)
+
+
+def test_tui_requires_terminal(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["run.py", "--tui"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Hello\n"))
+    with pytest.raises(SystemExit) as error:
+        run.main()
+    assert error.value.code == 2
+    assert "use --chat" in capsys.readouterr().err
+
+
+def test_tui_exit_without_message(launch, tmp_path):
+    server, store = launch
+    with terminal_client():
+        pass
+    assert not server.requests
+    store.access_token.assert_not_called()
+    assert not (tmp_path / ".firmhand-next" / "sessions").exists()
+
+
+def test_tui_resume_from_tape(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("Previous answer.")], [fakes.say("Resumed.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    with terminal_client("--resume", directory.name) as (send, expect):
+        send(b"Continue.\r")
+        expect(b"Resumed.")
+    assert len(server.requests) == 2
+    assert "Previous answer." in json.dumps(server.requests[1]["input"])
+    assert server.requests[0]["prompt_cache_key"] == server.requests[1]["prompt_cache_key"]
+    assert fakes.meta(directory)["turn"] == 2

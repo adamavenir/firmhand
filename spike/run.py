@@ -32,6 +32,7 @@ class Spike(agent.Agent):
         self.store = store
         self.allow_account_change = allow_account_change
         self.next_prompt = None
+        self.steering = read_steering
         self.followup = followup
         self.pins = pins or {}
         self.previous = None
@@ -44,6 +45,7 @@ class Spike(agent.Agent):
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
         resumed = super().start()
         hooks.attach(self, self.h, Path.cwd())
+        self.observe("session", model=self.cfg["model"], turn=self.meta["turn"])
         return resumed
 
     def account_tag(self, history):
@@ -76,7 +78,7 @@ class Spike(agent.Agent):
                 history.open()
                 history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
                 meta["tool_calls"] = recovery["tool_calls"]
-                print("Recovered an unfinished batch. Check for running scripts and file changes.", file=sys.stderr)
+                self.notice("Recovered an unfinished batch. Check for running scripts and file changes.")
         self.items = restored["items"]
         self.previous = {"turn": restored["turn"], "totals": restored["totals"]}
         self.withheld.update(restored["withheld"])
@@ -106,6 +108,12 @@ class Spike(agent.Agent):
         self.tool_failed = result["status"] != "ok"
         return result
 
+    def notice(self, text):
+        if self.observer:
+            self.observe("notice", text=text)
+        else:
+            print(text, file=sys.stderr)
+
     def accept(self, batch):
         # Defer Ctrl-C during tape writes. Only the workspace request can be safely unwound mid-batch.
         self.interrupted = self.executing = False
@@ -129,6 +137,7 @@ class Spike(agent.Agent):
             reason = "interrupted" if self.interrupted else "redirected"
             item = {**call["result"], "output": f"Not started: the user {reason} this batch."}
             self.history.result(item, True, {})
+            self.observe("skipped", reason=reason)
             return item
         self.history.call(call)
         self.tool_security = {}
@@ -138,7 +147,11 @@ class Spike(agent.Agent):
             result = call["error"]
         else:
             args = call["args"]
-            print(args.get("description") or "Run mlld script", file=sys.stderr)
+            title = args.get("description") or "Run mlld script"
+            if self.observer:
+                self.observe("script", title=title)
+            else:
+                print(title, file=sys.stderr)
             try:
                 self.executing = True
                 if self.interrupted:
@@ -152,6 +165,7 @@ class Spike(agent.Agent):
                 self.executing = False
         item = {**call["result"], "output": result}
         self.history.result(item, self.tool_failed, self.tool_security)
+        self.observe("outcome", failed=self.tool_failed, rejected="error" in call)
         return item
 
     def record_usage(self, reply, usage):
@@ -176,6 +190,9 @@ class Spike(agent.Agent):
         if reply.get("refusal") is not None:
             raise Stop(self.handle_refusal(reply))
         self.history.assistant(batch, self.cfg["model"])
+        self.observe("usage", turn=turn, **batch["usage"]["totals"])
+        if batch["answer"] and batch["more"]:
+            self.observe("commentary", text=batch["answer"])
         if batch["answer"]:
             self.journal("assistant", text=batch["answer"])
         self.items.extend(reply["output"])
@@ -191,7 +208,7 @@ class Spike(agent.Agent):
         steering = []
         for number, call in enumerate(batch["calls"], 1):
             if self.next_prompt and not self.interrupted and not steering:
-                steering = read_steering()
+                steering = self.steering()
             self.items.append(self.tool(number, call, redirected=bool(steering)))
         self.load_transcript_if_edited(when="mid-turn")
         notes_start = len(self.items)
@@ -217,12 +234,13 @@ class Spike(agent.Agent):
             ack["append"] = self.items[host_start:]
         if self.next_prompt and batch["more"] and not self.interrupted:
             # Also catch input during the last tool. All calls must be paired before the new user messages.
-            steering.extend(read_steering())
+            steering.extend(self.steering())
             if steering:
                 self.check_login()
                 for text in steering:
                     self.history.user(text)
                     self.append_user(text)
+                    self.observe("steered", text=text)
                 ack["steer"] = steering
         return ack
 
@@ -533,19 +551,23 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--chat", action="store_true", help="read one prompt per line until EOF")
+    mode.add_argument("--tui", action="store_true", help="open the interactive terminal client")
     mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
     mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
     mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
-    parser.add_argument("--resume", metavar="SESSION", help="continue a session with -p or --chat")
+    parser.add_argument("--resume", metavar="SESSION", help="continue a session with -p, --chat or --tui")
     parser.add_argument("--allow-account-change", action="store_true",
                         help="allow --resume to send existing context to a different ChatGPT account")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     args = parser.parse_args()
+    if args.tui and (os.name != "posix" or not sys.stdin.isatty() or not sys.stdout.isatty()):
+        parser.error("--tui requires a POSIX terminal; use --chat for line input")
     if args.allow_account_change and args.resume is None:
         parser.error("--allow-account-change requires --resume")
+    args.chat = args.chat or args.tui
     if args.resume is not None and not (args.chat or (args.p and args.p.strip())):
-        parser.error("--resume requires --chat or a non-empty -p message")
+        parser.error("--resume requires --chat, --tui or a non-empty -p message")
     if args.turn is not None and (not (args.history or args.fork) or args.turn < 1):
         parser.error("--turn requires --history or --fork and a positive turn number")
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
@@ -573,13 +595,30 @@ def main():
         print("ChatGPT subscription login found; mlld available (offline check).")
         return 0
     os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
+    if args.tui:
+        try:
+            from spike_tui import Terminal
+        except ImportError as exc:
+            raise Stop("The terminal client needs project dependencies. Run `uv sync` first.") from exc
+        with Terminal() as screen:
+            try:
+                return run_session(args, store, binary, screen)
+            except KeyboardInterrupt:
+                return 130
+    return run_session(args, store, binary, None)
+
+
+def run_session(args, store, binary, screen):
+    prompt = screen.prompt if screen else read_prompt
     cwd = Path.cwd()
     overrides = {"auth": "chatgpt", "provider": providers.RESPONSES, "api_base": auth.RESOURCE,
                  "mlld_bin": str(Path(binary).absolute()), "max_turns": 20, "mlld_box": "on",
                  "shell_environment_policy": {"inherit": "core"}}
     if args.resume is not None:
         directory = session_directory(args.resume)
-    text = read_prompt() if args.chat else args.p.strip()
+        if screen:
+            screen.session(directory.name)
+    text = prompt() if args.chat else args.p.strip()
     if text is None:
         return 0
     if args.resume is not None:
@@ -590,24 +629,34 @@ def main():
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
         worker = Spike(directory, store)
-    print(f"Session: {directory.name}", file=sys.stderr)
+        if screen:
+            screen.session(directory.name)
+    if not screen:
+        print(f"Session: {directory.name}", file=sys.stderr)
     while True:
         if args.chat:
-            worker.next_prompt = read_prompt
+            worker.next_prompt = prompt
+        if screen:
+            worker.observer = screen.event
+            worker.steering = screen.steering
         try:
             rc = worker.run()
             break
         except KeyboardInterrupt:
-            print("Interrupted. Check workspace files before continuing; scripts may have made changes.", file=sys.stderr)
+            worker.notice("Interrupted. Check workspace files before continuing; scripts may have made changes.")
             # Never interpret the next line of a pipe as a decision to continue after an interrupt.
             if not (args.chat and sys.stdin.isatty() and worker.meta["turn"]):
                 return 130
-            text = read_prompt()
+            if screen:
+                screen.interrupted()
+            text = prompt()
             if text is None:
                 return 130
             # Reopen from tape, not from a possibly incomplete driver. Do not reuse an account override.
             worker.check_login()
             worker = Spike(directory, store, followup=text, pins=overrides)
+    if screen and rc:
+        raise Stop(worker.meta["finish_summary"])
     if rc or not args.chat:
         print(worker.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc
