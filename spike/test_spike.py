@@ -1838,8 +1838,8 @@ def test_tui_history_separate_from_context(launch, tmp_path, monkeypatch):
         assert b"Removed message." in output and b"Retained message." in output
         assert b"Working context updated" in output and b"<environment>" not in output
         send(b"/context\r")
-        current = expect(b"closing")
-        assert b"Retained message." in current and b"Removed message." not in current
+        current = expect(b"Retained message.")
+        assert b"Removed message." not in current
         send(b"\x1b")
         expect(b"Removed message.")
     assert not transcript.exists()
@@ -1858,8 +1858,8 @@ def test_tui_context_preview_never_sent(launch, screen, tmp_path):
     edited = [{"type": "message", "role": "user", "content": "Replacement."}]
     (directory / "transcript.json").write_text(json.dumps({"items": edited}))
     send(b"/context\r")
-    output = expect(b"closing")
-    assert b"Pending transcript edit" in output and b"Replacement." in output
+    output = expect(b"Replacement.")
+    assert b"Pending transcript edit" in output
     assert len(server.requests) == 1
     send(b"Continue.\r")
     expect(b"Resumed.")
@@ -1966,7 +1966,7 @@ def test_tool_entry_collapses_after_resize(monkeypatch):
 
     monkeypatch.setattr(spike_tui.style, "detect", lambda: "dark")
     with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
-        screen = spike_tui.Terminal()
+        screen = spike_tui.Terminal(list)
 
         def visible():
             return "\n".join(screen.log.plain(i) for i in range(len(screen.log.lines)))
@@ -1984,3 +1984,122 @@ def test_tool_entry_collapses_after_resize(monkeypatch):
         screen.scrollback.reflow(90)
         assert "show 123" not in visible() and "error" not in visible()
         assert "failed" in visible() and "Try again" in visible()
+
+
+def test_tui_new_and_switch_sessions(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say(answer)] for answer in ("Apricot response.", "Berry response.", "Back again.")]
+    with terminal_client() as (send, expect):
+        send(b"/sessions\r")
+        expect(b"No saved sessions")
+        send(b"First subject.\r")
+        expect(b"Apricot response.")
+        send(b"/new\r")
+        expect(b"Firmhand")
+        send(b"\x1b[ASecond subject.\r")
+        expect(b"Berry response.")
+        send(b"/sessions\r")
+        expect(b"Workspace sessions")
+        expect(b"current")
+        send(b"\x1b[B\r")
+        expect(b"Apricot response.")
+        expect(b"End of saved history")
+        send(b"Continue.\r")
+        expect(b"Back again.")
+    assert len(server.requests) == 3
+    first, second, resumed = server.requests
+    assert first["prompt_cache_key"] == resumed["prompt_cache_key"] != second["prompt_cache_key"]
+    assert "First subject." not in json.dumps(second["input"])
+    assert "Berry response." not in json.dumps(resumed["input"])
+    assert sorted(fakes.meta(d)["turn"] for d in (tmp_path / ".firmhand-next" / "sessions").iterdir()) == [1, 2]
+
+
+def test_tui_fork_turn(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say(answer)] for answer in ("First response.", "Second response.", "Branch response.")]
+    root = tmp_path / ".firmhand-next" / "sessions"
+    with terminal_client() as (send, expect):
+        send(b"/fork\r")
+        expect(b"No completed turn")
+        send(b"Start.\r")
+        expect(b"First response.")
+        send(b"Continue.\r")
+        expect(b"Second response.")
+        parent, = root.iterdir()
+        send(b"/fork 3\r")
+        expect(b"Choose /fork 1 through /fork 2")
+        send(b"/fork 1\r")
+        expect(b"End of saved history")
+        send(b"New direction.\r")
+        expect(b"Branch response.")
+    child, = set(root.iterdir()) - {parent}
+    assert len(server.requests) == 3
+    assert "First response." in json.dumps(server.requests[-1]["input"])
+    assert "Second response." not in json.dumps(server.requests[-1]["input"])
+    assert "New direction." not in json.dumps(fakes.transcript(parent))
+    assert fakes.meta(child)["turn"] == fakes.meta(parent)["turn"] == 2
+
+
+def test_tui_picker_cancel_and_fork_latest(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("Saved answer.")]]
+    assert run.main() == 0
+    root = tmp_path / ".firmhand-next" / "sessions"
+    parent, = root.iterdir()
+    with terminal_client() as (send, expect):
+        send(b"/sessions\r")
+        expect(b"Workspace sessions")
+        send(b"\x1b")
+        expect(b"Firmhand")
+        send(b"/sessions\r")
+        expect(b"Workspace sessions")
+        send(b"\r")
+        expect(b"End of saved history")
+        send(b"/fork\r")
+        expect(b"End of saved history")
+    child, = set(root.iterdir()) - {parent}
+    assert fakes.transcript(parent) == fakes.transcript(child)
+    assert len(server.requests) == 1
+
+
+def test_tui_navigation_never_steers(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.call("mlld", 1, description="First script", source="run cmd { sleep 1 }"),
+                      fakes.call("mlld", 2, source="run cmd { touch last }")], [fakes.say("Batch finished.")]]
+    send(b"Start.\r")
+    expect(b"First script")
+    send(b"/fork\r/new\r/sessions\r")
+    expect(b"Switch sessions between prompts.")
+    expect(b"Batch finished.")
+    assert Path("last").exists()
+    assert len(server.requests) == 2
+    assert len([item for item in server.requests[-1]["input"] if item.get("role") == "user"]) == 1
+
+
+def test_tui_switch_drops_account_override(launch, tmp_path):
+    server, store = launch
+    server.script = [[fakes.say("Original account.")]]
+    store.load.return_value = {"active": "different"}
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    setup = """
+main = run.main
+def blocked():
+    try:
+        return main()
+    except run.Stop as exc:
+        assert 'account has changed' in str(exc)
+        print('Switch blocked.', flush=True)
+        return 0
+run.main = blocked
+"""
+    with terminal_client("--resume", directory.name, "--allow-account-change", setup=setup) as (send, expect):
+        expect(b"End of saved history")
+        send(b"/new\r")
+        expect(b"Firmhand")
+        send(b"/sessions\r")
+        expect(b"Workspace sessions")
+        send(b"\r")
+        expect(b"Switch blocked.")
+    assert len(server.requests) == 1

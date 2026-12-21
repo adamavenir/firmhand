@@ -27,6 +27,16 @@ keeps earlier messages and script descriptions even when a context edit removed 
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
 
+Between prompts, use these local commands to change conversations:
+
+- `/sessions` lists sessions for this workspace, newest activity first. Choose with ↑/↓ and Enter, or Esc to cancel.
+- `/new` opens a blank chat. It creates a session only when you send the first prompt.
+- `/fork` opens an independent copy through the latest completed turn. `/fork 3` copies through turn 3.
+  Turn numbers count model responses, including tool batches. Forking never rewinds workspace files.
+
+Switching clears input recall. The same workspace and account checks apply as for `--resume`; an initial
+`--allow-account-change` does not apply to another selection. These commands never steer an active batch.
+
 Each dispatched script has a numbered, collapsed entry. **Ctrl-O** or `/tool` toggles the latest entry;
 `/tool 3` toggles entry 3. Expand a running script to see its source. Its result appears when it finishes.
 Entries show the result returned to the model, including any truncation, not a raw log. Secret results remain

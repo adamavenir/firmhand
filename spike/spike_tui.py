@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from prompt_toolkit.application import Application
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
@@ -109,7 +110,15 @@ class ToolEntry(ui.Deferred):
 
 
 class Terminal:
-    def __init__(self):
+    BROWSE = object()
+
+    def __init__(self, sessions):
+        self.sessions = sessions
+        self.loading = False
+        self.picker = []
+        self.selected = self.turn = 0
+        self.switch = None
+        self.waiting = False
         palette = style.PALETTES[style.detect()]
         self.syntax = style.syntax_theme(palette)
         self.log = tui.ScreenLog()
@@ -130,11 +139,13 @@ class Terminal:
         self.error = None
         self.thread = threading.Thread(target=self._run, name="terminal")
         self.editor = TextArea(prompt=FormattedText([("class:accent.bold", " › ")]),
+                               read_only=Condition(lambda: bool(self.loading or self.picker or self.switch)),
                                height=Dimension(min=1, max=7), dont_extend_height=True, history=InMemoryHistory())
         bar = Window(FormattedTextControl(self._status), height=1, style="class:band")
         hints = Window(FormattedTextControl(self._hints), height=1, style="class:dim")
         chat, preview = self.log.window(), self.preview.window()
-        pane = DynamicContainer(lambda: preview if self.viewing else chat)
+        picker = Window(FormattedTextControl(self._picker))
+        pane = DynamicContainer(lambda: picker if self.picker else preview if self.viewing else chat)
         layout = Layout(HSplit([pane, bar, self.editor, hints]), focused_element=self.editor)
         self.app = Application(layout=layout, style=style.pt_style(palette), key_bindings=self._bindings(),
                                full_screen=True, erase_when_done=True)
@@ -148,23 +159,79 @@ class Terminal:
         parts = [self.activity or "Ready", waiting, self.model, self.usage, self.session_id]
         return [("class:bold", " " + "  ·  ".join(x for x in parts if x))]
 
+    def _picker(self):
+        size = self.app.output.get_size()
+        rows = []
+        for row in self.picker:
+            status = "current" if row["id"] == self.session_id else clean(str(row["status"]))
+            rows.append((row["id"], f"turn {row['turn']} · {status}"))
+        return tui.picker_body("Workspace sessions", rows, list(range(len(rows))), self.selected, size.columns,
+                               height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
+
     def _hints(self):
+        if self.picker:
+            return " /new starts a fresh chat  ·  /fork [turn] branches the current chat"
         if self.viewing:
             return " Esc back to chat  ·  PgUp/PgDn scroll  ·  Snapshot frozen until closing"
         if self.activity:
             return " Enter steer  ·  Ctrl-C interrupt  ·  Ctrl-O latest tool  ·  /tool N"
         if self.tools:
-            return " Enter send  ·  Ctrl-O latest tool  ·  /tool N  ·  /context  ·  Ctrl-D quit"
-        return " Enter send  ·  Esc Enter newline  ·  ↑ history  ·  /context  ·  Ctrl-D quit"
+            return " Enter send  ·  Ctrl-O latest tool  ·  /tool N  ·  /context  ·  /sessions  ·  Ctrl-D quit"
+        return " Enter send  ·  Esc Enter newline  ·  ↑ history  ·  /context  ·  /sessions  ·  Ctrl-D quit"
+
+    def _navigate(self, command, *args):
+        self.viewing = False
+        if not self.waiting or not self.messages.empty():
+            self.console.print("Switch sessions between prompts.", style="dim")
+            return
+        if command == "/fork":
+            if not self.turn:
+                self.console.print("No completed turn to fork yet.", style="dim")
+                return
+            value = args[0] if args else str(self.turn)
+            if len(args) > 1 or len(value) > 9 or not value.isdecimal() or not 1 <= int(value) <= self.turn:
+                self.console.print(f"Choose /fork 1 through /fork {self.turn}.", style="dim")
+                return
+            self.switch = ("fork", int(value))
+        elif args:
+            self.console.print(f"Use {command} without arguments.", style="dim")
+            return
+        elif command == "/sessions":
+            self.waiting = False
+            self.loading = True
+            self.messages.put(self.BROWSE)
+            return
+        else:
+            self.switch = ("new", None)
+        self.messages.put(None)
 
     def _bindings(self):
         keys = KeyBindings()
+
+        picking = Condition(lambda: bool(self.picker))
+
+        @keys.add("up", filter=picking)
+        @keys.add("down", filter=picking)
+        def select(event):
+            delta = -1 if event.key_sequence[0].key == "up" else 1
+            self.selected = (self.selected + delta) % len(self.picker)
 
         @keys.add("enter")
         def submit(event):
             buf = event.current_buffer
             text = buf.text.strip()
-            if text == "/context":
+            if self.loading or self.switch:
+                return
+            if self.picker:
+                target = self.picker[self.selected]["id"]
+                self.picker = []
+                if target != self.session_id:
+                    self.switch = ("resume", target)
+                    self.messages.put(None)
+            elif text and text.split(maxsplit=1)[0] in ("/sessions", "/new", "/fork"):
+                buf.reset()
+                self._navigate(*text.split())
+            elif text == "/context":
                 buf.reset()
                 self._toggle_context()
             elif text == "/tool" or text.startswith("/tool "):
@@ -172,16 +239,19 @@ class Terminal:
                 self._toggle_tool(text.removeprefix("/tool").strip())
             elif text:
                 self.viewing = False
+                self.waiting = False
                 self.messages.put(text)
                 buf.reset(append_to_history=True)
                 self.log.bottom()
 
         @keys.add("c-o")
         def latest(event):
-            self._toggle_tool()
+            if not self.picker:
+                self._toggle_tool()
 
         @keys.add("escape")
         def back(event):
+            self.picker = []
             self.viewing = False
 
         @keys.add("escape", "enter")
@@ -190,7 +260,9 @@ class Terminal:
 
         @keys.add("c-c")
         def interrupt(event):
-            if self.activity:
+            if self.picker:
+                self.picker = []
+            elif self.activity:
                 # Keep the launcher's existing deferred interrupt around tape writes.
                 os.kill(os.getpid(), signal.SIGINT)
             else:
@@ -244,7 +316,7 @@ class Terminal:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._stop)
         self.thread.join()
-        if self.session_id:
+        if self.session_id and not self.switch:
             print(f"Session: {self.session_id}", file=sys.stderr)
 
         if self.error and not exc[0]:
@@ -315,6 +387,9 @@ class Terminal:
         if restored.get("recovery") or restored.get("interrupted"):
             self.console.print("  Unfinished turn · check the workspace before continuing", style="warn")
         self.event("usage", {"turn": restored["turn"], **restored["totals"]})
+        if restored.get("recovery"):
+            # A recovered batch has no durable fork point until the next submission.
+            self.turn -= 1
         self.console.print("  End of saved history", style="dim")
         return self.prompt()
 
@@ -338,8 +413,19 @@ class Terminal:
         if answer:
             self._message(answer)
         self.activity = ""
+        self.waiting = True
         self.app.invalidate()
         text = self.messages.get()
+        while text is self.BROWSE:
+            self.selected = 0
+            self.picker = self.sessions()
+            self.loading = False
+            if not self.picker:
+                self.console.print("No saved sessions in this workspace.", style="dim")
+            self.waiting = True
+            self.app.invalidate()
+            text = self.messages.get()
+        self.waiting = False
         if text is not None:
             self.activity = "Working"
             self._message(text, user=True)
@@ -370,6 +456,7 @@ class Terminal:
             self.model = clean(data["model"])
             self.usage = f"turn {data['turn']}" if data["turn"] else ""
         elif kind == "usage":
+            self.turn = data["turn"]
             self.usage = (f"turn {data['turn']}  ·  {ui.kfmt(data['input_tokens'])} in  "
                           f"{ui.kfmt(data['output_tokens'])} out")
         elif kind in ("script", "outcome"):

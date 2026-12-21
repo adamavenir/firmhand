@@ -623,11 +623,21 @@ def main():
             from spike_tui import Terminal
         except ImportError as exc:
             raise Stop("The terminal client needs project dependencies. Run `uv sync` first.") from exc
-        with Terminal() as screen:
-            try:
-                return run_session(args, store, binary, screen)
-            except KeyboardInterrupt:
-                return 130
+        try:
+            while True:
+                # A fresh editor prevents prompt recall or queued steering from crossing sessions.
+                with Terminal(lambda: list_sessions(binary)) as screen:
+                    rc = run_session(args, store, binary, screen)
+                if not screen.switch:
+                    return rc
+                action, target = screen.switch
+                args.allow_account_change = False
+                if action == "fork":
+                    # The previous worker must release its lock before the tape can be branched.
+                    target = fork_session(binary, session_directory(screen.session_id), target).name
+                args.resume = target
+        except KeyboardInterrupt:
+            return 130
     return run_session(args, store, binary, None)
 
 
