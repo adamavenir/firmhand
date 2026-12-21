@@ -1,14 +1,14 @@
-# Firmhand next: mlld agent
+# Firmhand agent
 
-From the `next` worktree, with Python 3.10+ and mlld on PATH (or set `FIRMHAND_MLLD_BIN`). Use a build
+From the repository root, with Python 3.10+ and mlld on PATH (or set `FIRMHAND_MLLD_BIN`). Use a build
 with `host_session.author` support, tested with mlld `35dfd416` (older 2.2 builds lack it):
 
 ```sh
-python3 -I spike/run.py --check
-python3 -I spike/run.py --chat
-python3 -I spike/run.py -p "Read README.md and summarize this project."
-python3 -I spike/run.py --sessions
-python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
+uv run firmhand --check
+uv run firmhand --chat
+uv run firmhand -p "Read README.md and summarize this project."
+uv run firmhand --sessions
+uv run firmhand --resume SESSION -p "Explain the installation steps."
 ```
 
 `--check` verifies provider configuration and runs a constant expression through mlld's model-authored live
@@ -214,10 +214,11 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `settings.mld` builds driver settings from selected model options, pricing data and host session facts. It fixes
   the 20-request budget per prompt, normalizes reasoning and cache settings, and prefers session pricing over the
   built-in or cached model rates. The host keeps credentials and sandbox configuration out of these inputs.
-- `transport.mld` handles HTTP requests with host-scoped key injection. `chat.mld` and `chat_options.mld` handle
-  Chat Completions, tool-call fragments, reasoning controls and vendor signatures. `anthropic.mld` handles Messages,
-  signed thinking, tool blocks and prompt caching. `copilot.mld` speaks to the official SDK via the host bridge.
-- `openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
+- `providers/transport.mld` handles HTTP requests with host-scoped key injection. `providers/chat.mld` and
+  `providers/chat_options.mld` handle   Chat Completions, tool-call fragments, reasoning controls and vendor
+  signatures. `providers/anthropic.mld` handles Messages,   signed thinking, tool blocks and prompt caching.
+  `providers/copilot.mld` speaks to the official SDK via the host bridge.
+- `providers/openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
 - `retry.mld` parses `Retry-After` (seconds or HTTP date) and calculates the next delay and retry counters.
@@ -235,9 +236,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   A branch gets its own metadata and references the original tape key, even when branching from another branch.
   Python checks the workspace, lock, account and saved turn before applying a resume or writing a repair.
 - `recording.mld` constructs user, assistant, tool and checkpoint records for `history.mld` to replay.
-  `spike_history.py` withholds protected values before calling the packaged module with `noEffects` in the
+  The history adapter withholds protected values before calling the packaged module with `noEffects` in the
   credential-free history process. Only the host writes the returned batch, in one `tape:record` operation.
-- `run.py` mirrors the transcript to disk, records the journal and handles OAuth, images and workspace execution.
+- The host driver mirrors the transcript to disk, records the journal and handles OAuth, images and workspace execution.
   The trusted driver and workspace use separate live processes. Only the driver gets the access credential.
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
@@ -265,7 +266,7 @@ To recover the working context as of a completed turn, use the session directory
 `~/.firmhand-next/sessions/` (omit `--turn` for the last completed turn):
 
 ```sh
-python3 -I spike/run.py --history SESSION --turn 1 > recovered.json
+uv run firmhand --history SESSION --turn 1 > recovered.json
 ```
 
 This is offline. `history.mld` reads the native tape and returns `{turn, items}` without loading or modifying
@@ -275,8 +276,8 @@ checkpoint can be recovered. To see something removed by an edit, select a turn 
 To continue from an earlier turn, fork the conversation offline. The command prints a new session ID:
 
 ```sh
-python3 -I spike/run.py --fork SESSION --turn 3
-python3 -I spike/run.py --resume NEW_SESSION -p "Try another approach."
+uv run firmhand --fork SESSION --turn 3
+uv run firmhand --resume NEW_SESSION -p "Try another approach."
 ```
 
 Omit `--turn` to fork the latest checkpoint. `history.mld` uses native tape `.fork()` to copy the prefix,
@@ -284,7 +285,7 @@ including earlier turns and edits. The new session starts with the usage through
 and a separate transcript. It keeps the original working directory, image snapshots and workspace policy ancestry.
 The policy history, unlike the conversation, is **not** rolled back. The original session remains usable.
 
-**TODO:** Revisit workspace snapshots and file restoration after the prototype. For now, rewind is conversation-only.
+**TODO:** Revisit workspace snapshots and file restoration in a future release. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
 Each turn starts with a `batch` event containing usage, model output and ordered call IDs. `agent.mld`
@@ -310,7 +311,7 @@ If the active provider account differs from the last completed turn, resume stop
 To intentionally share this conversation with the active account, use:
 
 ```sh
-python3 -I spike/run.py --resume SESSION --allow-account-change -p "Continue."
+uv run firmhand --resume SESSION --allow-account-change -p "Continue."
 ```
 
 The override applies to this invocation only. Each completed turn records a tape-specific fingerprint of the
@@ -343,5 +344,5 @@ Subscription exhaustion, quota and context errors are terminal even with retry a
 waits start at 0.2 seconds and double with ±10% jitter. `retry_budget_s` optionally caps cumulative waits for
 that request. Ctrl-C cancels a wait. Failed attempts do not add transcript items, turns or token charges.
 
-Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
+Run `uv run pytest -q --real-mlld tests/agent` with mlld installed. Tests compare requests, replies and tool arguments
 against Python reference behavior using loopback fake providers and a mocked Copilot bridge.

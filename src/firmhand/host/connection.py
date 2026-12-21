@@ -198,9 +198,11 @@ class Connection:
         # no secret, user data or arbitrary URL enters the module source.
         with tempfile.TemporaryDirectory(prefix="firmhand-provider-") as tmp:
             path = Path(tmp)
-            for source in [*root.glob("*.mld"), root / "mlld-config.json"]:
-                shutil.copyfile(source, path / source.name)
-            module = path / "transport.mld"
+            for source in [*root.glob("*.mld"), *root.glob("providers/*.mld"), root / "mlld-config.json"]:
+                target = path / source.relative_to(root)
+                target.parent.mkdir(exist_ok=True)
+                shutil.copyfile(source, target)
+            module = path / "providers/transport.mld"
             script = module.read_text().replace("provider.invalid", self.hostname)
             if self.local:
                 hosts = json.dumps([self.authority])

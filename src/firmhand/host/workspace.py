@@ -39,7 +39,7 @@ class Project(mlldlive.HostSession):
         return result["files"]
 
     def migrate(self, path, session):
-        # Previous spike builds kept classification-only host records as deltas under the session lock.
+        # Earlier versions kept classification-only host records as deltas under the session lock.
         # Never copy a private conversation tape, payloads or unverifiable bytes into a checkout.
         store = mlldlive.TapeStore(path, True).load()
         if store["payloads"]:

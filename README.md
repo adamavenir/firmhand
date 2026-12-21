@@ -1,40 +1,33 @@
 # Firmhand
 
-**A one-tool coding agent whose one tool is [mlld](https://github.com/mlld-lang/mlld).**
+**A coding agent written in [mlld](https://github.com/mlld-lang/mlld), with one tool: mlld.**
 
-Firmhand is an experimental fork of Microsoft's [Freehand](https://github.com/microsoft/FreeHand) (MIT). Freehand
-gives a frontier model a short runtime description, one `bash` tool and control over its own context. Firmhand keeps
-all of that and swaps the tool: every action the model takes is an mlld script, run by one long-running
-`mlld serve live --stdio` process per session. mlld tracks where data came from with labels, and a project's mlld
-policy can refuse flows of labeled data, so the model works with the same freedom inside rules it cannot talk its way
-past.
+Firmhand is an experimental fork of Microsoft's [Freehand](https://github.com/microsoft/FreeHand) (MIT). The model
+controls its own context and acts through mlld scripts. Freehand's published benchmark results are Freehand's;
+Firmhand has not been benchmarked.
 
-Freehand's published benchmark results are Freehand's. Firmhand has not been benchmarked.
-
-## Status
-
-Experimental. What has been run: headless (`-p`) sessions on a small coding task with Claude Opus 5.5. Not yet
-exercised: the interactive terminal UI, the browser UI, the desktop app, resume, undo, and long-running scripts.
-
-- In mlld projects, Firmhand checks each script against project policy and the session’s previous output labels.
-  This tracks influence across calls, not the provenance of individual literals copied into a new script.
-- Commands run without mlld's workspace box by default (`"mlld_box": "off"` in the session config; `"on"` restores
-  it).
+The [agent](agent/README.md) runs the conversation loop, calls providers, dispatches tools and reconstructs
+sessions from mlld tapes. The [Python host](src/firmhand/host/) supplies the terminal, credentials, storage and
+workspace execution. The project is bundled in the Python wheel; running `agent/agent.mld` by itself is not yet
+supported. Web, desktop, ACP and benchmark clients still use the legacy Python runtime.
 
 ## Running
 
-Firmhand needs [uv](https://docs.astral.sh/uv/) and an `mlld` that supports the `serve live --stdio` protocol and
-`howto` (tested with 2.2.0). By default it uses `mlld` on `PATH`. To select another installation, set `mlld_bin` to
-its executable path in `~/.firmhand/config.json` before starting a new session.
+Use Python 3.10+, [uv](https://docs.astral.sh/uv/) and an `mlld` build with live stdio, `howto` and
+`host_session.author` support (tested at `35dfd416`; older 2.2 builds lack it). Put `mlld` on `PATH` or set
+`FIRMHAND_MLLD_BIN` to its absolute path. From a trusted checkout:
 
 ```sh
-cd your/project
-uv run --project /path/to/firmhand firmhand --provider anthropic --model claude-opus-5-5
+uv run firmhand                         # interactive setup and terminal
+uv run firmhand --check                 # check settings and interpreter without calling a model
+uv run firmhand -p "Explain this repo"  # headless
+uv run python -m firmhand --sessions    # same launcher as the console command
 ```
 
-`firmhand -p "TASK"` runs one task without the interactive UI. Sessions live under `~/.firmhand`, or under
-`$FIRMHAND_HOME` when it is set. `sh install.sh`, run from a checkout, installs the `firmhand` command with
-`uv tool`.
+To work elsewhere, run `uv run --project /path/to/firmhand firmhand` from that directory. `sh install.sh` installs
+`firmhand` with `uv tool`. The terminal stores settings and sessions under `~/.firmhand-next` and shares the
+credential store with the original installation. See the [agent guide](agent/README.md) for providers, commands,
+security boundaries, resuming and forking. Commands run without the workspace box by default (`mlld_box: off`).
 
 ## How the tool works
 
@@ -65,14 +58,10 @@ process group and starts a new server for the next request.
 
 ### Policy across scripts
 
-With `mlld-config.json` in the workdir or an ancestor, Firmhand keeps an mlld host tape in the session's
-`.state/mlld.jsonl`. Set `mlld_host_session` to `true` or `false` in Firmhand's configuration to force it on or off.
-The tape records checks and result labels, not a second transcript. Resuming continues the tape even after a fresh
-checkout; branches copy the history and inherit parent influence. The project controls signing. Without configured
-signers the tape is unsealed.
-
-Older sessions import their verified project tape from `.llm/tapes/firmhand/` on first use. If expected history is
-missing, restore it from backup. Firmhand will not run the script with an empty replacement history.
+With `mlld-config.json` in the workspace or an ancestor, Firmhand keeps a model-authored policy session under
+`.llm/tapes/firmhand/` in that project. Keep these tapes private: they can contain commands and output. Branches
+inherit parent influence. Missing expected history stops execution rather than resetting policy. This is separate
+from the conversation tape in each session folder. Editing `transcript.json` changes working context, not history.
 
 Every proposed `harness:firmhand/mlld` call is checked as `.op:tool:w` because any script can write. Only an `allow`
 verdict runs it; a denial, an unanswered ask or a failed check does not. The check applies to the entire tool call,
@@ -80,14 +69,12 @@ not individual statements. Project policy still applies inside each script. For 
 `* { llm: { influence_from: [.untrusted] } }` and `.influenced { deny: [.op:tool:w] }` to block **all** subsequent
 scripts, including read-only ones, after untrusted output. An empty policy does not impose that restriction.
 
-The rest of the harness (providers, transcript editing, compaction, the meter, hooks, the UIs) is Freehand's, renamed;
-see `docs/`.
-
 ## Testing the mlld integration
 
-The offline suite uses a stand-in for the live server and executes fixture commands in real subprocesses. With mlld
-on `PATH`, `uv run pytest -q --real-mlld tests/test_mlld_docs.py tests/test_runtime.py` exercises the installed
-server instead. Both modes use scripted model responses, not a model API.
+`uv run --extra dev pytest -q --real-mlld tests/agent` runs the agent against local fake providers with a real
+interpreter on `PATH`. No model credentials are needed. The core suite collects these tests too; without `mlld`,
+interpreter-dependent cases skip unless `--real-mlld` is specified. Legacy runtime tests use a stand-in for the
+workspace server by default.
 
 ## License
 

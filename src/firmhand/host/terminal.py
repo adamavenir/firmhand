@@ -27,11 +27,7 @@ from firmhand import __version__, attachments, brand, connections, inputs, mcp, 
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
-if __package__:
-    from . import accounts, spike_export
-else:
-    import accounts
-    import spike_export
+from . import accounts, export
 
 
 def clean(value):
@@ -735,7 +731,7 @@ class Terminal(ui.PasteBuffer):
 
     def _export(self, arg):
         try:
-            target = spike_export.save(self.directory, self.cfg, self.stats, self.export_rows(), arg)
+            target = export.save(self.directory, self.cfg, self.stats, self.export_rows(), arg)
         except FileExistsError:
             return "File already exists. Choose a new path with /export PATH."
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
@@ -991,7 +987,7 @@ class Terminal(ui.PasteBuffer):
         for row in restored["timeline"]:
             kind = row["kind"]
             if kind == "user":
-                text = spike_export.prompt_text(row["text"], first)
+                text = export.prompt_text(row["text"], first)
                 first = False
                 count = row.get("images", 0)
                 labels = [f"{count} image{'s' if count != 1 else ''}"] if count else []

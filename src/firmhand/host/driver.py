@@ -1,4 +1,4 @@
-"""Run a single agent.mld session with Firmhand's existing local adapters."""
+"""Run Firmhand’s mlld agent in the terminal or headlessly."""
 from __future__ import annotations
 
 import argparse
@@ -16,20 +16,14 @@ import time
 import uuid
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-if __package__:
-    from .connection import Connection, SetupNeeded, Stop
-    from .spike_history import History, HistoryError
-    from .spike_workspace import Project
-else:
-    # Keep the isolated, dependency-free launcher for headless use from a checkout.
-    sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
-    from connection import Connection, SetupNeeded, Stop
-    from spike_history import History, HistoryError
-    from spike_workspace import Project
 from firmhand import hooks, session
 from firmhand.attachments import Message
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
+
+from . import AGENT_DIR
+from .connection import Connection, SetupNeeded, Stop
+from .history import History, HistoryError
+from .workspace import Project
 
 
 class EndChat(Exception):
@@ -52,7 +46,7 @@ def attach_images(ack, messages):
         ack["images"] = [[agent.image_part(data) for data in message.images] for message in messages]
 
 
-class Spike:
+class Driver:
     def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False):
         self.host = agent.SessionHost(directory)
         self.target = store if isinstance(store, Connection) else None
@@ -123,7 +117,7 @@ class Spike:
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.host.h) as self.history:
-            script = (HERE / "history.mld").read_text(encoding="utf-8")
+            script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
             restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
             transfer = restored.get("account_tag") != self.account_tag(self.history)
             if not self.allow_account_change and transfer:
@@ -656,7 +650,7 @@ class Spike:
             env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"]}
             if self.link.access:
                 env["FIRMHAND_NEXT_ACCESS"] = self.link.access
-            with self.link.driver(HERE) as root:
+            with self.link.driver(AGENT_DIR) as root:
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(root), env, os.devnull)) as live:
                     result = self.drive(live, None)
             return "done", self.answer(result, self.link.provider)
@@ -674,7 +668,7 @@ class Spike:
                 if current.get("active") != self.account or active.get("access_token") != access:
                     raise Stop("ChatGPT login changed during the session; stopped before sending.")
                 env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": access}
-                with contextlib.closing(mlldlive.LiveMlld(argv, str(HERE), env, os.devnull)) as live:
+                with contextlib.closing(mlldlive.LiveMlld(argv, str(AGENT_DIR), env, os.devnull)) as live:
                     result = self.drive(live, checkpoint)
                 if result["status"] != "refresh":
                     return "done", self.answer(result)
@@ -723,7 +717,7 @@ def fork_session(binary, source, turn):
         raise Stop("Fork from the original working directory.")
     name = "branch-" + uuid.uuid4().hex
     temporary = source / ".llm" / "tapes" / name
-    script = (HERE / "history.mld").read_text(encoding="utf-8")
+    script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
     parent = agent.SessionHost(source)
     with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
         try:
@@ -783,7 +777,7 @@ def list_sessions(binary, *, everywhere=False):
         return []
     ids = [name for _, name in sorted(candidates, reverse=True)]
     with contextlib.closing(History(binary, root)) as reader:
-        script = (HERE / "sessions.mld").read_text(encoding="utf-8")
+        script = (AGENT_DIR / "sessions.mld").read_text(encoding="utf-8")
         result = reader.request("process", script=script, filePath=str(root / "sessions.mld"),
                                 payload={"ids": ids, "cwd": None if everywhere else str(Path.cwd())}, tape=False)
         return json.loads(result["output"])
@@ -850,10 +844,7 @@ def project_ready(cwd, tui, store):
         hint = " Run firmhand interactively here to choose trust." if trusted is None else ""
         print("This folder is not trusted. Omitting project instructions and skills." + hint, file=sys.stderr)
     elif trusted is None:
-        if __package__:
-            from .accounts import Dialog
-        else:
-            from accounts import Dialog
+        from .accounts import Dialog
         dialog = Dialog(store)
         choice = dialog.pick("Do you trust the files in this folder?", [
             (True, "Yes, I trust this folder", "Load project instructions and skills"),
@@ -908,7 +899,7 @@ def main(argv=None, *, default_tui=False):
     if args.history is not None:
         directory = session_directory(args.history)
         with conversation(binary, directory) as history:
-            script = (HERE / "history.mld").read_text(encoding="utf-8")
+            script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
             data = history.replay(script, args.turn)
             print(json.dumps({"turn": data["turn"], "items": data["items"]}, ensure_ascii=False, indent=2))
         return 0
@@ -924,10 +915,7 @@ def main(argv=None, *, default_tui=False):
     except SetupNeeded:
         if not args.tui:
             raise
-        if __package__:
-            from .accounts import Dialog
-        else:
-            from accounts import Dialog
+        from .accounts import Dialog
         if not Dialog(store).manage("/login"):
             return 0
         args.provider = None
@@ -939,10 +927,7 @@ def main(argv=None, *, default_tui=False):
         return 0
     if args.tui:
         try:
-            if __package__:
-                from .spike_tui import Terminal
-            else:
-                from spike_tui import Terminal
+            from .terminal import Terminal
         except ImportError as exc:
             raise Stop("The terminal client needs project dependencies. Run `uv sync` first.") from exc
         try:
@@ -1064,7 +1049,7 @@ def run_session(args, link, binary, screen):
     if not screen:
         print(f"Session: {directory.name}", file=sys.stderr)
     while True:
-        worker = Spike(directory, link, followup=message, initial=initial,
+        worker = Driver(directory, link, followup=message, initial=initial,
                        pins=link.overrides(binary), allow_account_change=authorized)
         initial = None
         if screen and args.resume and message is None:
@@ -1109,7 +1094,7 @@ def export_rows(binary, directory):
     # Interrupts can close the live writer before the next prompt. Use a separate read-only replay.
     try:
         with conversation(binary, directory) as reader:
-            script = (HERE / "history.mld").read_text(encoding="utf-8")
+            script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
             return reader.replay(script, None, recover=True, timeline=True)["timeline"]
     except (HistoryError, Stop) as exc:
         raise ValueError("Cannot read session history") from exc
@@ -1117,7 +1102,7 @@ def export_rows(binary, directory):
 
 def sessions_command(argv):
     from firmhand import cli, ui
-    from . import spike_export
+    from . import export
 
     parser = argparse.ArgumentParser(prog="firmhand sessions")
     cli.session_arguments(parser)
@@ -1143,11 +1128,11 @@ def sessions_command(argv):
     try:
         cfg = agent.read_json(directory / "config.json", {})
         stats = agent.read_json(directory / ".state/meta.json", {})
-        text = spike_export.render(directory, cfg, stats, export_rows(binary, directory), not html)
+        text = export.render(directory, cfg, stats, export_rows(binary, directory), not html)
     except (KeyError, TypeError, ValueError) as exc:
         raise Stop("Cannot export this session. Check the saved history.") from exc
     if args.output:
-        spike_export.write(Path(args.output), text)
+        export.write(Path(args.output), text)
         print(f"Exported to {args.output}")
     else:
         print(text)
@@ -1182,4 +1167,4 @@ def launch(args, *, default_tui=False):
 
 
 if __name__ == "__main__":
-    sys.exit(launch(sys.argv[1:]))
+    sys.exit(console())

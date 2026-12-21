@@ -1,0 +1,262 @@
+import json
+import secrets
+import signal
+import uuid
+from unittest.mock import Mock
+
+import pytest
+
+import fakes
+from firmhand.host import driver as run
+
+
+def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
+    server, store = launch
+    assert not issubclass(run.Driver, run.agent.Agent)
+    monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
+    monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
+    monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
+    monkeypatch.setattr(run.providers.Responses, "tool_result", Mock(side_effect=AssertionError("Python tool result")))
+    monkeypatch.setattr(run.providers, "deployment", Mock(side_effect=AssertionError("Python chose deployment")))
+    batches = []
+    accept = run.Driver.accept
+
+    def record(self, batch):
+        batches.append(batch)
+        return accept(self, batch)
+
+    monkeypatch.setattr(run.Driver, "accept", record)
+    server.script = [
+        [fakes.call("mlld", 1, source="const @four = 2 + 2\nshow @four", description="Compute two plus two"),
+         fakes.call("mlld", 2, source='show @exists(@input.env.FIRMHAND_NEXT_ACCESS)', description="Check isolation")],
+        [fakes.say("Four.")],
+    ]
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "Four."
+    assert [(b["turn"], len(b["calls"]), b["more"]) for b in batches] == [(1, 2, True), (2, 0, False)]
+    assert server.paths == ["/v1/responses"] * 2
+    store.access_token.assert_called_once()
+    first, second = server.requests
+    assert first["stream"] is True and first["store"] is False
+    assert "max_output_tokens" not in first
+    assert first["include"] == ["reasoning.encrypted_content"]
+    assert first["tools"] == run.agent.tool_specs(run.agent.getpass.getuser())
+    for headers in server.headers:
+        names = {k.lower() for k in headers}
+        assert {"session_id", "authorization"} <= names
+        session_id = next(v for k, v in headers.items() if k.lower() == "session_id")
+        assert session_id == str(uuid.UUID(first["prompt_cache_key"]))
+    assert second["prompt_cache_key"] == first["prompt_cache_key"]
+    assert second["input"][1] == {"type": "reasoning", "summary": [], "encrypted_content": "enc0"}
+    outputs = [item for item in second["input"] if item["type"] == "function_call_output"]
+    assert [item["call_id"] for item in outputs] == ["call_mlld_1", "call_mlld_2"]
+    assert outputs[0]["output"].startswith("4\n[exit 0")
+    assert outputs[1]["output"].startswith("false\n[exit 0")
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 2
+    assert not (tmp_path / "original" / "sessions").exists()
+
+
+def test_mlld_carries_history_across_turns(launch, updates, tmp_path, monkeypatch):
+    server, _ = launch
+    monkeypatch.setattr(run.Driver, "tool_mlld", Mock(side_effect=["first result", "second result"]))
+    server.script = [
+        [fakes.say("Checking."), fakes.call("mlld", 1, source="show 1")],
+        [fakes.call("mlld", 2, source="show 2")],
+        [fakes.say("Done.")],
+    ]
+    assert run.main() == 0
+    assert len(updates) == 2
+    for turn, update in enumerate(updates, 1):
+        previous = server.requests[turn - 1]["input"]
+        current = server.requests[turn]["input"]
+        assert current[:len(previous)] == previous
+        result, status = current[-2:]
+        assert result["call_id"] == f"call_mlld_{turn}"
+        assert fakes.developer_texts([status])[0].startswith(f"[harness] turn {turn} ")
+        assert update == {"turn": turn, "append": [status]}
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    saved = fakes.transcript(directory)
+    assert [item.get("id") for item in saved if item["type"] == "reasoning"] == ["rs0", "rs1", "rs2"]
+    before_final = [{k: v for k, v in item.items() if k != "id"} for item in saved[:-3]]
+    assert server.requests[-1]["input"] == before_final
+
+
+def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypatch):
+    server, _ = launch
+    image = tmp_path / "workspace" / "example.gif"
+    image.write_bytes(b"GIF89a")
+
+    def tool(self, args, number):
+        if self.host.meta["turn"] == 2:
+            edited = {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": str(image)}]}
+            (self.host.h / "transcript.json").write_text(json.dumps({"items": [edited]}))
+        return "finished"
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    server.script = [
+        [fakes.call("mlld", 1, source="show 1")],
+        [fakes.call("mlld", 2, source="show 2")],
+        [fakes.call("mlld", 3, source="show 3")],
+        [fakes.say("Done.")],
+    ]
+    assert run.main() == 0
+    assert [set(update) for update in updates] == [{"turn", "append"}, {"turn", "replace"}, {"turn", "append"}]
+    history = server.requests[-1]["input"]
+    assert history[0]["content"][0]["image_url"].startswith("data:image/gif;base64,")
+    assert server.requests[0]["input"][0] not in history
+    assert not any(item.get("call_id") == "call_mlld_1" for item in history)
+    assert [item["call_id"] for item in history if item["type"] == "function_call_output"] == [
+        "call_mlld_2", "call_mlld_3",
+    ]
+    assert sum("loaded your edited transcript" in text for text in fakes.developer_texts(history)) == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.transcript(directory)[0]["content"][0]["image_url"].startswith(run.imagefiles.PREFIX)
+    assert fakes.meta(directory)["input_tokens"] == 4006
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "question"])
+def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatch, tmp_path, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
+    execute = Mock(return_value="Done.")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    script = run.AGENT_DIR / "agent.mld"
+    source = script.read_text()
+    if fault == "duplicate":
+        dispatch = next(line for line in source.splitlines() if "@bridge.set({ dispatch:" in line)
+        source = source.replace("    let @next = @receipt()", "    let @next = @receipt()\n" + dispatch)
+    else:
+        source = source.replace('match ask "Workspace receipt"', 'match ask "Unrelated question"')
+    script.write_text(source)
+    previous = signal.getsignal(signal.SIGINT)
+    assert run.main() == 1
+    assert signal.getsignal(signal.SIGINT) == previous
+    assert execute.call_count == (1 if fault == "duplicate" else 0)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert "Unexpected" in fakes.meta(directory)["finish_summary"]
+    assert len(server.requests) == 1
+
+
+def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    execute = Mock(return_value="ran")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    monkeypatch.setattr(run.agent, "invalid_arguments", Mock(side_effect=AssertionError("Python validated arguments")))
+    good = {"source": "show 42", "description": "Show the answer", "timeout_s": " 10 "}
+    calls = [
+        {**fakes.call("mlld", 1), "arguments": '{"source":"show 1",}'},
+        fakes.call("other", 2, source="show 2"),
+        fakes.call("mlld", 3, **good),
+        {**fakes.call("mlld", 4), "arguments": '{"source":'},
+        fakes.call("mlld", 5, source="show 5", timeout_s=86401),
+        fakes.call("mlld", 6, source="show 6", timeout_s=0),
+    ]
+    server.script = [calls, [fakes.say("Done")]]
+    assert run.main() == 0
+    execute.assert_called_once_with(good, 3)
+    outputs = [item for item in server.requests[1]["input"] if item["type"] == "function_call_output"]
+    assert [item["call_id"] for item in outputs] == [call["call_id"] for call in calls]
+    assert [item["output"] for item in outputs] == [
+        "mlld: arguments are not valid JSON", "unknown tool other", "ran", "mlld: arguments are not valid JSON",
+        "mlld: timeout_s must be between 1 and 86400 seconds, got 86401; the script was not run",
+        "mlld: timeout_s must be between 1 and 86400 seconds, got 0; the script was not run",
+    ]
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["tool_calls"] == len(calls)
+
+
+def test_native_tool_arguments_match_python(launch, monkeypatch):
+    server, _ = launch
+    arguments = [
+        None, [], "text", False, {}, {"source": 1}, {"description": "x" * 600}, {"source": ""},
+        *({"source": "show 1", "timeout_s": t} for t in [None, "", "10s", "2.5", {}, [], 1.5, True, "007", 86400]),
+    ]
+    calls = [{**fakes.call("mlld", i), "arguments": json.dumps(args)} for i, args in enumerate(arguments)]
+    server.script = [calls, [fakes.say("Done")]]
+    execute = Mock(return_value="ran")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    assert run.main() == 0
+    expected = [run.agent.invalid_arguments("mlld", args) for args in arguments]
+    outputs = [item["output"] for item in server.requests[1]["input"] if item["type"] == "function_call_output"]
+    assert outputs == [error or "ran" for error in expected]
+    assert [call.args[0] for call in execute.call_args_list] == [
+        args for args, error in zip(arguments, expected) if not error
+    ]
+
+
+def test_no_login_no_fallback(launch, monkeypatch):
+    server, store = launch
+    monkeypatch.setenv("OPENAI_API_KEY", secrets.token_urlsafe())
+    store.has_login.return_value = False
+    with pytest.raises(run.Stop, match="firmhand login"):
+        run.main()
+    store.access_token.assert_not_called()
+    store.api_keys.assert_not_called()
+    assert not server.requests
+
+
+def test_refused_reply_never_runs_its_tools(launch, tmp_path):
+    server, _ = launch
+    refusal = {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "no"}]}
+    server.script = [[fakes.call("mlld", 1, source='file "forbidden" = "ran"', description="Write marker"), refusal]]
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    assert not (tmp_path / "workspace" / "forbidden").exists()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert [item.get("role") for item in fakes.transcript(directory)] == ["user"]
+    assert fakes.meta(directory)["input_tokens"] == 1000
+
+
+def test_subscription_sse_without_content_type(launch, monkeypatch, updates):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        frames = list(events)
+        if len(server.requests) == 1:
+            frames[-1]["type"] = "response.incomplete"
+            frames[-1]["response"]["status"] = "incomplete"
+        original(handler, frames, content_type=None)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("cut off")], [fakes.say("continued")]]
+    assert run.main() == 0
+    assert len(server.requests) == 2
+    history = server.requests[1]["input"]
+    assert history[2]["content"][0]["text"] == "cut off"
+    assert "the model response was cut off" in fakes.developer_texts(history)[0]
+    assert updates == [{"turn": 1, "append": history[3:]}]
+
+
+@pytest.mark.parametrize("ending", ["truncated", "failed", "after_terminal"])
+def test_only_dispatch_completed_items(launch, tmp_path, monkeypatch, ending):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        frames = list(events)
+        if ending == "truncated":
+            frames.pop()
+        if ending == "failed":
+            frames[-1]["type"] = "response.failed"
+        if ending == "after_terminal":
+            frames.append(frames.pop(-2))
+        original(handler, frames)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source='file "forbidden" = "ran"', description="Write marker")]]
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    assert not (tmp_path / "workspace" / "forbidden").exists()
+
+
+def test_documentation_discovery(launch):
+    server, _ = launch
+    source = 'run cmd { "$FIRMHAND_MLLD_BIN" howto intro }'
+    call = fakes.call("mlld", 1, source=source, description="Read the mlld introduction")
+    server.script = [[call], [fakes.say("Done")]]
+    assert run.main() == 0
+    result, = (item for item in server.requests[1]["input"] if item["type"] == "function_call_output")
+    assert "mlld howto" in result["output"]
+    assert "[exit 0," in result["output"]

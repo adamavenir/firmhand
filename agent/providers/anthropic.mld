@@ -1,5 +1,5 @@
 import { @event, @failure, @deployment, @inputText } from "./openai.mld"
-import { @mlldTool } from "./tools.mld"
+import { @mlldTool } from "../tools.mld"
 
 exe @part(block) = [
   if @block.type == "input_image" [

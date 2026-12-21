@@ -56,6 +56,21 @@ jobs:
         run: uv run --no-sync pytest -q tests/test_ci.py tests/test_release_workflows.py tests/test_brand_assets.py
       - name: Build wheel and source distribution
         run: uv build
+      - name: Verify installed agent resources and both entry points
+        run: |
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/wheel" uv sync --locked --no-install-project --python 3.10
+          uv pip install --python "$RUNNER_TEMP/wheel/bin/python" --no-deps dist/*.whl
+          "$RUNNER_TEMP/wheel/bin/firmhand" --help
+          "$RUNNER_TEMP/wheel/bin/python" -I -m firmhand --help
+          "$RUNNER_TEMP/wheel/bin/python" -I - <<'PY'
+          from pathlib import Path
+          from firmhand.host import AGENT_DIR
+
+          root = Path("agent")
+          for path in [root / "mlld-config.json", *root.rglob("*.mld")]:
+              installed = AGENT_DIR / path.relative_to(root)
+              assert installed.read_bytes() == path.read_bytes(), path
+          PY
 
   core:
     name: Core (${{ matrix.os }}, Python ${{ matrix.python }})

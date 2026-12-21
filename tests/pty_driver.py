@@ -1,4 +1,4 @@
-"""Run `firmhand` as a person does: its own process in a pseudo-terminal, so it takes the full screen. repl_driver
+"""Run the original Python UI: its own process in a pseudo-terminal, so it takes the full screen. repl_driver
 hands the UI a console and so never reaches that mode; what a terminal is left in afterwards only shows here."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ class Pty:
         master, slave = os.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
         self.master = master
-        self.proc = subprocess.Popen([sys.executable, "-m", "firmhand", *args], cwd=cwd, env=env, stdin=slave,
+        self.proc = subprocess.Popen([sys.executable, "-m", "firmhand.cli", *args], cwd=cwd, env=env, stdin=slave,
                                      stdout=slave, stderr=slave, start_new_session=True, close_fds=True)
         os.close(slave)
         self._buf = bytearray()

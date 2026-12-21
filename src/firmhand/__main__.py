@@ -1,5 +1,5 @@
 import sys
 
-from firmhand.cli import main
+from firmhand.host.driver import console
 
-sys.exit(main())
+sys.exit(console())

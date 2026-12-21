@@ -1,4 +1,4 @@
-import { @mlldTool } from "./tools.mld"
+import { @mlldTool } from "../tools.mld"
 import { @chatOptions } from "./chat_options.mld"
 import { @event, @failure, @deployment, @inputText, @messageText, @pick } from "./openai.mld"
 

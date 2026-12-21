@@ -1,6 +1,6 @@
 import { @anthropicBody, @assembleAnthropic } from "./anthropic.mld"
 import { @chatBody, @assembleChat } from "./chat.mld"
-import { @retryAfter, @transportFailure } from "./retry.mld"
+import { @retryAfter, @transportFailure } from "../retry.mld"
 import { @body, @assemble, @failure } from "./openai.mld"
 
 secret @api = { from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"] }

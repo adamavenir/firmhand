@@ -1,0 +1,361 @@
+import contextlib
+import json
+import os
+import secrets
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+import fakes
+import fake_providers as fake
+from firmhand.host import driver as run
+from .support import configure_api, history_events, replay_screen
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_api_key_responses(launch, tmp_path, monkeypatch, stream):
+    server, store = launch
+    store.has_login.return_value = False
+    configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1", stream=stream,
+                  max_output_tokens=1024)
+    server.script = [[fakes.say("Key response.")]]
+    assert run.main() == 0
+    assert server.paths == ["/v1/responses"]
+    body, = server.requests
+    assert body["max_output_tokens"] == 1024 and body["stream"] == stream
+    key = os.environ["FIXTURE_KEY"]
+    assert any(k.lower() == "authorization" and v == "Bearer " + key for k, v in server.headers[0].items())
+    assert all(key.encode() not in p.read_bytes() for p in (tmp_path / ".firmhand-next").rglob("*") if p.is_file())
+    store.access_token.assert_not_called()
+
+
+def test_cli_switch_preserves_context_and_accounting(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    blocks = [fake.thinking("Private thought", "private-signature"), fake.text("Checking"),
+              fake.tool_use("mlld", 1, source='show "portable-result"')]
+    with contextlib.closing(fake.FakeAnthropic([blocks, [fake.text("Finished.")]])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = fakes.meta(directory)
+    args = ["--resume", directory.name, "--provider", "openai-responses", "-p", "Continue"]
+    server.script = [[fakes.say("Switched")], [fakes.say("Still switched")]]
+    with pytest.raises(run.Stop, match="allow-account-change"):
+        run.main(args)
+    assert not server.requests and before == fakes.meta(directory)
+    assert run.main(args + ["--allow-account-change", "--model", "test-model", "--effort", "high"]) == 0
+    (directory / "transcript.json").unlink()
+    assert run.main(args) == 0
+    for request in server.requests:
+        assert request["model"] == "test-model" and request["reasoning"]["effort"] == "high"
+        items = request["input"]
+        call, = [i for i in items if i["type"] == "function_call"]
+        output, = [i for i in items if i["type"] == "function_call_output"]
+        assert output["call_id"] == call["call_id"] and "portable-result" in output["output"]
+        assert "Finished." in json.dumps(items) and "private-signature" not in json.dumps(items)
+        assert all(i.get("content") for i in items if i.get("role") == "assistant")
+    with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
+        original = history.replay((run.AGENT_DIR / "history.mld").read_text(), 2)
+    assert "private-signature" in json.dumps(original["items"])
+    after = fakes.meta(directory)
+    assert after["session_id"] == before["session_id"] and after["tool_calls"] == 1
+    assert after["model_calls"] == 4 and after["input_tokens"] > before["input_tokens"]
+
+
+def test_resume_effort_uses_checkpoint_model(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("Initial")], [fakes.say("Changed")]]
+    home = tmp_path / ".firmhand-next"
+    home.mkdir()
+    efforts = {run.session.DEFAULT_MODEL: "low medium", "other": "none high"}
+    (home / "models.json").write_text(json.dumps({"efforts": {"api.openai.com": efforts}}))
+    assert run.main(["--model", "other", "-p", "First"]) == 0
+    directory, = (home / "sessions").iterdir()
+    args = ["--resume", directory.name, "-p", "Next", "--effort"]
+    with pytest.raises(run.Stop, match="effort"):
+        run.main(args + ["medium"])
+    assert run.main(args + ["off"]) == 0
+    assert len(server.requests) == 2 and server.requests[-1]["reasoning"]["effort"] == "none"
+
+
+def test_model_transition_and_invalid_effort(launch, tmp_path, provider_call):
+    server, _ = launch
+    with pytest.raises(run.Stop, match="effort"):
+        run.main(["--model", "test-model", "--effort", "impossible", "-p", "No"])
+    assert not server.requests and not (tmp_path / ".firmhand-next" / "sessions").exists()
+    previous = {"model": "one", "effort": "high", "api_base": "not-a-route"}
+    for request, expected in [({"effort": "low"}, ("one", "low", False)), ({"model": "two"}, ("two", None, True))]:
+        plan = provider_call("transition", module="./settings.mld", previous=previous, requested=request,
+                             transfer=False)
+        assert plan == dict(zip(("model", "effort", "convert"), expected))
+    items = [{"type": "reasoning", "encrypted_content": "hidden"},
+             {"type": "message", "role": "assistant", "content": [], "vendor": {"anthropic": {"signature": "hidden"}}},
+             {"type": "function_call", "id": "hidden", "vendor": {"signature": "hidden"}, "name": "mlld",
+              "arguments": "{}", "call_id": "call-1"},
+             {"type": "function_call_output", "call_id": "call-1", "output": "ok"}]
+    portable = provider_call("portable", module="./transcript.mld", items=items)
+    assert len(portable) == 2 and portable[-1] == items[-1] and "hidden" not in json.dumps(portable)
+    raw = "abc|123" * 12
+    cfg = {"model": "claude-opus-4-8", "prompt": "example", "user": "example"}
+    body = provider_call("anthropicBody", module="./providers/anthropic.mld", cfg=cfg,
+                         items=[dict(it, call_id=raw) for it in portable])
+    call, result = body["messages"]
+    assert call["content"][0]["id"] == result["content"][0]["tool_use_id"] == run.providers._anthropic_id(raw, {})
+
+
+def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
+    server.script = [[fakes.say("First")], [fakes.say("Again")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    path = directory / "config.json"
+    saved = json.loads(path.read_text())
+    saved.update(api_base=server.url + "/unexpected", api_key_env="UNSET", auth="chatgpt")
+    path.write_text(json.dumps(saved))
+    monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue"])
+    assert run.main() == 0
+    monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
+    with pytest.raises(run.Stop, match="allow-account-change"):
+        run.main()
+    assert server.paths == ["/v1/responses"] * 2
+
+
+def test_chat_provider(launch, tmp_path, monkeypatch):
+    extra = {"extra_content": {"google": {"thought_signature": "sample"}}}
+    first = {"reasoning": "Working", "reasoning_details": [{"index": 0, "type": "text", "text": "Thinking"}],
+             "tool_calls": [("mlld", {"source": 'show "7"'}, extra), ("mlld", {"source": 'show "8"'})]}
+    with contextlib.closing(fake.FakeChat([first, ("json", {"content": "Done!"}), {"content": "Resumed!"}])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="gemini-3-pro")
+        assert run.main() == 0
+        assert api.paths == ["/chat/completions"] * 2
+        assert api.requests[0]["stream_options"] == {"include_usage": True}
+        assert api.requests[0]["tools"][0]["function"]["name"] == "mlld"
+        messages = api.requests[1]["messages"]
+        assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "tool", "user"]
+        assert messages[1]["content"].endswith("Compute a number.\n") and messages[-1]["content"]
+        assert messages[2]["reasoning_content"] == "Working"
+        assert messages[2]["reasoning_details"] == first["reasoning_details"]
+        assert messages[2]["tool_calls"][0]["extra_content"] == extra["extra_content"]
+        assert [m["tool_call_id"] for m in messages[3:5]] == ["call_0_0", "call_0_1"]
+        assert "7" in messages[3]["content"] and "8" in messages[4]["content"]
+        directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+        meta = fakes.meta(directory)
+        assert meta["cached_tokens"] == 1600 and meta["reasoning_tokens"] == 10
+        (directory / "transcript.json").unlink()
+        monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue"])
+        assert run.main() == 0
+        assert api.requests[-1]["messages"][2:5] == messages[2:5]
+
+
+def test_chat_gateway_fallback_without_key(launch, tmp_path, monkeypatch):
+    with contextlib.closing(fake.FakeChat([("error", 400, {"error": "stream_options"}), {"content": "OK"}])) as api:
+        home = tmp_path / ".firmhand-next"
+        home.mkdir()
+        cfg = dict(provider=run.providers.CHAT, api_base=api.url, auth="none", model="local", max_output_tokens=100)
+        (home / "config.json").write_text(json.dumps(cfg))
+        assert run.main() == 0
+        first, second = api.requests
+        assert first.pop("stream_options") and first == second and first["max_tokens"] == 100
+        assert all("authorization" not in h for h in api.headers)
+
+
+def test_chat_rejects_partial_calls_and_refusals(provider_call):
+    msg = {"tool_calls": [{"function": {"name": "mlld", "arguments": "{}"}}]}
+    for reason in ["length", "content_filter", None]:
+        body = {"choices": [{"message": msg, "finish_reason": reason}]}
+        result = provider_call("assembleChat", module="./providers/chat.mld", body=body)
+        assert result.get("refusal") or result["status"] == "interrupted"
+        assert not result.get("output")
+    chunks = [{"choices": [{"delta": msg}]}]
+    stream = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    assert provider_call("assembleChat", module="./providers/chat.mld", body=stream)["status"] == "interrupted"
+
+
+@pytest.mark.parametrize("host, model", [("api.mistral.ai", "mistral-large-4"), ("api.deepseek.com", "deepseek-v4"),
+                                         ("openrouter.ai", "anthropic/claude-opus-4-8")])
+def test_chat_wire_parity(provider_call, tmp_path, host, model):
+    reference = run.agent.Agent(tmp_path / "reference")
+    reference.cfg.update(provider=run.providers.CHAT, api_base=f"https://{host}/v1", model=model,
+                         reasoning_effort="high", max_output_tokens=123, request_extra={"temperature": 0.25})
+    reference.user, reference.prompt = "example", "Instructions"
+    reference.provider = run.providers.Chat()
+    call = {"id": "short", "type": "function", "function": {"name": "mlld", "arguments": "{}"}}
+    reference.items = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                       {"role": "tool", "tool_call_id": "short", "content": "OK"}, {"role": "user", "content": "Next"}]
+    expected = reference.provider.body(reference)
+    cfg = {"model": model, "user": reference.user, "prompt": reference.prompt, "effort": "high", "hostname": host,
+           "max_output_tokens": 123, "request_extra": {"temperature": 0.25}}
+    items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello"}]},
+             {"type": "function_call", "name": "mlld", "call_id": "short", "arguments": "{}"},
+             {"type": "function_call_output", "call_id": "short", "output": "OK"},
+             {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Next"}]}]
+    actual = provider_call("chatBody", module="./providers/chat.mld", cfg=cfg, items=items)
+    assert actual == expected
+
+
+def test_chat_effort_parity(provider_call):
+    for host, slug in [("openrouter.ai", "claude-opus"), ("api.deepseek.com", "deepseek-v4"),
+                       ("api.z.ai", "glm-5.3"), ("api.moonshot.ai", "kimi-k2.7"), ("api.groq.com", "gpt-oss"),
+                       ("generativelanguage.googleapis.com", "gemini-3"), ("api.mistral.ai", "mistral-medium-3"),
+                       ("api.qwencloud.com", "qwen4"), ("api.minimax.io", "minimax-m4"), ("local", "gpt-5")]:
+        for effort in ["off", "high"]:
+            actual = provider_call("effort", module="./providers/chat_options.mld", host=host, slug=slug, effort=effort)
+            assert actual == run.providers._chat_effort(effort, host, slug), (host, slug, effort)
+
+
+def test_anthropic_provider(launch, tmp_path, monkeypatch):
+    thought = fake.thinking("Consider the file", "sample-signature")
+    blocks = [thought, fake.text("Checking"), fake.tool_use("mlld", 1, source='show "hello"'),
+              fake.tool_use("mlld", 2, source='show "world"')]
+    with contextlib.closing(fake.FakeAnthropic([blocks, [fake.text("Finished.")], [fake.text("Resumed.")]])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        assert run.main() == 0
+        assert api.paths == ["/v1/messages"] * 2
+        assert all(h.get("x-api-key") == os.environ["FIXTURE_KEY"] and "authorization" not in h for h in api.headers)
+        first, second = api.requests
+        assert first["max_tokens"] == 128000 and first["thinking"]["type"] == "adaptive"
+        assert first["tools"][0]["input_schema"]["required"] == ["source", "description"]
+        messages = second["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "user", "system"]
+        assert messages[0]["content"][0]["text"].endswith("Compute a number.\n") and messages[-1]["content"]
+        assert messages[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert messages[1]["content"] == blocks
+        assert [b["tool_use_id"] for b in messages[2]["content"]] == [b["id"] for b in blocks[2:]]
+        assert "hello" in messages[2]["content"][0]["content"]
+        directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+        meta = fakes.meta(directory)
+        assert meta["input_tokens"] == 2000 and meta["output_tokens"] == 80
+        assert meta["cached_tokens"] == 1700 and meta["cache_write_tokens"] == 100
+        (directory / "transcript.json").unlink()
+        monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue"])
+        assert run.main() == 0
+        assert api.requests[-1]["messages"][1]["content"] == blocks
+
+
+@pytest.mark.parametrize("stop", ["cut", "max_tokens", "refusal"])
+def test_anthropic_no_unfinished_tool(launch, tmp_path, monkeypatch, stop):
+    blocks = [fake.tool_use("mlld", 1, source='show "forbidden"')]
+    entry = ("cut", blocks) if stop == "cut" else (blocks, stop)
+    execute = Mock(side_effect=AssertionError("ran a tool from an unfinished Claude response"))
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    with contextlib.closing(fake.FakeAnthropic([entry])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-haiku-4-5")
+        assert run.main() == 1 and len(api.requests) == 1
+        assert "thinking" not in api.requests[0] and api.requests[0]["max_tokens"] == 64000
+        execute.assert_not_called()
+
+
+def test_anthropic_json_and_images(provider_call):
+    module = "./providers/anthropic.mld"
+    redacted = {"type": "redacted_thinking", "data": "opaque"}
+    msg = {"content": [redacted, fake.text("Hello")], "stop_reason": "end_turn"}
+    reply = provider_call("assembleAnthropic", module=module, body=msg)
+    image = {"type": "input_image", "image_url": "data:image/png;base64,abcd"}
+    user = {"type": "message", "role": "user", "content": [image]}
+    cfg = dict(model="claude-sonnet-4-6", prompt="Hello", user="example", stream=False,
+               reasoning_effort="off", parallel_tool_calls=False)
+    body = provider_call("anthropicBody", module=module, cfg=cfg, items=[user, *reply["output"]])
+    assert body["messages"][1]["content"] == msg["content"]
+    assert body["messages"][0]["content"][0]["source"] == {"type": "base64", "media_type": "image/png", "data": "abcd"}
+    assert body["tool_choice"]["disable_parallel_tool_use"] and not body["stream"]
+    assert body["thinking"] == {"type": "disabled"} and "output_config" not in body
+
+
+def test_chat_split_reasoning_details(provider_call):
+    parts = [{"type": "reasoning.text", "index": 0, "text": text} for text in ["first", " second"]]
+    chunks = [{"choices": [{"delta": {"reasoning_details": [part]}}]} for part in parts]
+    chunks.append({"choices": [{"finish_reason": "stop", "delta": {"content": "OK"}}]})
+    stream = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    result = provider_call("assembleChat", module="./providers/chat.mld", body=stream)
+    assert result["output"][0]["vendor"]["reasoning_details"] == [{**parts[0], "text": "first second"}]
+
+
+def setup_sdk(tmp_path, monkeypatch, **options):
+    from firmhand.runtime import copilot
+
+    home = tmp_path / ".firmhand-next"
+    home.mkdir()
+    cfg = dict(provider="copilot", model="gpt-5", **options)
+    (home / "config.json").write_text(json.dumps(cfg))
+    bridge = Mock()
+    monkeypatch.setattr(copilot, "Bridge", Mock(return_value=bridge))
+    return bridge
+
+
+def test_copilot_provider(launch, tmp_path, monkeypatch):
+    server, store = launch
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    store.has_login.return_value = False
+    calls = []
+
+    def sdk(operation, body=None):
+        if operation == "status":
+            return {"authenticated": True, "login": "fixture-user"}
+        assert operation == "call"
+        calls.append(body)
+        msg = {"role": "assistant", "content": "Done."}
+        if len(calls) == 1:
+            fn = {"name": "mlld", "arguments": json.dumps({"source": 'show "echo"'})}
+            msg = {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "function": fn}]}
+        return {"model": "gpt-5", "status": "completed", "output": msg, "_provider_context_window": 12345,
+                "usage": {"input_tokens": 50, "output_tokens": 10}}
+
+    bridge.request.side_effect = sdk
+    assert run.main() == 0
+    assert not server.requests and len(calls) == 2
+    assert calls[0]["items"][0]["content"].endswith("Compute a number.\n")
+    assert calls[0]["expected_login"] == "fixture-user"
+    assert [t["name"] for t in calls[0]["tools"]] == ["mlld"]
+    assert calls[1]["items"][2]["tool_call_id"] == "one" and "echo" in calls[1]["items"][2]["content"]
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["copilot_window"] == {"model": "gpt-5", "limit": 12345} and meta["input_tokens"] == 100
+    assert "fixture-user" not in json.dumps(history_events(directory, conversation=True))
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    store.access_token.assert_not_called()
+    bridge.close.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["switch", "retry", "refusal"])
+def test_copilot_account_and_recovery(launch, tmp_path, monkeypatch, case):
+    from firmhand.runtime import copilot
+
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    calls = []
+    login = "first"
+
+    def sdk(operation, body=None):
+        nonlocal login
+        if operation == "status":
+            return {"authenticated": True, "login": login}
+        calls.append(body)
+        if case == "retry" and len(calls) == 1:
+            raise copilot.CopilotError("untrusted detail", 503)
+        if case == "retry":
+            return {"status": "completed", "output": {"content": "OK"}, "model": "gpt-5", "usage": {}}
+        login = "second"
+        fn = {"name": "mlld", "arguments": json.dumps({"source": 'show "test"'})}
+        reply = {"status": "completed", "usage": {}, "output": {"tool_calls": [{"id": "id", "function": fn}]}}
+        if case == "refusal":
+            reply["refusal"] = {"type": "content_filter"}
+        return reply
+
+    bridge.request.side_effect = sdk
+    runner = Mock(return_value="result")
+    monkeypatch.setattr(run.Driver, "tool_mlld", runner)
+    assert run.main() == (0 if case == "retry" else 1)
+    assert len(calls) == (2 if case == "retry" else 1) and calls[0] == calls[-1]
+    assert runner.call_count == (1 if case == "switch" else 0)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert all(b"untrusted detail" not in p.read_bytes() for p in directory.rglob("*") if p.is_file())
+    if case == "switch":
+        assert "account changed" in fakes.meta(directory)["finish_summary"]
+
+
+def test_copilot_rejects_custom_destination(launch, tmp_path, monkeypatch):
+    bridge = setup_sdk(tmp_path, monkeypatch, api_base=launch[0].url)
+    with pytest.raises(run.Stop, match="official SDK"):
+        run.main()
+    bridge.request.assert_not_called()

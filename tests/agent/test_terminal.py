@@ -1,0 +1,401 @@
+import io
+import json
+import sys
+import time
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+import fakes
+from firmhand.host import driver as run
+from .support import history_events, terminal_client
+
+
+def test_console_defaults_to_next_tui(launch, monkeypatch):
+    server, store = launch
+    from firmhand.host import terminal as terminal_ui
+
+    assert (run.AGENT_DIR / "agent.mld").is_file()
+    monkeypatch.setattr(sys, "argv", ["firmhand"])
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    screen = Mock()
+    screen.prompt.return_value = None
+    screen.switch = None
+    terminal = Mock()
+    terminal.return_value.__enter__ = Mock(return_value=screen)
+    terminal.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(terminal_ui, "Terminal", terminal)
+    assert run.console() == 0
+    screen.prompt.assert_called_once_with()
+    assert not server.requests
+    store.access_token.assert_not_called()
+
+
+def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host import terminal as terminal_ui
+
+    class Output(DummyOutput):
+        columns = 100
+
+        def get_size(self):
+            return Size(rows=24, columns=self.columns)
+
+    out = Output()
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=out),
+          terminal_ui.Terminal(list, provider="anthropic") as client):
+        def frame(needle):
+            def ready():
+                screen = client.app.renderer.last_rendered_screen
+                if screen is None or client.log.width != out.columns:
+                    return False
+                rows = cells(screen)
+                return rows[-2] == "─" * out.columns and any(needle in row for row in rows)
+
+            def cells(screen):
+                return ["".join(screen.data_buffer[y][x].char for x in range(out.columns)).rstrip()
+                        for y in range(24)]
+
+            wait_until(ready, timeout=3, what=needle)
+            screen = client.app.renderer.last_rendered_screen
+            rows = cells(screen)
+            assert rows[-2] == rows[-4] == "─" * out.columns
+            assert screen.get_cursor_position(client.editor.input_window).y == 21
+            assert client.model.split()[0] in rows[-1]
+            return rows
+
+        assert "Ask anything" in frame("Ask anything")[-3]
+        assert any("anthropic" in row for row in frame("anthropic"))
+        keys.send_text("Explore.\r")
+        wait_until(lambda: not client.messages.empty(), timeout=3)
+        assert client.prompt() == run.Message("Explore.")
+        client.event("script", {"id": "one", "title": "Check files", "source": "show 123"})
+        keys.send_text("draft in progress\r")
+        wait_until(lambda: client.queued == ["draft in progress"], timeout=3)
+        keys.send_text("\x1b[A")
+        wait_until(lambda: not client.queued, timeout=3)
+        assert not client.steering()
+        rows = frame("› draft in progress")
+        assert "Running" in "\n".join(rows) and "Check files" in "\n".join(rows)
+        out.columns = 49
+        client.app.invalidate()
+        assert frame("Check files")[-3] == "› draft in progress"
+        client.event("outcome", {"id": "one", "output": "123", "failed": False})
+        out.columns = 100
+        client.event("retry", {"wait_s": 45, "status": 429, "attempt": 1, "max_retries": 5, "layer": "stream"})
+        rows = frame("Retrying in")
+        assert any("HTTP 429" in line and "stream retry 1/5" in line for line in rows)
+        assert any("Check files" in line for line in rows) and rows[-3] == "› draft in progress"
+        client.event("usage", {"turn": 2, "input_tokens": 1000, "output_tokens": 1})
+        assert client.renderer.retrying is None
+        client.messages.put(None)
+        client.prompt("**All done.**")
+        out.columns = 100
+        client.app.invalidate()
+        rows = frame("Worked for")
+        assert rows[-3] == "› draft in progress" and "Running" not in "\n".join(rows)
+        assert any("├─ All done." in row for row in rows)
+        assert sum("Check files" in row for row in rows) == 1
+
+
+def test_tui_interrupt_retry_after_tool(launch, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def throttle(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 429, {}, {"Retry-After": "45"})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", throttle)
+    server.script = [[fakes.call("mlld", 1, source="show 33", description="Get number")], [], [fakes.say("Stopped.")]]
+    # Disable per-letter color changes so the raw PTY can synchronize with the countdown.
+    setup = "from firmhand import ui; ui.shimmer = lambda text, *args: [('', text)]"
+    with terminal_client(setup=setup) as (send, expect):
+        send(b"Begin.\r")
+        expect(b"Get number")
+        expect(b"429")
+        send(b"\x03")
+        expect(b"Interrupted.")
+        assert len(server.requests) == 2
+        send(b"Stop here.\r")
+        expect(b"Stopped.")
+        assert len(server.requests) == 3
+        assert server.requests[-1]["input"][-1]["content"][0]["text"] == "Stop here."
+
+
+def test_tui_chat_editing_and_rendering(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.say("**First** answer.\x1b]52;c;bogus\x07")], [fakes.say("Second answer.")]]
+    send(b"Delete this\x03First line\x1b\rsecond line\r")
+    output = expect(b"answer.")
+    assert b"start: model=" not in output
+    assert b"**First**" not in output and b"First" in output
+    assert b"bogus" not in output + expect(b"Worked for")
+    assert "First line\nsecond line" in server.requests[0]["input"][-1]["content"][0]["text"]
+    assert "Delete this" not in json.dumps(server.requests[0])
+    send(b"\x1b[200~Next\nquestion\x1b[201~\r")
+    expect(b"Second answer.")
+    assert server.requests[1]["input"][-1]["content"][0]["text"] == "Next\nquestion"
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_tui_during_tool(launch, screen, interrupt):
+    server, _ = launch
+    send, expect = screen
+    delay = 30 if interrupt else 1
+    first = f"run cmd {{ touch started }}\nrun cmd {{ sleep {delay} }}\nrun cmd {{ touch finished }}"
+    server.script = [[fakes.say("Checking."), fakes.call("mlld", 1, source=first, description="Check status"),
+                      fakes.call("mlld", 2, source="run cmd { touch unexpected }")], [fakes.say("Redirected.")]]
+    send(b"Start.\r")
+    expect(b"Checking.")
+    expect(b"Check status")
+    deadline = time.monotonic() + 5
+    while not Path("started").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert Path("started").exists()
+    if interrupt:
+        send(b"Discard.\r\x03")
+        expect(b"Pending messages discarded")
+        assert len(server.requests) == 1
+    send(b"Explain instead.\r")
+    expect(b"Redirected.")
+    assert Path("finished").exists() != interrupt
+    assert not Path("unexpected").exists()
+    assert len(server.requests) == 2
+    context = server.requests[1]["input"]
+    assert context[-1]["content"][0]["text"] == "Explain instead."
+    assert "Discard." not in json.dumps(context)
+    assert "Not started" in json.dumps(context)
+
+
+def test_tui_requires_terminal(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["firmhand", "--tui"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("Hello\n"))
+    with pytest.raises(SystemExit) as error:
+        run.main()
+    assert error.value.code == 2
+    assert "use --chat" in capsys.readouterr().err
+
+
+def test_tui_exit_without_message(launch, tmp_path):
+    server, store = launch
+    with terminal_client():
+        pass
+    assert not server.requests
+    store.access_token.assert_not_called()
+    assert not (tmp_path / ".firmhand-next" / "sessions").exists()
+
+
+def test_tui_resume_from_tape(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("Previous answer.")], [fakes.say("Resumed.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    with terminal_client("--resume", directory.name) as (send, expect):
+        send(b"Continue.\r")
+        assert b"resumed at turn" not in expect(b"Resumed.")
+    assert len(server.requests) == 2
+    assert "Previous answer." in json.dumps(server.requests[1]["input"])
+    assert server.requests[0]["prompt_cache_key"] == server.requests[1]["prompt_cache_key"]
+    assert fakes.meta(directory)["turn"] == 2
+
+
+def test_tui_history_separate_from_context(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("Removed message.")], [fakes.say("Retained message.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    transcript = directory / "transcript.json"
+    transcript.write_text('{"items": []}')
+    monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Fresh start."])
+    assert run.main() == 0
+    transcript.unlink()
+    before = history_events(directory)
+    meta = fakes.meta(directory)
+    with terminal_client("--resume", directory.name) as (send, expect):
+        output = expect(b"End of saved history")
+        assert b"Removed message." in output and b"Retained message." in output
+        assert b"Working context updated" in output and b"<environment>" not in output
+        send(b"/export edits.md\r")
+        expect(b"edits.md")
+        body = Path("edits.md").read_text()
+        assert body.index("Removed message.") < body.index("Retained message.")
+        assert "Working context updated" in body
+        send(b"/context\r")
+        current = expect(b"Retained message.")
+        assert b"Removed message." not in current
+        send(b"\x1b")
+        expect(b"Removed message.")
+    assert not transcript.exists()
+    assert fakes.meta(directory) == meta
+    assert history_events(directory) == before
+    assert len(server.requests) == 2
+
+
+def test_tui_context_preview_never_sent(launch, screen, tmp_path):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.say("Initial reply.")], [fakes.say("Resumed.")]]
+    send(b"First.\r")
+    expect(b"Initial reply.")
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    edited = [{"type": "message", "role": "user", "content": "Replacement."}]
+    (directory / "transcript.json").write_text(json.dumps({"items": edited}))
+    send(b"/context\r")
+    output = expect(b"Replacement.")
+    assert b"Pending transcript edit" in output
+    assert len(server.requests) == 1
+    send(b"Continue.\r")
+    expect(b"Resumed.")
+    assert len(server.requests) == 2
+    assert server.requests[-1]["input"][:-1] == edited
+    prompts = [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"]
+    assert len(prompts) == 2 and prompts[-1] == "Continue."
+
+
+def test_tui_context_does_not_steer(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.call("mlld", 1, description="Wait for input", source="run cmd { sleep 1 }"),
+                      fakes.call("mlld", 2, source="run cmd { touch second }")], [fakes.say("Both ran.")]]
+    send(b"Start.\r")
+    expect(b"Wait for input")
+    send(b"/context\r")
+    expect(b"closing")
+    send(b"/context\r")
+    expect(b"Both ran.")
+    assert Path("second").exists()
+    assert len(server.requests) == 2
+    prompts = [item for item in server.requests[-1]["input"] if item.get("role") == "user"]
+    assert len(prompts) == 1 and prompts[0]["content"][0]["text"].endswith("Start.\n")
+
+
+def test_context_never_dumps_tool_or_provider_payloads():
+    from firmhand.host.terminal import context_line
+
+    items = [{"type": "function_call_output", "output": "hidden result"},
+             {"type": "reasoning", "encrypted_content": "opaque"},
+             {"type": "function_call", "arguments": "hidden source"},
+             {"type": "message", "role": "user", "content": [{"type": "input_image", "image_url": "data:..."}]}]
+    assert [context_line(i)[1] for i in items] == ["[result hidden]", "[reasoning hidden]", "[call]", "[image]"]
+
+
+def test_tui_editor_preferences_and_appearance(launch, tmp_path, monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.key_binding.vi_state import InputMode
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host import terminal as terminal_ui
+
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand-next"))
+    monkeypatch.setattr(terminal_ui.style, "_asked", ["dark"])
+    monkeypatch.setattr(terminal_ui.tui, "mouse_capture", [True])
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          terminal_ui.Terminal(list) as client):
+        editor = client.editor
+        keys.send_text("/theme\r")
+        wait_until(lambda: client.picker_kind == "/theme", timeout=3)
+        keys.send_text("\x1b[B\r")
+        wait_until(lambda: client.theme_setting == "dark", timeout=3)
+        keys.send_text("/theme light\r")
+        wait_until(lambda: client.palette == terminal_ui.style.PALETTES["light"], timeout=3)
+        keys.send_text("\x1b[?997;1nkeep")
+        wait_until(lambda: editor.buffer.text == "keep", timeout=3)
+        assert client.renderer.theme == "light"
+        keys.send_text("\x03/theme auto\r")
+        wait_until(lambda: client.terminal_theme.auto, timeout=3)
+        keys.send_text("draft\x1b[?997;1n stays")
+        wait_until(lambda: client.renderer.theme == "dark" and editor.buffer.text == "draft stays", timeout=3)
+        keys.send_text("\x03/mouse\r")
+        wait_until(lambda: not client.app.mouse_support(), timeout=3)
+        keys.send_text("/vim\r")
+        wait_until(lambda: editor.vim, timeout=3)
+        keys.send_text("hello world\x1b")
+        wait_until(lambda: client.app.vi_state.input_mode == InputMode.NAVIGATION, timeout=3)
+        keys.send_text("0xxA!")
+        wait_until(lambda: editor.buffer.text == "llo world!", timeout=3)
+        keys.send_text("\x03/thinking\r")
+        wait_until(lambda: client.picker_kind == "/thinking", timeout=3)
+        keys.send_text("\x1b[B\r")
+        wait_until(lambda: client.renderer.thinking == "full", timeout=3)
+        assert client.messages.empty()
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        restored = terminal_ui.Terminal(list)
+        assert restored.editor.vim and not restored.app.mouse_support()
+        assert restored.renderer.thinking == "full" and restored.theme_setting == "auto"
+        restored._preference("/vim", "off")
+        restored._preference("/mouse", "on")
+        assert not restored.editor.vim and restored.app.mouse_support()
+        restored._preference("/theme", "light")
+        restored._preference("/theme", "invalid")
+        restored._preference("/thinking", "invalid")
+        assert terminal_ui.session.load_settings() == {
+            "editor_mode": "emacs", "theme": "light", "show_thinking": "full", "mouse": True,
+        }
+    assert not launch[0].requests
+
+
+def test_tui_summary_display_live_and_resumed(launch, tmp_path):
+    from repl_driver import wait_until
+
+    server, _ = launch
+    step = {"type": "reasoning", "id": "extra", "encrypted_content": "opaqueExample",
+            "summary": [{"type": "summary_text", "text": "**Overview**\n\nPublic summary."}],
+            "content": [{"type": "reasoning_text", "text": "unrelatedPayload"}]}
+    server.script = [[step, fakes.say("First answer.")], [step, fakes.say("Another answer.")]]
+    with terminal_client() as (send, expect):
+        send(b"First.\r")
+        assert b"Public summary" not in expect(b"First answer.")
+        send(b"/thinking full\r")
+        expect(b"Reasoning summaries: full")
+        send(b"Second.\r")
+        visible = expect(b"Another answer.")
+        assert b"Public summary" in visible and b"opaqueExample" not in visible and b"unrelatedPayload" not in visible
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    (directory / "transcript.mld").write_text('bail "untrusted namesake"')
+    before = history_events(directory)
+    with terminal_client("--resume", directory.name) as (send, expect):
+        visible = expect(b"End of saved history")
+        assert b"Public summary" in visible and b"unrelatedPayload" not in visible and b"opaqueExample" not in visible
+        send(b"/export answers.md\r")
+        expect(b"answers.m")
+        output = Path("answers.md")
+        wait_until(lambda: output.exists() and "Another answer." in output.read_text(), timeout=5)
+        assert "Public summary" not in output.read_text()
+        send(b"/thinking off\r")
+        expect(b": off")
+        settings = tmp_path / ".firmhand-next" / "config.json"
+        wait_until(lambda: json.loads(settings.read_text())["show_thinking"] == "off", timeout=3)
+    with terminal_client("--resume", directory.name) as (_, expect):
+        assert b"Public summary" not in expect(b"End of saved history")
+    assert history_events(directory) == before
+    assert len(server.requests) == 2 and all(r["reasoning"]["summary"] == "auto" for r in server.requests)
+    assert "/thinking" not in json.dumps(server.requests)
+
+
+def test_display_summary_fields_only(provider_call):
+    output = [
+        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Public"}, {"text": "other"}]},
+        {"type": "reasoning", "encrypted_content": "opaque"},
+        {"role": "assistant", "type": "message", "vendor": {"anthropic": {"type": "thinking", "thinking": "Claude",
+                                                                         "signature": "signed"}}},
+        {"role": "assistant", "type": "message", "vendor": {"anthropic": {"type": "redacted_thinking",
+                                                                         "data": "opaque"}}},
+        {"role": "assistant", "type": "message", "vendor": {"reasoning_content": "Chat"}},
+        {"role": "assistant", "type": "message", "vendor": {"reasoning_details": [
+            {"type": "reasoning.encrypted", "data": "opaque"}, {"type": "reasoning.summary", "summary": "Gateway"}]}},
+        {"type": "function_call", "vendor": {"reasoning": "tool metadata"}},
+    ]
+    summaries = provider_call("summaries", module="./transcript.mld", output=output)
+    assert summaries == ["Public", "Claude", "Chat", "Gateway"]

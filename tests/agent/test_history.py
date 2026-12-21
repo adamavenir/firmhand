@@ -1,0 +1,301 @@
+import contextlib
+import json
+import os
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+import fakes
+from firmhand.host import driver as run
+from .support import history_events, replay_screen
+
+
+def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 401, {"error": "expired"})
+        original(handler, events)
+
+    def tool(self, args, number):
+        if self.host.meta["turn"] == 2:
+            (self.host.h / "transcript.json").write_text('{"items": []}')
+            return "remaining result"
+        return "earlier result"
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("First"), fakes.call("mlld", 1, source="show 1")], [],
+                     [fakes.call("mlld", 2, source="show 2")], [fakes.say("Last")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert not (tmp_path / "workspace" / ".llm" / "tapes" / "history").exists()
+    assert "earlier result" not in json.dumps(server.requests[-1]["input"])
+    assert "earlier result" not in json.dumps(fakes.transcript(directory))
+    events = history_events(directory, conversation=True)
+    assert [e["type"] for e in events] == ["message", "assistant_turn", "tool_call", "tool_result",
+                                          "assistant_turn", "tool_call", "tool_result", "assistant_turn"]
+    assert events[0]["payload"]["text"].endswith("Compute a number.\n")
+    assert events[1]["payload"]["tool_use_ids"] == ["call_mlld_1"]
+    assert json.loads(events[1]["payload"]["message"])[0]["encrypted_content"] == "enc0"
+    assert events[2]["payload"]["args"] == {"source": "show 1"}
+    assert events[3]["payload"]["raw_value"]["data"] == "earlier result"
+    checkpoints = [e["payload"]["data"] for e in history_events(directory) if e["type"] == "firmhand.context"]
+    assert [c["turn"] for c in checkpoints] == [1, 2, 3]
+    assert ["replace" in c for c in checkpoints] == [False, True, False]
+    assert checkpoints[-1]["usage"]["totals"]["model_calls"] == 3
+    data = replay_screen(directory)
+    assert data["items"] == fakes.transcript(directory)
+    rows = data["timeline"]
+    assert rows[0]["kind"] == "user" and rows[0]["text"].endswith("Compute a number.\n")
+    assert rows[1:] == [
+        {"kind": "assistant", "text": "First"},
+        {"kind": "script", "id": "call_mlld_1", "title": "Run mlld script", "source": "show 1"},
+        {"kind": "outcome", "id": "call_mlld_1", "failed": False, "output": "earlier result"},
+        {"kind": "script", "id": "call_mlld_2", "title": "Run mlld script", "source": "show 2"},
+        {"kind": "outcome", "id": "call_mlld_2", "failed": False, "output": "remaining result"},
+        {"kind": "transcript_edit", "turn": 2},
+        {"kind": "assistant", "text": "Last"},
+    ]
+
+
+def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
+    # Only the installed module can construct records, even with a same-named file in the session.
+    (tmp_path / "recording.mld").write_text('bail "not trusted"')
+    writes = []
+    tool = run.mlldlive.HostSession.TOOL
+    output = [{"type": "reasoning", "summary": []}, {"text": 'café\n"hello"', "extra": None}]
+    batch = {"turn": 3, "usage": {"cost": None}, "calls": ["id"],
+             "reply": {"status": "incomplete", "output": output}}
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        monkeypatch.setattr(history, "record", writes.append)
+        history.user("hello")
+        history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
+        history.call({"result": {"call_id": "id"}})
+        history.result({"call_id": "id", "output": "rejected"}, True, {"untrusted": True})
+        history.checkpoint(batch, [], [], "account")
+        history.result({"call_id": "other", "output": ""}, False, {})
+    user, (assistant, intent), call, failure, end, success = writes
+    assert user == [{"kind": "user", "conversation": "main", "text": "hello"}]
+    assert json.loads(assistant.pop("message")) == output
+    assert assistant == {"kind": "assistant", "conversation": "main", "model": "fallback",
+                         "toolUseIds": ["id"], "stopReason": "incomplete"}
+    data = {"turn": 3, "usage": batch["usage"], "account_tag": "account", "notes": []}
+    assert intent == {"kind": "event", "type": "firmhand.batch", "data": {**data, "ids": ["id"], "output_count": 2}}
+    assert call == [{"kind": "tool_call", "tool": tool, "toolUseId": "id", "args": {}}]
+    assert failure == [{"kind": "tool_result", "tool": tool, "toolUseId": "id", "labels": [".untrusted"],
+                        "outcome": "failed", "error": "rejected"}]
+    assert end == [{"kind": "event", "type": "firmhand.context", "data": {**data, "replace": []}}]
+    assert success == [{"kind": "tool_result", "tool": tool, "toolUseId": "other", "labels": [], "value": ""}]
+
+
+@pytest.mark.parametrize("with_tool", [True, False])
+def test_invalid_checkpoint_rolls_back_assistant(launch, tmp_path, monkeypatch, with_tool):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1") if with_tool else fakes.say("Done.")]]
+    execute = Mock(side_effect=AssertionError("ran before checkpoint"))
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    request = run.History.request
+
+    def reject(self, method, **params):
+        if method == "tape:record" and params["records"][0]["kind"] == "assistant":
+            reply, checkpoint = params["records"]
+            assert reply["kind"] == "assistant"
+            assert checkpoint["type"] == ("firmhand.batch" if with_tool else "firmhand.context")
+            checkpoint["kind"] = "invalid"
+        return request(self, method, **params)
+
+    monkeypatch.setattr(run.History, "request", reject)
+    assert run.main() == 1
+    execute.assert_not_called()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert not any(e["type"] == "assistant_turn" for e in history_events(directory))
+    assert "tape:record" in fakes.meta(directory)["finish_summary"]
+
+
+def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    record = run.History.record
+    execute = Mock(side_effect=AssertionError("ran a tool after a failed tape write"))
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+
+    def fail(self, records):
+        if records[0]["kind"] == "tool_call":
+            raise run.HistoryError("Cannot write history")
+        record(self, records)
+
+    monkeypatch.setattr(run.History, "record", fail)
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    execute.assert_not_called()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["finish_summary"] == "Cannot write history"
+    assert history_events(directory)[-1]["type"] == "session_end"
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, monkeypatch, edit):
+    server, _ = launch
+    request = run.History.request
+    functions = []
+
+    def check(self, method, **params):
+        if method == "call":
+            assert params["noEffects"] is True
+            assert "private example output" not in json.dumps(params["args"])
+            if Path(params["module"]).name == "recording.mld":
+                functions.append(params["function"])
+        return request(self, method, **params)
+
+    monkeypatch.setattr(run.History, "request", check)
+
+    def tool(self, args, number):
+        self.tool_security = {"secret": True} if edit else {"labels": [".secret"]}
+        if edit:
+            (self.host.h / "transcript.json").write_text('{"items": []}')
+        return "private example output"
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert functions == ["userRecord", "checkpoint", "callRecord", "resultRecord", "checkpoint", "checkpoint"]
+    events = history_events(directory)
+    for items in (server.requests[1]["input"], fakes.transcript(directory)):
+        assert "private example output" not in json.dumps(items)
+        assert [i["output"] for i in items if i.get("type") == "function_call_output"] == ["[withheld: secret]"]
+    assert "private example output" not in json.dumps(events)
+    assert "private example output" not in json.dumps(replay_screen(directory))
+    assert ".secret" in next(e["payload"]["asserted_labels"] for e in events if e["type"] == "tool_result")
+    assert all(b"private example output" not in p.read_bytes() for p in (directory / ".llm").rglob("*") if p.is_file())
+
+
+def test_live_edit_cannot_restore_withheld_output(launch, tmp_path, monkeypatch, updates):
+    server, _ = launch
+    request = run.History.request
+    merges = []
+
+    def check(self, method, **params):
+        if method == "call":
+            assert "restored marker" not in json.dumps(params)
+            if params["function"] == "mergeEdit":
+                merges.append(params["args"])
+        return request(self, method, **params)
+
+    def tool(self, args, number):
+        if self.host.meta["turn"] == 1:
+            self.tool_security = {"secret": True}
+            return "protected result"
+        context = fakes.transcript(self.host.h)
+        output, = (item for item in context if item.get("type") == "function_call_output")
+        output["output"] = "restored marker"
+        (self.host.h / "transcript.json").write_text(json.dumps(context))
+        return "second result"
+
+    monkeypatch.setattr(run.History, "request", check)
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", i, source="show 1")] for i in (1, 2)] + [[fakes.say("Done.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert len(merges) == 1 and merges[0]["tail"][-1]["output"] == "second result"
+    for context in (updates[1]["replace"], server.requests[-1]["input"], fakes.transcript(directory),
+                    replay_screen(directory)["items"]):
+        outputs = [item["output"] for item in context if item.get("type") == "function_call_output"]
+        assert outputs == ["[withheld: secret]", "second result"]
+    assert "restored marker" not in json.dumps(history_events(directory))
+
+
+def test_transcript_note_and_snapshot_parity(launch, tmp_path):
+    provider = run.providers.Responses()
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        def plan(**changes):
+            args = dict(edited=False, pending=False, roles=[None, "assistant"], notices=["first", "second"],
+                        status="[harness] status", empty=False)
+            return history.finish_turn(**{**args, **changes})
+
+        warning = provider.note("first\nsecond")
+        notes = [warning, provider.note("[harness] status")]
+        assert plan() == {"notes": notes, "replace": False, "snapshot": False}
+        assert plan(pending=True) == {"notes": notes, "replace": False, "snapshot": True}
+        assert plan(edited=True) == plan(roles=["user"]) == {"notes": notes, "replace": True, "snapshot": True}
+        assert plan(empty=True)["notes"] == [warning]
+        assert plan(empty=True, notices=[])["notes"] == []
+
+
+def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    snapshots = []
+    accept = run.Driver.accept
+
+    def remember(self, batch):
+        result = accept(self, batch)
+        snapshots.append(fakes.transcript(self.host.h))
+        return result
+
+    def tool(self, args, number):
+        if self.host.meta["turn"] == 2:
+            (self.host.h / "transcript.json").write_text('{"items": []}')
+        return "completed script"
+
+    monkeypatch.setattr(run.Driver, "accept", remember)
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    server.script = [[fakes.call("other", 1), fakes.call("mlld", 2, source="show 1")],
+                     [fakes.call("mlld", 3, source="show 2")], [fakes.say("Done.")]]
+    assert run.main() == 0
+    capsys.readouterr()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    store.reset_mock()
+    store.has_login.return_value = False
+    argv = ["firmhand", "--history", directory.name]
+    for turn in (1, 2, 3, None):
+        monkeypatch.setattr(sys, "argv", argv + (["--turn", str(turn)] if turn else []))
+        assert run.main() == 0
+        assert json.loads(capsys.readouterr().out) == {"turn": turn or 3, "items": snapshots[(turn or 3) - 1]}
+    monkeypatch.setattr(sys, "argv", argv + ["--turn", "4"])
+    with pytest.raises(run.HistoryError, match="No matching"):
+        run.main()
+    assert not (directory / "transcript.json").exists()
+    assert len(server.requests) == 3
+    store.has_login.assert_not_called()
+    store.access_token.assert_not_called()
+
+
+def test_history_rejects_corrupt_tape_and_ignores_unfinished_turn(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.call("other", 1)], [fakes.say("Interrupted.")]]
+    checkpoint = run.History.checkpoint
+
+    def interrupted(self, batch, *args, **kwargs):
+        if batch["turn"] == 2:
+            raise run.HistoryError("interrupted")
+        checkpoint(self, batch, *args, **kwargs)
+
+    monkeypatch.setattr(run.History, "checkpoint", interrupted)
+    assert run.main() == 1
+    capsys.readouterr()
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    monkeypatch.setattr(sys, "argv", ["firmhand", "--history", directory.name])
+    assert run.main() == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["turn"] == 1 and "Interrupted." not in json.dumps(output)
+    tape, = (directory / ".llm" / "tapes" / "history").glob("*.tape.jsonl")
+    original = tape.read_bytes()
+    damaged = original.replace(b"Compute a number.", b"Something else.")
+    assert original != damaged
+    tape.write_bytes(damaged)
+    with pytest.raises(run.HistoryError):
+        run.main()
+    assert not capsys.readouterr().out
+
+
+def test_history_only_accepts_local_session_ids(launch, monkeypatch):
+    for value in ("..", ".", "", "old/session", "/tmp", "../20261218-150758-abcdef"):
+        monkeypatch.setattr(sys, "argv", ["firmhand", "--history", value])
+        with pytest.raises(run.Stop, match="Unknown session"):
+            run.main()

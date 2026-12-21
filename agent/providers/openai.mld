@@ -1,5 +1,5 @@
-import { @retryAfter, @transportFailure } from "./retry.mld"
-import { @mlldTool } from "./tools.mld"
+import { @retryAfter, @transportFailure } from "../retry.mld"
+import { @mlldTool } from "../tools.mld"
 
 >> The subscription endpoint requires streaming, even when the client buffers it.
 secret @subscription = {
