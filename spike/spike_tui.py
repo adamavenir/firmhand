@@ -8,21 +8,18 @@ import queue
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
 
-from prompt_toolkit.application import Application
 from prompt_toolkit.filters import Condition
-from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import Dimension, DynamicContainer, HSplit, Layout, Window
+from prompt_toolkit.layout import DynamicContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
-from prompt_toolkit.widgets import TextArea
-from rich.console import Console
+from rich.console import Console, Group
 from rich.text import Text
 
-from firmhand import session, style, tui, ui
-from firmhand.runtime import agent
+from firmhand import __version__, brand, inputs, session, style, tui, ui
+from firmhand.runtime import agent, providers
 
 
 def clean(value):
@@ -80,8 +77,9 @@ def context_line(item):
 class ToolEntry(ui.Deferred):
     """A scrollback block that keeps its expansion state across redraws and terminal resizes."""
 
-    def __init__(self, number, block, data, replay):
+    def __init__(self, console, number, block, data, replay):
         super().__init__(self.render)
+        self.console = console
         self.number, self.block = number, block
         self.call_id = data["id"]
         self.title = " ".join(clean(data["title"]).split()) or "Run mlld script"
@@ -97,7 +95,7 @@ class ToolEntry(ui.Deferred):
 
     def render(self):
         arrow = "▾" if self.expanded else "▸"
-        text = Text.assemble((f"  {arrow} {self.number}  ", "accent"), self.title)
+        text = Text.assemble((f"{arrow} {self.number}  ", "accent"), self.title)
         if self.status:
             text.append("  · " + self.status, style="err" if self.status == "failed" else "dim")
         if self.expanded:
@@ -106,7 +104,121 @@ class ToolEntry(ui.Deferred):
             if self.output is not None:
                 text.append("\n    Result\n", style="dim")
                 text.append("    " + self.output.replace("\n", "\n    "))
-        return text
+        return ui.gutter(self.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
+
+
+class Composer(tui.InputArea):
+    """The shared editor stays open across submissions, including while a script is running."""
+
+    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "ctrl+v", "alt+p", "esc esc", "ctrl+r")]
+    commands = {"/sessions": "switch conversations", "/new": "start a new conversation",
+                "/fork": "branch at a completed turn", "/rename": "name this conversation",
+                "/context": "view the working transcript", "/tool": "toggle the latest script or /tool N"}
+
+    def __init__(self, host):
+        super().__init__(host, commands=self.commands, files=inputs.FileIndex(Path.cwd()), history=InMemoryHistory(),
+                         style=style.pt_style(host.palette), log=host.log)
+        self.buffer.read_only = Condition(lambda: bool(host.loading or host.picker or host.switch))
+
+    def _pane(self, log):
+        chat, preview = log.window(), self.host.preview.window()
+        picker = Window(FormattedTextControl(self.host._picker))
+        return DynamicContainer(lambda: picker if self.host.picker else preview if self.host.viewing else chat)
+
+    def _animate(self):
+        # A session switch disposes of this editor. Never retain the previous chat in a redraw thread.
+        while not self.host.closed.wait(1 / 30 if self.host.busy else 0.1):
+            if self.host.busy:
+                self.app.invalidate()
+
+    def shell_mode(self):
+        return False
+
+    def _hints(self):
+        if self.host.viewing and not self.finding:
+            return [("class:dim", "Esc back · snapshot frozen until closing")]
+        if self.host.busy and not self.finding:
+            return [("class:dim", "Enter steers · Ctrl-C stops")]
+        return super()._hints()
+
+    def _submit(self):
+        host, buf = self.host, self.buffer
+        text = buf.text.strip()
+        if not text or self.finding or host.loading or host.switch or host.picker:
+            return
+        command = text.split(maxsplit=1)[0]
+        buf.reset(append_to_history=command not in self.commands)
+        self._text_changed()
+        if command in ("/sessions", "/new", "/fork", "/rename"):
+            host._navigate(*text.split())
+        elif text == "/context":
+            host._toggle_context()
+        elif command == "/tool":
+            host._toggle_tool(text.removeprefix("/tool").strip())
+        else:
+            host.viewing = False
+            host.waiting = False
+            host.messages.put(text)
+            host.log.bottom()
+
+    def _bindings(self):
+        keys = super()._bindings()
+        host = self.host
+        picking = Condition(lambda: bool(host.picker))
+        typing = Condition(lambda: not self.finding)
+
+        @keys.add("up", filter=picking)
+        @keys.add("down", filter=picking)
+        def select(event):
+            delta = -1 if event.key_sequence[0].key == "up" else 1
+            host.selected = (host.selected + delta) % len(host.picker)
+
+        @keys.add("enter", filter=picking)
+        def open_session(event):
+            target = host.picker[host.selected]["id"]
+            host.picker = []
+            if target != host.session_id:
+                host.switch = ("resume", target)
+                host.messages.put(None)
+
+        @keys.add("c-c", filter=picking)
+        @keys.add("escape", filter=typing)
+        def back(event):
+            if host.picker or host.viewing:
+                host.picker = []
+                host.viewing = False
+            elif self.menu_visible() or self.help:
+                self.menu_closed, self.help = True, False
+            elif host.busy:
+                host.interrupt()
+            elif self.buffer.text:
+                self.clear_input()
+
+        # The original bindings return a modal action by exiting the application. This host stays live.
+        @keys.add("c-r", filter=typing)
+        def recall(event):
+            self.buffer.history_backward()
+
+        @keys.add("escape", "p", filter=typing)
+        @keys.add("escape", "P", filter=typing)
+        def model(event):
+            self.flash("This client uses the configured ChatGPT model.")
+
+        return keys
+
+
+class Inbox(queue.Queue):
+    """The editor can reclaim a steering message only until the launcher takes it."""
+
+    def pending(self):
+        with self.mutex:
+            return [text for text in self.queue if isinstance(text, str)]
+
+    def take_back(self):
+        with self.mutex:
+            if self.queue and isinstance(self.queue[-1], str):
+                return self.queue.pop()
+            return None
 
 
 class Terminal:
@@ -120,45 +232,90 @@ class Terminal:
         self.switch = None
         # The terminal can receive input before the main thread enters its first prompt.
         self.waiting = not resuming
-        palette = style.PALETTES[style.detect()]
-        self.syntax = style.syntax_theme(palette)
+        theme = style.detect()
+        self.palette = palette = style.PALETTES[theme]
         self.log = tui.ScreenLog()
         options = dict(force_terminal=True, theme=style.rich_theme(palette), markup=False, highlight=False, emoji=False)
         self.console = Console(file=self.log, **options)
         self.working = None
-        self.viewing = False
+        self._viewing = False
         self.preview = tui.ScreenLog()
         self.context = Console(file=self.preview, **options)
         self.context_log = tui.LogConsole(self.context, self.preview)
         self.scrollback = tui.LogConsole(self.console, self.log)
         self.tools = []
-        self.messages = queue.SimpleQueue()
+        self.renderer = ui.Renderer(self.console, live=True, theme=theme)
+        self.renderer.logc = self.scrollback
+        self.messages = Inbox()
         self.directory = None
-        self.model = self.usage = ""
-        self.activity = ""
+        self.model, self.usage = "ChatGPT", ""
+        self.level = self.window = None
+        if not resuming:
+            cfg = session.new_config(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES})
+            self.configure(cfg["model"], cfg.get("reasoning_effort"), cfg.get("context_window"))
+        self.busy = self.stopping = False
+        self.turn_t0 = 0.0
         self.ready = threading.Event()
+        self.closed = threading.Event()
         self.error = None
         self.thread = threading.Thread(target=self._run, name="terminal")
-        self.editor = TextArea(prompt=FormattedText([("class:accent.bold", " › ")]),
-                               read_only=Condition(lambda: bool(self.loading or self.picker or self.switch)),
-                               height=Dimension(min=1, max=7), dont_extend_height=True, history=InMemoryHistory())
-        bar = Window(FormattedTextControl(self._status), height=1, style="class:band")
-        hints = Window(FormattedTextControl(self._hints), height=1, style="class:dim")
-        chat, preview = self.log.window(), self.preview.window()
-        picker = Window(FormattedTextControl(self._picker))
-        pane = DynamicContainer(lambda: picker if self.picker else preview if self.viewing else chat)
-        layout = Layout(HSplit([pane, bar, self.editor, hints]), focused_element=self.editor)
-        self.app = Application(layout=layout, style=style.pt_style(palette), key_bindings=self._bindings(),
-                               full_screen=True, erase_when_done=True)
+        self.editor = Composer(self)
+        self.app = self.editor.app
         self.log.on_change = self.app.invalidate
-        self.console.print(Text.assemble(("Firmhand", "accent.bold"), ("  ·  mlld  ·  ", "dim"),
-                                         clean(ui.short_path(Path.cwd()))))
+        self.preview.on_copy = self.log.on_copy
+        self.banner = ui.Deferred(self._welcome)
+        self.console.print(self.banner, overflow="ellipsis", no_wrap=True)
+        self.renderer.printed = True
 
-    def _status(self):
-        queued = self.messages.qsize()
-        waiting = f"{queued} pending" if queued and self.activity else ""
-        parts = [self.activity or "Ready", waiting, self.model, self.usage, self.session_id]
-        return [("class:bold", " " + "  ·  ".join(x for x in parts if x))]
+    def _welcome(self):
+        drawn = not self.console.options.ascii_only and self.console.width >= brand.WIDTH + 24
+        room = max(1, self.console.width - (brand.WIDTH + 6 if drawn else 3))
+        where = clean(ui.short_path(Path.cwd()))
+        if tui.get_cwidth(where) > room:
+            where = "…" + tui.cells(where, tui.get_cwidth(where) - room + 1, tui.get_cwidth(where))
+        lines = [Text(tui.fit(self.model + " · ChatGPT · mlld", room), style="dim"), Text(where, style="dim")]
+        return Group(*brand.banner(self.palette, __version__, lines, drawn=drawn))
+
+    def configure(self, model, effort, window):
+        self.model = clean(model) + (" · " + clean(effort) if effort else "")
+        self.window = window
+
+    @property
+    def viewing(self):
+        return self._viewing
+
+    @viewing.setter
+    def viewing(self, value):
+        self._viewing = value
+        self.editor.log = self.preview if value else self.log
+
+    @property
+    def queued(self):
+        return self.messages.pending()
+
+    def take_back(self):
+        return self.messages.take_back()
+
+    def activity(self):
+        return self.renderer.activity(self.turn_t0, self.stopping, [clean(text) for text in self.queued])
+
+    def footer_parts(self):
+        return self.model, self.level, self.usage
+
+    def on_paste(self, data):
+        return data
+
+    def paste_image(self):
+        self.editor.flash("Image paste is not available in this client.")
+
+    def expand_last(self):
+        if not self.picker:
+            self._toggle_tool()
+
+    def interrupt(self):
+        if not self.stopping:
+            self.stopping = True
+            os.kill(os.getpid(), signal.SIGINT)
 
     def _picker(self):
         size = self.app.output.get_size()
@@ -172,17 +329,6 @@ class Terminal:
             rows.append((title or row["id"], detail))
         return tui.picker_body("Workspace sessions", rows, list(range(len(rows))), self.selected, size.columns,
                                height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
-
-    def _hints(self):
-        if self.picker:
-            return " /new fresh chat  ·  /fork [turn] branch  ·  /rename TITLE name this chat"
-        if self.viewing:
-            return " Esc back to chat  ·  PgUp/PgDn scroll  ·  Snapshot frozen until closing"
-        if self.activity:
-            return " Enter steer  ·  Ctrl-C interrupt  ·  Ctrl-O latest tool  ·  /tool N"
-        if self.tools:
-            return " Enter send  ·  Ctrl-O latest tool  ·  /tool N  ·  /context  ·  /sessions  ·  Ctrl-D quit"
-        return " Enter send  ·  Esc Enter newline  ·  ↑ history  ·  /context  ·  /sessions  ·  Ctrl-D quit"
 
     def _navigate(self, command, *args):
         self.viewing = False
@@ -224,93 +370,6 @@ class Terminal:
             self.switch = ("new", None)
         self.messages.put(None)
 
-    def _bindings(self):
-        keys = KeyBindings()
-
-        picking = Condition(lambda: bool(self.picker))
-
-        @keys.add("up", filter=picking)
-        @keys.add("down", filter=picking)
-        def select(event):
-            delta = -1 if event.key_sequence[0].key == "up" else 1
-            self.selected = (self.selected + delta) % len(self.picker)
-
-        @keys.add("enter")
-        def submit(event):
-            buf = event.current_buffer
-            text = buf.text.strip()
-            if self.loading or self.switch:
-                return
-            if self.picker:
-                target = self.picker[self.selected]["id"]
-                self.picker = []
-                if target != self.session_id:
-                    self.switch = ("resume", target)
-                    self.messages.put(None)
-            elif text and text.split(maxsplit=1)[0] in ("/sessions", "/new", "/fork", "/rename"):
-                buf.reset()
-                self._navigate(*text.split())
-            elif text == "/context":
-                buf.reset()
-                self._toggle_context()
-            elif text == "/tool" or text.startswith("/tool "):
-                buf.reset()
-                self._toggle_tool(text.removeprefix("/tool").strip())
-            elif text:
-                self.viewing = False
-                self.waiting = False
-                self.messages.put(text)
-                buf.reset(append_to_history=True)
-                self.log.bottom()
-
-        @keys.add("c-o")
-        def latest(event):
-            if not self.picker:
-                self._toggle_tool()
-
-        @keys.add("escape")
-        def back(event):
-            self.picker = []
-            self.viewing = False
-
-        @keys.add("escape", "enter")
-        def newline(event):
-            event.current_buffer.insert_text(chr(10))
-
-        @keys.add("c-c")
-        def interrupt(event):
-            if self.picker:
-                self.picker = []
-            elif self.activity:
-                # Keep the launcher's existing deferred interrupt around tape writes.
-                os.kill(os.getpid(), signal.SIGINT)
-            else:
-                event.current_buffer.reset()
-
-        @keys.add("c-d")
-        def quit_or_delete(event):
-            if event.current_buffer.text:
-                event.current_buffer.delete()
-            elif not self.activity:
-                event.app.exit()
-
-        @keys.add("pageup")
-        def older(event):
-            log = self.preview if self.viewing else self.log
-            log.scroll(log.page)
-
-        @keys.add("pagedown")
-        def newer(event):
-            log = self.preview if self.viewing else self.log
-            log.scroll(-log.page)
-
-        @keys.add("end")
-        def bottom(event):
-            (self.preview if self.viewing else self.log).bottom()
-            event.current_buffer.cursor_right(count=len(event.current_buffer.text))
-
-        return keys
-
     def _run(self):
         # The agent must stay on the main thread for SIGINT. Only the editor reads the tty.
         try:
@@ -320,6 +379,7 @@ class Terminal:
         except Exception as exc:
             self.error = exc
         finally:
+            self.closed.set()
             self.ready.set()
             self.messages.put(None)
 
@@ -335,6 +395,12 @@ class Terminal:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._stop)
         self.thread.join()
+        # InputArea holds the alternate screen across prompts; only the outer host should release it.
+        out = self.app.output
+        out.quit_alternate_screen()
+        out.enable_autowrap()
+        out.show_cursor()
+        out.flush()
         if self.session_id and not self.switch:
             print(f"Session: {self.session_id}", file=sys.stderr)
 
@@ -354,9 +420,10 @@ class Terminal:
         self.app.invalidate()
 
     def _message(self, text, user=False):
-        mark = Text("› " if user else "● ", style="accent.bold" if user else "dim")
-        body = Text(clean(text)) if user else ui.Md(clean(text), self.syntax)
-        self.console.print(ui.Deferred(lambda: ui.gutter(self.console, mark, body)))
+        if user:
+            self.renderer.user(clean(text))
+        else:
+            self.renderer.reply(clean(text))
 
     def _toggle_tool(self, target=""):
         self.viewing = False
@@ -379,13 +446,18 @@ class Terminal:
         # Dispatch is serial. A skipped call has a result but no script; never attach it to a previous one.
         with self.scrollback.lock:
             if kind == "script":
-                entry = ToolEntry(len(self.tools) + 1, self.scrollback.mark(), data, replay)
-                self.console.print(entry)
+                self.renderer.gap("tool")
+                entry = ToolEntry(self.console, len(self.tools) + 1, self.scrollback.mark(), data, replay)
+                if not replay:
+                    self.renderer.tool = ("mlld", {"source": entry.title})
+                    self.renderer.phase_t0 = time.time()
+                self.console.print(entry, no_wrap=True, crop=False)
                 self.tools.append(entry)
                 return
             entry = self.tools[-1] if self.tools else None
             if entry and entry.call_id == data["id"] and entry.output is None:
                 entry.finish(data)
+                self.renderer.tool = None
             elif data["output"].startswith("Not started:"):
                 self.console.print("    Script not started", style="warn")
             else:
@@ -413,7 +485,7 @@ class Terminal:
         if restored.get("recovery"):
             # A recovered batch has no durable fork point until the next submission.
             self.turn -= 1
-        self.console.print("  End of saved history", style="dim")
+        self.renderer.close_turn(Text("End of saved history", style="dim"))
         return self.prompt()
 
     def _toggle_context(self):
@@ -435,7 +507,14 @@ class Terminal:
     def prompt(self, answer=None):
         if answer:
             self._message(answer)
-        self.activity = ""
+        if self.busy:
+            if answer:
+                elapsed = tui.duration(time.time() - self.turn_t0)
+                self.renderer.close_turn(Text(f"Worked for {elapsed}", style="dim"))
+            else:
+                self.renderer.interrupted()
+        self.renderer.tool = None
+        self.busy = self.stopping = False
         self.waiting = True
         self.app.invalidate()
         text = self.messages.get()
@@ -450,7 +529,9 @@ class Terminal:
             text = self.messages.get()
         self.waiting = False
         if text is not None:
-            self.activity = "Working"
+            self.turn_t0 = time.time()
+            self.renderer("model_call", {})
+            self.busy = True
             self._message(text, user=True)
         return text
 
@@ -476,14 +557,15 @@ class Terminal:
         if kind == "working":
             self.working = data
         elif kind == "session":
-            self.model = clean(data["model"])
-            self.usage = f"turn {data['turn']}" if data["turn"] else ""
+            self.configure(data["model"], data.get("effort"), data.get("window"))
+            self.banner.changed()
         elif kind == "usage":
             self.turn = data["turn"]
+            if self.window:
+                self.level = min(1.0, (data.get("last_context_tokens") or 0) / self.window)
             self.usage = (f"turn {data['turn']}  ·  {ui.kfmt(data['input_tokens'])} in  "
                           f"{ui.kfmt(data['output_tokens'])} out")
         elif kind in ("script", "outcome"):
-            self.activity = "Running script" if kind == "script" else "Working"
             self._tool_event(kind, data)
         elif kind == "skipped":
             self.console.print("    Not started: " + data["reason"], style="warn")
@@ -492,10 +574,10 @@ class Terminal:
         elif kind == "steered":
             self._message(data["text"], user=True)
         elif kind == "notice":
-            self.console.print(clean(data["text"]), style="warn")
+            self.renderer.notice(clean(data["text"]), "warn")
         elif kind == "transcript_edit":
             turn = f" · turn {data['turn']}" if "turn" in data else ""
-            self.console.print("  Working context updated" + turn, style="dim")
+            self.renderer.notice("Working context updated" + turn)
         else:
             return
         self.app.invalidate()

@@ -23,7 +23,7 @@ uv run firmhand --resume SESSION
 ```
 
 `uv run firmhand` defaults to `--tui`, which requires a POSIX terminal. It uses the same persistent mlld chat, steering,
-login checks and tape as `--chat`. `--resume SESSION` shows the conversation from the verified tape before the first prompt.
+login checks and tape as `--chat`. `--resume SESSION` shows the verified history before the first prompt.
 Scrollback keeps earlier messages and script descriptions even when a context edit removed them. A marker identifies the
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
@@ -52,7 +52,10 @@ any pending edits. It is not the full provider request. Calls, results, reasonin
 Esc returns to scrollback. Open `/context` again for a new snapshot. This command is local to the TUI: it never
 steers a batch or sends a message. In `--chat` and `-p` the same text remains an ordinary prompt.
 
-- Enter sends a message, or steers at the next tool boundary while busy. Esc then Enter inserts a newline.
+- Enter sends a message, or steers at the next tool boundary while busy. Up on an empty draft takes back a
+  pending message until the agent reads it. Esc then Enter or Ctrl-J inserts a newline.
+- Type `/` for local commands, `@` to complete a workspace path, or `?` on an empty draft for shortcuts.
+- Ctrl-F searches scrollback. Ctrl-G opens the draft in your editor. Esc stops the current turn while busy.
 - Paste multiple lines as one draft in terminals supporting bracketed paste. Up recalls earlier prompts.
 - PgUp/PgDn scroll through messages. End returns to the latest message.
 - Ctrl-C clears an idle draft or interrupts work. Pending messages are discarded on interruption; send a fresh

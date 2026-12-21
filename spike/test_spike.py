@@ -1869,7 +1869,7 @@ def terminal_client(*args, setup=""):
                 return seen
 
             try:
-                expect(b"Enter send")
+                expect(b"? for shortcuts")
                 yield tty.write, expect
                 tty.write(b"\x04")
                 assert proc.wait(timeout=5) == 0
@@ -1885,6 +1885,68 @@ def screen(launch):
         yield client
 
 
+def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    import spike_tui
+
+    class Output(DummyOutput):
+        columns = 100
+
+        def get_size(self):
+            return Size(rows=24, columns=self.columns)
+
+    out = Output()
+    with create_pipe_input() as keys, create_app_session(input=keys, output=out), spike_tui.Terminal(list) as client:
+        def frame(needle):
+            def ready():
+                screen = client.app.renderer.last_rendered_screen
+                if screen is None or client.log.width != out.columns:
+                    return False
+                rows = cells(screen)
+                return rows[-2] == "─" * out.columns and any(needle in row for row in rows)
+
+            def cells(screen):
+                return ["".join(screen.data_buffer[y][x].char for x in range(out.columns)).rstrip()
+                        for y in range(24)]
+
+            wait_until(ready, timeout=3, what=needle)
+            screen = client.app.renderer.last_rendered_screen
+            rows = cells(screen)
+            assert rows[-2] == rows[-4] == "─" * out.columns
+            assert screen.get_cursor_position(client.editor.input_window).y == 21
+            assert client.model.split()[0] in rows[-1]
+            return rows
+
+        assert "Ask anything" in frame("Ask anything")[-3]
+        keys.send_text("Explore.\r")
+        wait_until(lambda: not client.messages.empty(), timeout=3)
+        assert client.prompt() == "Explore."
+        client.event("script", {"id": "one", "title": "Check files", "source": "show 123"})
+        keys.send_text("draft in progress\r")
+        wait_until(lambda: client.queued == ["draft in progress"], timeout=3)
+        keys.send_text("\x1b[A")
+        wait_until(lambda: not client.queued, timeout=3)
+        assert not client.steering()
+        rows = frame("› draft in progress")
+        assert "Running" in "\n".join(rows) and "Check files" in "\n".join(rows)
+        out.columns = 49
+        client.app.invalidate()
+        assert frame("Check files")[-3] == "› draft in progress"
+        client.event("outcome", {"id": "one", "output": "123", "failed": False})
+        client.messages.put(None)
+        client.prompt("**All done.**")
+        out.columns = 100
+        client.app.invalidate()
+        rows = frame("Worked for")
+        assert rows[-3] == "› draft in progress" and "Running" not in "\n".join(rows)
+        assert any("├─ All done." in row for row in rows)
+        assert sum("Check files" in row for row in rows) == 1
+
+
 def test_tui_chat_editing_and_rendering(launch, screen):
     server, _ = launch
     send, expect = screen
@@ -1893,7 +1955,7 @@ def test_tui_chat_editing_and_rendering(launch, screen):
     output = expect(b"answer.")
     assert b"start: model=" not in output
     assert b"**First**" not in output and b"First" in output
-    assert b"bogus" not in output + expect(b"Ctrl-D quit")
+    assert b"bogus" not in output + expect(b"Worked for")
     assert "First line\nsecond line" in server.requests[0]["input"][-1]["content"][0]["text"]
     assert "Delete this" not in json.dumps(server.requests[0])
     send(b"\x1b[200~Next\nquestion\x1b[201~\r")
@@ -2107,7 +2169,7 @@ def test_tool_entry_collapses_after_resize(monkeypatch):
     from prompt_toolkit.output import DummyOutput
     import spike_tui
 
-    monkeypatch.setattr(spike_tui.style, "detect", lambda: "dark")
+    monkeypatch.setattr(spike_tui.style, "detect", lambda *args: "dark")
     with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
         screen = spike_tui.Terminal(list)
 
@@ -2170,7 +2232,9 @@ def test_tui_fork_turn(launch, tmp_path):
         expect(b"Second response.")
         parent, = root.iterdir()
         send(b"/fork 3\r")
-        expect(b"Choose /fork 1 through /fork 2")
+        # The renderer can leave the existing space between the two fragments in place.
+        expect(b"Choose /fork 1")
+        expect(b"through /fork 2")
         send(b"/fork 1\r")
         expect(b"End of saved history")
         send(b"New direction.\r")

@@ -55,7 +55,8 @@ class Spike(agent.Agent):
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
         resumed = super().start()
         hooks.attach(self, self.h, Path.cwd())
-        self.observe("session", model=self.cfg["model"], turn=self.meta["turn"])
+        self.observe("session", model=self.cfg["model"], turn=self.meta["turn"],
+                     effort=self.cfg.get("reasoning_effort"), window=self.cfg.get("context_window"))
         return resumed
 
     def account_tag(self, history):
@@ -84,6 +85,8 @@ class Spike(agent.Agent):
             recovery = restored.get("recovery")
             if self.resume_prompt:
                 # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
+                self.observe("session", model=self.cfg["model"], turn=restored["turn"],
+                             effort=self.cfg.get("reasoning_effort"), window=self.cfg.get("context_window"))
                 self.show_context(restored["items"], meta, recovery["tail_count"] if recovery else 0)
                 self.followup = self.resume_prompt(restored)
                 if self.followup is None:

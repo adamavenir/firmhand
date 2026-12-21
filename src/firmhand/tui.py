@@ -737,6 +737,8 @@ class InputBuffer(Buffer):
 class InputArea:
     """One Application, run once per message: `read()` returns the text when Enter sends it."""
 
+    shortcuts = SHORTCUTS
+
     def __init__(self, host: Host, *, commands: dict[str, str], files: Any, history: History, style: Any,
                  needs_arg: set[str] = frozenset(), input: Any = None, output: Any = None,
                  log: "ScreenLog | None" = None, vim: bool = False) -> None:
@@ -759,8 +761,8 @@ class InputArea:
         self.bar_origin = (0, 12)                          # where the footer's bar is: (column, cells)
         self.bar_kind = "wide"                             # meter.KINDS
         self.log = log
-        self.app = Application(layout=Layout(self._layout() if log is None else HSplit([log.window(), self._layout()]),
-                                             focused_element=self.input_window),
+        layout = self._layout() if log is None else HSplit([self._pane(log), self._layout()])
+        self.app = Application(layout=Layout(layout, focused_element=self.input_window),
                                key_bindings=self._bindings(), style=style, erase_when_done=log is None,
                                full_screen=log is not None, refresh_interval=0.12, input=input, output=output,
                                mouse_support=Condition(lambda: log is not None and mouse_capture[0]),
@@ -775,6 +777,9 @@ class InputArea:
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
         threading.Thread(target=self._animate, daemon=True).start()
+
+    def _pane(self, log: ScreenLog) -> Any:
+        return log.window()
 
     def _animate(self) -> None:
         """While the model works the activity line's light moves: redraw it often enough to look smooth."""
@@ -1267,8 +1272,9 @@ class InputArea:
                 return [("class:placeholder", "Write to the model; it reads this before its next step")]
             return [("class:placeholder", "Ask anything · / commands · @ files")]
 
-        control = BufferControl(buffer=self.buffer, input_processors=[ConditionalProcessor(
-            AfterInput(placeholder), filter=Condition(lambda: not self.buffer.text)), ShellMark()])
+        control = BufferControl(buffer=self.buffer, input_processors=[
+            ConditionalProcessor(AfterInput(placeholder), filter=Condition(lambda: not self.buffer.text)),
+            ConditionalProcessor(ShellMark(), filter=Condition(self.shell_mode))])
         self.input_window = Window(control, height=Dimension(min=1, max=12), wrap_lines=True,
                                    get_line_prefix=prefix, dont_extend_height=True)
         self.find_window = Window(BufferControl(buffer=self.find), height=1,
@@ -1325,17 +1331,17 @@ class InputArea:
     def _help(self) -> Fragments:
         """The shortcuts in as many columns as fit, each key in its own column so the eye can run down them."""
         width = self._width()
-        key_w = max(get_cwidth(k) for k, _ in SHORTCUTS) + 1
-        what_w = max(get_cwidth(w) for _, w in SHORTCUTS) + 1
+        key_w = max(get_cwidth(k) for k, _ in self.shortcuts) + 1
+        what_w = max(get_cwidth(w) for _, w in self.shortcuts) + 1
         cols = max(1, min(3, (width - 1) // (2 + key_w + what_w)))
-        rows = -(-len(SHORTCUTS) // cols)
+        rows = -(-len(self.shortcuts) // cols)
         lines: list[Fragments] = []
         for r in range(rows):                                   # filled down the columns: related keys stay together
             line: Fragments = []
             for c in range(cols):
                 i = c * rows + r
-                if i < len(SHORTCUTS):
-                    key, what = SHORTCUTS[i]
+                if i < len(self.shortcuts):
+                    key, what = self.shortcuts[i]
                     line += [("class:key", "  " + pad(key, key_w)), ("class:dim", pad(what, what_w))]
             lines.append(line)
         available = max(2, _rows(self.app) - 5 - (2 if self.host.busy else 0))

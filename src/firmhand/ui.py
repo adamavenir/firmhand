@@ -613,6 +613,47 @@ class Renderer:
         return (self.c.get_style("accent").render(frame, color_system=system) + " "
                 + self.c.get_style("dim").render(words, color_system=system))
 
+    def activity(self, turn_t0: float, stopping: bool, queued: list[str]) -> tui.Fragments:
+        """While the model works: a dot that breathes in the accent; what the model is doing (the reasoning
+        step by its title, writing, running a command) with a band of light running along it; how long the turn
+        has taken, how much has streamed and the key that stops it (here, since a narrow footer has no room for
+        it). Under it the command that is running, with its own clock, and the messages waiting for the model's
+        next step."""
+        r, p, now, width = self, self.p, time.time(), self.c.width
+        pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi / meter.BREATH)
+        out: tui.Fragments = [(f"fg:{meter.tint(p['dim'], p['accent'], 0.35 + 0.65 * pulse)}", " " + DOT + " ")]
+        parts = [tui.duration(now - turn_t0)]
+        tokens = round(r.stream_chars / 4)
+        if tokens:
+            parts.append(f"↓ {kfmt(tokens).lower()} tokens")
+        if not stopping:
+            parts.append("esc to interrupt")
+        doing = "Stopping" if stopping else r.doing()
+        while len(parts) > 1 and tui.get_cwidth(doing) + len("  " + " · ".join(parts)) + 5 > width:
+            parts.pop()                                   # what is being done comes before the key and the count
+        tail = "  " + " · ".join(parts)
+        doing = tui.fit(doing, max(width - len(tail) - 6, 12))
+        out += shimmer(doing if doing.endswith("…") else doing + "…", now, p, r.theme)
+        out.append(("class:dim", tail))
+        tool, started = r.tool, r.phase_t0
+        if tool and tool[0] == "mlld":
+            clock = " · " + tui.duration(now - started)
+            first = (str(tool[1].get("source", "")).strip().splitlines() or [""])[0]
+            out += [("class:rule", "\n" + PIPE + "  "), ("class:shell", "$ "),
+                    ("", tui.fit(first, max(width - 8 - len(clock), 12))), ("class:dim", clock)]
+            # the tail of what it has written so far (ctrl+o shows all of it, above)
+            for line in [] if r.expanded and self.logc is not None else r.live_tail(TAIL_LINES):
+                out += [("class:rule", "\n" + PIPE + "    "),
+                        ("class:dim", tui.fit(plain_line(line), max(width - 8, 12)))]
+        for n, text in enumerate(queued):
+            first = text.splitlines()[0] if text else ""
+            note = " · at the next step"
+            if n == len(queued) - 1 and tui.get_cwidth(first) + len(note) + 26 <= width:   # only where it fits
+                note += " · ↑ takes it back"
+            out += [("class:rule", "\n" + PIPE + "  "), ("class:accent", "↳ "),
+                    ("class:dim", tui.fit(first, max(width - 8 - len(note), 12)) + note)]
+        return out
+
     def doing(self) -> str:
         """What the model is doing right now, for the activity line: the reasoning step under way by its title,
         else writing, running a command, or thinking. A call tried again counts down to its next attempt and says
@@ -1395,45 +1436,7 @@ class Interactive:
 
     # ---- what the input area shows ---------------------------------------------------------------------------------- #
     def activity(self) -> tui.Fragments:
-        """While the model works: a dot that breathes in the accent; what the model is doing (the reasoning
-        step by its title, writing, running a command) with a band of light running along it; how long the turn
-        has taken, how much has streamed and the key that stops it (here, since a narrow footer has no room for
-        it). Under it the command that is running, with its own clock, and the messages waiting for the model's
-        next step."""
-        r, p, now, width = self.renderer, self.renderer.p, time.time(), self.c.width
-        pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi / meter.BREATH)
-        out: tui.Fragments = [(f"fg:{meter.tint(p['dim'], p['accent'], 0.35 + 0.65 * pulse)}", " " + DOT + " ")]
-        parts = [tui.duration(now - self.turn_t0)]
-        tokens = round(r.stream_chars / 4)
-        if tokens:
-            parts.append(f"↓ {kfmt(tokens).lower()} tokens")
-        if not self.stopping:
-            parts.append("esc to interrupt")
-        doing = "Stopping" if self.stopping else r.doing()
-        while len(parts) > 1 and tui.get_cwidth(doing) + len("  " + " · ".join(parts)) + 5 > width:
-            parts.pop()                                   # what is being done comes before the key and the count
-        tail = "  " + " · ".join(parts)
-        doing = tui.fit(doing, max(width - len(tail) - 6, 12))
-        out += shimmer(doing if doing.endswith("…") else doing + "…", now, p, r.theme)
-        out.append(("class:dim", tail))
-        tool, started = r.tool, r.phase_t0
-        if tool and tool[0] == "mlld":
-            clock = " · " + tui.duration(now - started)
-            first = (str(tool[1].get("source", "")).strip().splitlines() or [""])[0]
-            out += [("class:rule", "\n" + PIPE + "  "), ("class:shell", "$ "),
-                    ("", tui.fit(first, max(width - 8 - len(clock), 12))), ("class:dim", clock)]
-            # the tail of what it has written so far (ctrl+o shows all of it, above)
-            for line in [] if r.expanded and self.logc is not None else r.live_tail(TAIL_LINES):
-                out += [("class:rule", "\n" + PIPE + "    "),
-                        ("class:dim", tui.fit(plain_line(line), max(width - 8, 12)))]
-        for n, text in enumerate(self.queued):
-            first = text.splitlines()[0] if text else ""
-            note = " · at the next step"
-            if n == len(self.queued) - 1 and tui.get_cwidth(first) + len(note) + 26 <= width:   # only where it fits
-                note += " · ↑ takes it back"
-            out += [("class:rule", "\n" + PIPE + "  "), ("class:accent", "↳ "),
-                    ("class:dim", tui.fit(first, max(width - 8 - len(note), 12)) + note)]
-        return out
+        return self.renderer.activity(self.turn_t0, self.stopping, self.queued)
 
     @property
     def palette(self) -> dict[str, str]:
