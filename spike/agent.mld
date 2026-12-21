@@ -89,6 +89,11 @@ const @result = loop(endless) [
   let @turn = (@prior.turn ?? 0) + 1
   let @attempt = (@prior.attempt ?? 0) + 1
   if @attempt > @cfg.limit => done { status: "limit" }
+  >> A retry consumes a request, not a completed turn. Cost follows the session across prompts.
+  let @spent = @prior.turns ?? 0
+  let @balance = @prior.balance ?? @start.balance
+  if @cfg.max_turns && @spent >= @cfg.max_turns => done { status: "stopped_max_turns" }
+  if @cfg.max_cost_usd && @balance.cost_usd >= @cfg.max_cost_usd => done { status: "stopped_max_cost" }
   let @items = @prior.items ?? @start.items
   let @options = { ...@cfg, no_options: @prior.no_options }
   let @reply = match [
@@ -103,7 +108,7 @@ const @result = loop(endless) [
   if !@cfg.provider && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
     let @saved = {
       turn: @turn - 1, attempt: @attempt, totals: @prior.totals, blanks: @prior.blanks,
-      retries: @prior.retries, refreshed: true
+      retries: @prior.retries, turns: @spent, refreshed: true
     }
     done { status: "refresh", checkpoint: @saved }
   ]
@@ -123,7 +128,6 @@ const @result = loop(endless) [
   ]
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
-  let @balance = @prior.balance ?? @start.balance
   let @accounting = @account(@prior.totals, @tokens, @cfg, @reply, @balance, @start.request)
   let @calls = for @call in @response.calls => @call.call_id
   let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
@@ -161,6 +165,7 @@ const @result = loop(endless) [
   continue {
     items: @context, turn: @turn, totals: @accounting.usage.totals, balance: @accounting.balance,
     no_options: @prior.no_options, blanks: @continuing ? @blanks : 0,
+    turns: @continuing ? @spent + 1 : 0,
     attempt: @continuing ? @attempt : 0, refreshed: @continuing && @prior.refreshed
   }
 ]

@@ -755,7 +755,7 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
     inputs = worker.settings_inputs()
     assert set(inputs["options"]) == {"model", "accounts", "reasoning_effort", "reasoning_summary",
                                       "service_tier", "pricing_per_token", "request_max_retries",
-                                      "stream_max_retries", "retry_budget_s"}
+                                      "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd"}
     inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
     cfg = provider_call("settings", module="./settings.mld", **inputs)
     assert cfg["limit"] == 20 and cfg["chat"] is True
@@ -4098,3 +4098,32 @@ def test_tui_rename_is_local_and_fork_is_independent(launch, tmp_path):
     assert len(server.requests) == 2
     assert "Project review" not in json.dumps([before, server.requests])
     assert "/rename" not in json.dumps([before, server.requests])
+
+
+@pytest.mark.parametrize("key,cap", [("max_turns", 1), ("max_cost_usd", 0.001)])
+def test_session_budget_stops_followup(launch, tmp_path, key, cap, capsys):
+    server, _ = launch
+    server.script = [[fakes.say("First.")], [fakes.call("mlld", 1, source='show "retained-result"')],
+                     [fakes.say("Later.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    path = directory / "config.json"
+    cfg = json.loads(path.read_text())
+    # The first reply is already priced. Allow exactly one more before hitting the session cost cap.
+    cfg[key] = cap + (fakes.meta(directory)["cost_usd"] if key == "max_cost_usd" else 0)
+    cfg["pricing_per_token"] = {"input": 0.01, "cached_input": 0.01, "output": 0.01}
+    path.write_text(json.dumps(cfg))
+    args = ["--resume", directory.name, "-p", "Continue"]
+    assert run.main(args) == 1
+    assert key in capsys.readouterr().err
+    assert len(server.requests) == 2
+    assert fakes.meta(directory)["turn"] == 2
+    if key == "max_cost_usd":
+        assert run.main(args) == 1
+        assert len(server.requests) == 2
+        cfg[key] = None
+        path.write_text(json.dumps(cfg))
+    assert run.main(args) == 0
+    assert len(server.requests) == 3
+    outputs = [item["output"] for item in server.requests[-1]["input"] if item.get("type") == "function_call_output"]
+    assert len(outputs) == 1 and "retained-result" in outputs[0]

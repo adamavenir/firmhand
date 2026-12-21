@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import select
@@ -86,6 +87,13 @@ class Spike:
         if not isinstance(self.account, str) or not self.account:
             raise Stop("Cannot identify the active ChatGPT account. Run `firmhand login`.")
         self.host.load_config()
+        for name in ("max_turns", "max_cost_usd"):
+            cap = self.host.cfg.get(name)
+            if cap is None:
+                continue
+            valid = type(cap) is int or (name == "max_cost_usd" and type(cap) is float and math.isfinite(cap))
+            if not valid or cap < 0:
+                raise Stop(f"Invalid session limit: {name}")
         resumed = self.load_state()
         self.load_config()
         self.host.prepare(resumed)
@@ -381,7 +389,7 @@ class Spike:
         # The full session config can contain environment overrides and connection details.
         fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
-                  "stream_max_retries", "retry_budget_s")
+                  "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
         standard = agent.PRICING.get(agent.base_model(model))
         return {
@@ -547,6 +555,10 @@ class Spike:
 
     @staticmethod
     def answer(result, provider="ChatGPT"):
+        if result["status"] == "stopped_max_cost":
+            raise Stop("Session cost limit (max_cost_usd) reached.")
+        if result["status"] == "stopped_max_turns":
+            raise Stop("Prompt turn limit (max_turns) reached.")
         if result["status"] == "empty":
             raise Stop("The model returned no text or tool calls in 3 consecutive responses; no final answer received")
         if result["status"] == "usage_limit":
