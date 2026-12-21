@@ -22,6 +22,7 @@ class Message:
     text: str
     images: tuple[bytes, ...] = field(default=(), repr=False)
     labels: tuple[str, ...] = ()
+    context_before: tuple[str, ...] = field(default=(), repr=False)
 
 
 def budget(cfg: dict[str, Any]) -> int:

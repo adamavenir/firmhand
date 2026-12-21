@@ -51,7 +51,7 @@ def attach_images(ack, messages):
 
 
 class Spike:
-    def __init__(self, directory, store, *, followup=None, initial_images=(), pins=None, allow_account_change=False):
+    def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False):
         self.host = agent.SessionHost(directory)
         self.target = store if isinstance(store, Connection) else None
         self.link = self.target if self.target and not self.target.plan else None
@@ -61,7 +61,7 @@ class Spike:
         self.resume_prompt = None
         self.steering = read_steering
         self.followup = followup
-        self.initial_images = initial_images
+        self.initial = initial
         self.pins = pins or {}
         self.previous = None
         self.replace_pending = False
@@ -417,6 +417,10 @@ class Spike:
         if self.host.edited_pending:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
+        elif message.context_before:
+            # Ordinary follow-ups need only the newly shared text, not another copy of the entire transcript.
+            key = "replace" if "replace" in ack else "append"
+            ack[key] = [*ack[key], *self.host.items[-len(message.context_before) - 1:-1]]
         attach_images(ack, [message])
         return ack, {"text": message.text}
 
@@ -564,6 +568,8 @@ class Spike:
         return result["answer"]
 
     def append_user(self, message, *, initial=False):
+        for text in message.context_before:
+            self.append_user(Message(text))
         images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
                   for data in message.images]
         self.history.user(message.text, images)
@@ -588,9 +594,12 @@ class Spike:
                 self.history.withheld.update(self.withheld)
                 self.history.open()
                 if self.followup is None:
-                    task = self.host.items[0]["content"][0]["text"]
-                    self.append_user(Message(task, self.initial_images), initial=True)
-                    self.initial_images = ()
+                    first = self.initial or Message(self.host.items[0]["content"][0]["text"])
+                    # Before the first real prompt there may already be context-only shell messages.
+                    if first.context_before:
+                        self.host.items.clear()
+                    self.append_user(first, initial=not first.context_before)
+                    self.initial = None
                 else:
                     self.append_user(self.followup)
                 return self.run_driver()
@@ -926,7 +935,7 @@ def run_session(args, link, binary, screen):
         directory = session_directory(args.resume)
         if screen:
             screen.session(directory)
-    initial_images = ()
+    initial = None
     if args.resume is not None and screen:
         # Delay the first prompt until the locked tape has passed the normal resume checks.
         message = None
@@ -939,20 +948,26 @@ def run_session(args, link, binary, screen):
     if args.resume is None:
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary))
         # Use the original prompt before adding project context or applying any future transcript edits.
-        text, initial_images = message.text, message.images
+        text = message.text
         first = " ".join(text.splitlines()[0].split()) if text else ""
         session.set_title(directory, session.clip_title("".join(c for c in first if c.isprintable())))
         context = session.context_block(cwd, project=session.trust(cwd) is True)
-        (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
+        task = context + text + "\n"
+        (directory / "task.md").write_text(task, encoding="utf-8")
+        if message.context_before:
+            head, *rest = message.context_before
+            initial = Message(text + "\n", message.images, context_before=(context + head, *rest))
+        else:
+            initial = Message(task, message.images)
         message = None
         if screen:
             screen.session(directory)
     if not screen:
         print(f"Session: {directory.name}", file=sys.stderr)
     while True:
-        worker = Spike(directory, link, followup=message, initial_images=initial_images,
+        worker = Spike(directory, link, followup=message, initial=initial,
                        pins=link.overrides(binary), allow_account_change=authorized)
-        initial_images = ()
+        initial = None
         if screen and args.resume and message is None:
             worker.resume_prompt = lambda restored: submission(screen.resume_prompt(restored))
         if args.chat:

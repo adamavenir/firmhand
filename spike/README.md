@@ -93,6 +93,13 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 
 - Enter sends a message, or steers at the next tool boundary while busy. Up on an empty draft takes back a
   pending message until the agent reads it. Esc then Enter or Ctrl-J inserts a newline.
+- `!command` runs in your local shell in the workspace. The command, combined output and exit status go to the
+  model with your next prompt, or steer at the next tool boundary while busy. Running it alone does not start a
+  model turn. Unsent output is discarded when you leave the chat.
+- `!!command` runs locally without sharing the command or output, saving it in the session, or adding it to prompt
+  history. Both forms run with your own shell permissions, not in the model sandbox. Esc or Ctrl-C stops the shell
+  without sharing partial output or interrupting a running model tool. Ctrl-O shows more output. Start with a
+  space to send a literal `!` prompt. Shell shortcuts are TUI-only; `--chat` and `-p` treat them as text.
 - Type `/` for local commands, `@` to complete a workspace path, or `?` on an empty draft for shortcuts.
 - Ctrl-F searches scrollback. Ctrl-G opens the draft in your editor. Esc stops the current turn while busy.
 - Paste multiple lines as one draft in terminals supporting bracketed paste. Up recalls earlier prompts.

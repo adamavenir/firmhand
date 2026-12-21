@@ -1,6 +1,7 @@
 """A terminal view of the live chat channel. The launcher owns execution and cancellation."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -16,7 +17,7 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import DynamicContainer, Window
+from prompt_toolkit.layout import ConditionalContainer, DynamicContainer, HSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.console import Console, Group
 from rich.table import Table
@@ -120,7 +121,7 @@ class ToolEntry(ui.Deferred):
 class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
-    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "esc esc", "ctrl+r")]
+    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("esc esc", "ctrl+r")]
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
         ("Conversation", {"/context": "view the working transcript", "/tool": "toggle the latest script or /tool N",
@@ -141,7 +142,20 @@ class Composer(tui.InputArea):
     def _pane(self, log):
         chat, preview = log.window(), self.host.preview.window()
         picker = Window(FormattedTextControl(self.host._picker))
-        return DynamicContainer(lambda: picker if self.host.picker else preview if self.host.viewing else chat)
+        current = DynamicContainer(lambda: picker if self.host.picker else preview if self.host.viewing else chat)
+        progress = Window(FormattedTextControl(self._shell_progress), dont_extend_height=True, wrap_lines=False)
+        return HSplit([current, ConditionalContainer(progress, filter=Condition(lambda: bool(self.host.shell)))])
+
+    def _shell_progress(self):
+        job = self.host.shell
+        if not job:
+            return []
+        label = job.command.splitlines()[0][:48]
+        out = [("class:prompt.shell", " ! "), ("", "Running " + clean(label)), ("class:dim", " · Esc stops shell")]
+        rows = max(3, self.app.output.get_size().rows - 12) if job.expanded else tui.TAIL_LINES
+        for line in ui.tail_lines(inputs.shown_so_far(job.output), rows):
+            out.extend([("", "\n"), ("class:dim", "   " + tui.fit(clean(line).expandtabs(4), self._width() - 4))])
+        return out
 
     def _animate(self):
         # A session switch disposes of this editor. Never retain the previous chat in a redraw thread.
@@ -149,15 +163,14 @@ class Composer(tui.InputArea):
             if self.host.busy:
                 self.app.invalidate()
 
-    def shell_mode(self):
-        return False
-
     def _hints(self):
+        if self.host.shell:
+            return [("class:dim", "Esc stops the shell · Ctrl-O shows more")]
         if self.host.viewing and not self.finding:
             return [("class:dim", "Esc back · snapshot frozen until closing")]
         if self.vim and self.app.vi_state.input_mode != InputMode.INSERT:
             return super()._hints()
-        if self.host.busy and not self.finding:
+        if self.host.busy and not self.finding and not self.shell_mode():
             return [("class:dim", "Enter steers · Ctrl-C stops")]
         return super()._hints()
 
@@ -176,18 +189,28 @@ class Composer(tui.InputArea):
 
     def _submit(self):
         host, buf = self.host, self.buffer
-        text = buf.text.strip()
+        draft = buf.text.rstrip()
+        text = draft.lstrip()
         if not text or self.finding or host.loading or host.switch or host.picker:
             return
+        if host.shell:
+            self.flash("Wait for the shell or press Esc to stop it")
+            return
+        shell = self.shell_mode()
         command = text.split(maxsplit=1)[0]
-        if command not in self.commands:
-            kept = host.for_history(text).strip()
+        if command not in self.commands and not draft.startswith("!!"):
+            # A literal prompt must stay literal on recall, even after expanding a pasted block.
+            kept = host.for_history(draft).rstrip()
+            if not shell and kept.startswith("!"):
+                kept = " " + kept
             history = buf.history.get_strings()
             if kept and (not history or history[-1] != kept):
                 buf.history.append_string(kept)
         buf.reset()
         self._text_changed()
-        if command in ("/sessions", "/new", "/fork", "/rename"):
+        if shell:
+            host.start_shell(text)
+        elif command in ("/sessions", "/new", "/fork", "/rename"):
             host._navigate(*text.split())
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
@@ -206,7 +229,7 @@ class Composer(tui.InputArea):
             for problem in problems:
                 host.renderer.notice(clean(problem), "warn")
             message = attachments.Message(expanded, tuple(data for _, data in images), tuple(labels))
-            host.messages.put(Queued(message, text, host.images, host.image_paths, host.pastes))
+            host.messages.put(Queued(message, draft, host.images, host.image_paths, host.pastes))
             host.images, host.image_paths, host.pastes = {}, {}, {}
             host.log.bottom()
 
@@ -271,10 +294,66 @@ class Composer(tui.InputArea):
         @keys.add("escape", "p", filter=typing)
         @keys.add("escape", "P", filter=typing)
         def model(event):
-            if not host.picker:
+            if not host.picker and not host.shell:
                 host._choose("/model")
 
+        running = Condition(lambda: bool(host.shell))
+
+        @keys.add("escape", filter=running, eager=True)
+        @keys.add("c-c", filter=running)
+        @keys.add("c-d", filter=running)
+        def stop_shell(event):
+            host.shell.task.cancel()
+
+        @keys.add("c-o", filter=running)
+        def expand_shell(event):
+            host.shell.expanded = not host.shell.expanded
+
         return keys
+
+
+class ShellJob:
+    """Only a submitted composer command can start a local shell, never a queued model message."""
+
+    def __init__(self, host, command, share):
+        self.command = command
+        self.output = []
+        self.expanded = False
+        self.process = None
+        self.lock = threading.Lock()
+        self.cancelled = False
+        self.task = host.app.create_background_task(self.run(host, share))
+        self.task.add_done_callback(lambda _: host.shell_finished())
+
+    def started(self, process):
+        # Esc can arrive while the executor is still spawning bash. Exactly one thread stops the group.
+        with self.lock:
+            if not self.cancelled:
+                self.process = process
+                return
+        inputs.stop_shell(process)
+
+    async def run(self, host, share):
+        try:
+            limit = int(host.cfg.get("tool_output_max_chars") or 40000)
+            rc, output = await asyncio.to_thread(inputs.run_shell, self.command, host.cwd, limit,
+                                                 started=self.started, output=self.output)
+        except asyncio.CancelledError:
+            with self.lock:
+                self.cancelled = True
+                process = self.process
+            if process:
+                await asyncio.to_thread(inputs.stop_shell, process)
+            raise
+        except (OSError, ValueError):
+            host.renderer.notice("Could not run the shell command.", "warn")
+            return
+        host.renderer.shell(self.command, rc, clean(output))
+        if share:
+            text = f"I ran this command myself:\n$ {self.command}\n{output.rstrip()}\n[exit {rc}]"
+            host.messages.put(attachments.Message(text))
+            later = "at its next step" if host.busy else "with your next message"
+            host.renderer.info(Text(f"The model will see this output {later} (!! runs without sharing).", style="dim"))
 
 
 @dataclass
@@ -337,6 +416,7 @@ class Terminal(ui.PasteBuffer):
         self.renderer = ui.Renderer(self.console, thinking=settings.get("show_thinking"), live=True, theme=theme)
         self.renderer.logc = self.scrollback
         self.messages = Inbox()
+        self.shell = None
         self.directory = None
         self.provider = provider
         self.model, self.usage = "", ""
@@ -392,6 +472,21 @@ class Terminal(ui.PasteBuffer):
             return entry.draft
         return None
 
+    def start_shell(self, text):
+        share = not text.startswith("!!")
+        command = self.expand_pastes(text[1 if share else 2:]).strip()
+        self.images, self.image_paths, self.pastes = {}, {}, {}
+        if command:
+            self.viewing = False
+            self.log.bottom()
+            self.shell = ShellJob(self, command, share)
+
+    def shell_finished(self):
+        if self.shell.task.cancelled():
+            self.renderer.notice("Shell stopped. Output not shared.", "warn")
+        self.shell = None
+        self.app.invalidate()
+
     def activity(self):
         return self.renderer.activity(self.turn_t0, self.stopping, [clean(text) for text in self.queued])
 
@@ -405,7 +500,11 @@ class Terminal(ui.PasteBuffer):
         self.editor.flash(clean(text))
 
     def expand_last(self):
-        if not self.picker:
+        if self.picker:
+            return
+        if self.renderer.last_output:
+            self.renderer.expand_last()
+        else:
             self._toggle_tool()
 
     def interrupt(self):
@@ -813,6 +912,7 @@ class Terminal(ui.PasteBuffer):
     def _tool_event(self, kind, data, replay=False):
         # Dispatch is serial. A skipped call has a result but no script; never attach it to a previous one.
         with self.scrollback.lock:
+            self.renderer.last_output = None
             if kind == "script":
                 self.renderer.gap("tool")
                 entry = ToolEntry(self.console, len(self.tools) + 1, self.scrollback.mark(), data, replay)
@@ -883,8 +983,15 @@ class Terminal(ui.PasteBuffer):
         self.busy = self.stopping = False
         self.waiting = True
         self.app.invalidate()
+        # If the last tool boundary has passed, a shell result waits for a real submission instead of
+        # starting a new model turn. It never becomes an editable draft or crosses into another chat.
+        shared = []
         entry = self.messages.get()
-        while entry is self.BROWSE or isinstance(entry, tuple):
+        while entry is self.BROWSE or isinstance(entry, (tuple, attachments.Message)):
+            if isinstance(entry, attachments.Message):
+                shared.append(entry.text)
+                entry = self.messages.get()
+                continue
             if entry is self.BROWSE:
                 self.selected = 0
                 self.picker = self.sessions()
@@ -906,6 +1013,8 @@ class Terminal(ui.PasteBuffer):
             self.busy = True
             message = entry.message
             self._message(message.text, user=True, labels=message.labels)
+            if shared:
+                return attachments.Message(message.text, message.images, message.labels, tuple(shared))
             return message
         return None
 
@@ -919,7 +1028,7 @@ class Terminal(ui.PasteBuffer):
             if entry is None:
                 self.messages.put(None)
                 break
-            messages.append(entry.message)
+            messages.append(entry if isinstance(entry, attachments.Message) else entry.message)
         return messages
 
     def interrupted(self):

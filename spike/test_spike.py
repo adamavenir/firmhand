@@ -3437,6 +3437,122 @@ def test_tui_export_and_copy_from_tape(launch, tmp_path):
     assert len(server.requests) == 2
 
 
+def test_tui_shell_sharing_and_privacy(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("First answer.")], [fakes.say("Blueberry.")]]
+    Path("local-file").write_text("onlyOnScreen")
+    with terminal_client() as (send, expect):
+        send(b"!printf sharedOne; exit 7\r")
+        expect(b"The model will see this output")
+        send(b"!!cat local-file\r")
+        expect(b"onlyOnScreen")
+        assert not server.requests
+        send(b"First prompt.\r")
+        expect(b"First answer.")
+        send(b"!printf shared%s Two\r")
+        expect(b"sharedTwo")
+        expect(b"The model will see this output")
+        assert len(server.requests) == 1
+        send(b"Second prompt.\r")
+        expect(b"Blueberry.")
+    assert len(server.requests) == 2
+    users = [item["content"][0]["text"] for item in server.requests[-1]["input"] if item.get("role") == "user"]
+    assert len(users) == 4
+    assert users[0].endswith("$ printf sharedOne; exit 7\nsharedOne\n[exit 7]")
+    assert users[1].strip() == "First prompt."
+    assert users[2].endswith("$ printf shared%s Two\nsharedTwo\n[exit 0]")
+    assert users[3] == "Second prompt."
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"] == users
+    assert run.session.info(directory)["title"] == "First prompt."
+    (directory / "transcript.json").unlink()
+    restored = replay_screen(directory)
+    assert [row["text"] for row in restored["timeline"] if row["kind"] == "user"] == users
+    for marker in ("onlyOnScreen", "cat local-file"):
+        assert marker not in json.dumps(server.requests)
+        assert not any(marker.encode() in f.read_bytes() for f in directory.rglob("*") if f.is_file())
+
+
+def test_tui_shell_private_recall_and_literal_steering(launch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    import spike_tui
+
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          spike_tui.Terminal(list) as client):
+        keys.send_text("!!echo localOnly\r")
+        wait_until(lambda: client.renderer.last_output and not client.shell, timeout=5)
+        assert not client.editor.buffer.history.get_strings() and client.messages.empty()
+        keys.send_text("Start\r")
+        wait_until(lambda: not client.messages.empty(), timeout=3)
+        assert client.prompt() == run.Message("Start")
+        keys.send_text(" !touch unintended\r")
+        wait_until(lambda: bool(client.queued), timeout=3)
+        keys.send_text("\x1b[A")
+        wait_until(lambda: not client.queued, timeout=3)
+        assert client.editor.buffer.text == " !touch unintended"
+        keys.send_text("\r")
+        wait_until(lambda: bool(client.queued), timeout=3)
+        assert client.steering() == [run.Message("!touch unintended")]
+        assert not Path("unintended").exists()
+
+
+def test_tui_shell_cancel_and_literal_recall(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.say("Literal answer.")], [fakes.say("Repeated answer.")]]
+    send(b"!printf partial; sleep 20; touch leaked\r")
+    expect(b"partial")
+    send(b"\x03")
+    expect(b"Shell stopped")
+    send(b" !touch literal\r")
+    expect(b"Literal answer.")
+    send(b"\x1b[A\r")
+    expect(b"Repeated answer.")
+    assert not Path("literal").exists() and not Path("leaked").exists()
+    assert len(server.requests) == 2 and "partial" not in json.dumps(server.requests)
+    assert server.requests[-1]["input"][-1]["content"][0]["text"] == "!touch literal"
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_tui_shell_during_batch(launch, screen, private):
+    server, _ = launch
+    send, expect = screen
+    first = "run cmd { touch running }\nrun cmd { sleep 2 }\nrun cmd { touch finished }"
+    server.script = [[fakes.call("mlld", 1, description="First script", source=first),
+                      fakes.call("mlld", 2, source="run cmd { touch second }")], [fakes.say("Batch complete.")]]
+    send(b"Run both.\r")
+    expect(b"First script")
+    from repl_driver import wait_until
+    wait_until(lambda: Path("running").exists(), what="the running workspace script")
+    send((b"!!" if private else b"!") + b"printf boundary%s Result\r")
+    expect(b"boundaryResult")
+    expect(b"Batch complete.")
+    assert Path("finished").exists() and Path("second").exists() == private
+    assert len(server.requests) == 2
+    body = json.dumps(server.requests[-1]["input"])
+    assert ("Not started" in body) != private
+    assert ("boundaryResult" in body) != private
+
+
+def test_tui_shell_cancel_keeps_model_running(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.call("mlld", 1, description="Original script", source="run cmd { sleep 2 }"),
+                      fakes.call("mlld", 2, source="run cmd { touch second }")], [fakes.say("Finished normally.")]]
+    send(b"Run both.\r")
+    expect(b"Original script")
+    send(b"!printf live%s Tail; sleep 30\r")
+    expect(b"liveTail")
+    send(b"\x1b")
+    expect(b"Shell stopped")
+    expect(b"Finished normally.")
+    assert Path("second").exists() and len(server.requests) == 2
+    assert "liveTail" not in json.dumps(server.requests)
+
+
 def test_tui_info_commands_do_not_steer(launch, screen):
     server, _ = launch
     send, expect = screen
