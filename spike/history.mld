@@ -11,7 +11,11 @@ exe @items(event, replies) = [
     => @message | @parse.strict
   ]
   if @event.type == "tool_result" || @event.type == "tool_failed" [
-    let @text = @event.type == "tool_failed" ? @entry.error : @entry.raw_value.data
+    let @text = match [
+      @entry.result_withheld == "secret" => "[withheld: secret]"
+      @event.type == "tool_failed" => @entry.error
+      * => @entry.raw_value.data
+    ]
     => [{ type: "function_call_output", call_id: @entry.tool_use_id, output: @text }]
   ]
   if @event.type == "firmhand.context" [ => @entry.data.notes ]
@@ -34,16 +38,59 @@ exe @branch(query, end, name) = [
   }
 ]
 
-exe @restore(session, turn, branchName) = [
+>> A tool_call records dispatch intent, not proof that a process finished or even started.
+exe @recover(query, batch, tail, restored) = [
+  let @calls = @tail.filter(@item.type == "tool_call").map(@item.payload.tool_use_id)
+  let @results = @tail.filter(@item.type == "tool_result" || @item.type == "tool_failed")
+  let @outputs = for @id in @batch.ids [
+    let @result = @results.find(@item.payload.tool_use_id == @id)
+    let @part = @result ? @items(@result, []) : []
+    let @text = match [
+      @calls.includes(@id) => "Agent stopped. Outcome unknown; the script may still be running or have changed files."
+      * => "Not started: the agent stopped before dispatch."
+    ]
+    => @result ? @part[0] : { type: "function_call_output", call_id: @id, output: @text }
+  ]
+  let @hidden = @results.filter(@item.payload.result_withheld == "secret").map(@item.payload.tool_use_id)
+  let @count = @history.select({ ...@query, type: "tool_call" }).length
+  let @recovery = {
+    usage: @batch.usage, turn: @batch.turn, tool_calls: @count, tail_count: @batch.output_count + @outputs.length
+  }
+  => {
+    ...@restored, recovery: @recovery, items: [...@restored.items, ...@outputs],
+    withheld: [...@restored.withheld, ...@hidden]
+  }
+]
+
+exe @context(base, end, query, through, replies) = [
+  if @base && @base.session_id == @end.session_id && @base.id == @end.id [
+    => @end.payload.data.replace
+  ]
+  let @range = { ...@query, before: @through, "after"?: @base ? `${@base.session_id}/${@base.id}` : null }
+  let @events = @history.select(@range)
+  let @parts = for @event in @events => @items(@event, @replies)
+  let @prefix = @base.payload.data.replace ?? []
+  => [...@prefix, ...@parts.flat(), ...@end.payload.data.notes]
+]
+
+exe @restore(session, turn, branchName, recovering) = [
   let @query = { host: "firmhand", session: @session }
   let @marks = @history.select({ ...@query, type: "firmhand.context" })
-  let @end = @turn == null ? @marks.at(-1) : @marks.find(@item.payload.data.turn == @turn)
+  let @latest = @marks.length > 0 ? @marks.at(-1) : null
+  let @batch = @recovering ? @history.select({ ...@query, type: "firmhand.batch" }).at(-1) : null
+  let @pending = @batch && @batch.payload.data.turn > (@latest.payload.data.turn ?? 0)
+  let @end = match [
+    @pending => @batch
+    @turn == null => @latest
+    * => @marks.find(@item.payload.data.turn == @turn)
+  ]
   if !@end [ => { status: "missing" } ]
   let @through = `${@end.session_id}/${@end.id}`
   let @conversation = @history.conversation({ ...@query, conversation: "main", through: @through })
   let @replies = @conversation.events.filter(@item.type == "assistant_turn")
   >> A replacement already includes its own turn and all the notes for it.
-  let @edits = @marks.filter(@item.payload.data.turn <= @end.payload.data.turn)
+  let @candidates = @pending ? [...@marks, @batch] : @marks
+  let @edits = @candidates.filter(@item.payload.data.turn <= @end.payload.data.turn)
     .filter(@item.payload.data.replace != null)
   let @base = @edits.length > 0 ? @edits.at(-1) : null
   >> An interruption can leave a new prompt or an assistant with unmatched calls after the checkpoint.
@@ -58,15 +105,11 @@ exe @restore(session, turn, branchName) = [
     turn: @end.payload.data.turn, totals: @end.payload.data.usage.totals,
     interrupted: @unfinished, withheld: @hidden
   }
-  if @base && @base.session_id == @end.session_id && @base.id == @end.id [
-    => { ...@restored, items: @end.payload.data.replace }
-  ]
-  let @range = { ...@query, before: @through, "after"?: @base ? `${@base.session_id}/${@base.id}` : null }
-  let @events = @history.select(@range)
-  let @parts = for @event in @events => @items(@event, @replies)
-  let @prefix = @base.payload.data.replace ?? []
-  => { ...@restored, items: [...@prefix, ...@parts.flat(), ...@end.payload.data.notes] }
+  let @rebuilt = @context(@base, @end, @query, @through, @replies)
+  let @combined = { ...@restored, items: @rebuilt }
+  if @pending [ => @recover(@query, @end.payload.data, @tail, @combined) ]
+  => @combined
 ]
 
-const @result = @restore(@input.sdk.session, @input.sdk.turn, @input.sdk.branch)
-=> @result
+const @snapshot = @restore(@input.sdk.session, @input.sdk.turn, @input.sdk.branch, @input.sdk.recover)
+=> @snapshot

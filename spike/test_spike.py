@@ -775,10 +775,10 @@ def test_history_rejects_corrupt_tape_and_ignores_unfinished_turn(launch, tmp_pa
     server.script = [[fakes.call("other", 1)], [fakes.say("Interrupted.")]]
     checkpoint = run.History.checkpoint
 
-    def interrupted(self, batch, *args):
+    def interrupted(self, batch, *args, **kwargs):
         if batch["turn"] == 2:
             raise run.HistoryError("interrupted")
-        checkpoint(self, batch, *args)
+        checkpoint(self, batch, *args, **kwargs)
 
     monkeypatch.setattr(run.History, "checkpoint", interrupted)
     assert run.main() == 1
@@ -1264,7 +1264,7 @@ def test_chat_rejects_other_asks_before_reading_input(launch, tmp_path, source):
     worker.next_prompt.assert_not_called()
 
 
-def chat_command():
+def chat_command(setup=""):
     script = """
 import secrets, sys
 from pathlib import Path
@@ -1280,8 +1280,8 @@ store.has_login.return_value = True
 store.access_token.return_value = value
 run.auth.Store = lambda: store
 sys.argv = ['run.py', '--chat']
-sys.exit(run.main())
 """
+    script += setup + "\nsys.exit(run.main())\n"
     return [sys.executable, "-I", "-c", script, str(Path(run.__file__).parent), str(run.HERE)]
 
 
@@ -1452,3 +1452,75 @@ def test_terminal_interrupt_does_not_reuse_account_override(launch, tmp_path, mo
         run.main()
     assert len(server.requests) == 2
     assert "Do not send" not in json.dumps(history_events(directory))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SIGKILL")
+def test_killed_launcher_recovers_partial_batch(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source='show "finished"'),
+                      fakes.call("mlld", 2, source="show 2"), fakes.call("mlld", 3, source="show 3")],
+                     [fakes.say("Recovered.")]]
+    # Stop at the workspace boundary without leaving a live script behind.
+    cmd = chat_command("""
+import os, signal
+original = run.Spike.tool_mlld
+def stop(self, args, number):
+    if number == 2:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return original(self, args, number)
+run.Spike.tool_mlld = stop
+""")
+    proc = subprocess.run(cmd, input=b"Run the batch.\n", timeout=15)
+    assert proc.returncode == -signal.SIGKILL
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert len(server.requests) == 1
+    (directory / "transcript.json").unlink()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review."])
+    assert run.main() == 0
+    outputs = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert "finished" in outputs[0] and "unknown" in outputs[1] and "Not started" in outputs[2]
+    assert len(server.requests) == 2 and fakes.meta(directory)["model_calls"] == 2
+    assert fakes.meta(directory)["tool_calls"] == 2
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(directory)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SIGKILL")
+def test_killed_batch_checks_account_and_preserves_edits_and_withholding(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    server.script = [[fakes.say("Earlier.")], [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)],
+                     [fakes.say("Reviewed.")]]
+    cmd = chat_command("""
+import os, signal
+def stop(self, args, number):
+    if number == 2:
+        (self.h / "transcript.json").write_text('{"items": []}')
+        os.kill(os.getpid(), signal.SIGKILL)
+    self.tool_security = {"secret": True}
+    return "private example output"
+run.Spike.tool_mlld = stop
+""")
+    proc = subprocess.run(cmd, input=b"Start.\nRun them.\n", timeout=15)
+    assert proc.returncode == -signal.SIGKILL
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = history_events(directory)
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review."])
+    store.load.return_value = {"active": "another"}
+    with pytest.raises(run.Stop, match="account has changed"):
+        run.main()
+    assert history_events(directory) == before and len(server.requests) == 2
+    store.load.return_value = {"active": "original"}
+    assert run.main() == 0
+    context = server.requests[-1]["input"]
+    assert "Earlier." not in json.dumps(context)
+    outputs = [i["output"] for i in context if i.get("type") == "function_call_output"]
+    assert outputs[0] == "[withheld: secret]" and "unknown" in outputs[1]
+    assert "private example output" not in json.dumps(history_events(directory))
+    assert len(server.requests) == 3
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name, "--turn", "2"])
+    assert run.main() == 0
+    recovered = json.loads(capsys.readouterr().out)["items"]
+    assert "Earlier." in json.dumps(recovered) and "[withheld: secret]" in json.dumps(recovered)

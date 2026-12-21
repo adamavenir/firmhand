@@ -60,13 +60,22 @@ class Spike(agent.Agent):
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.h) as history:
-            restored = history.replay((HERE / "history.mld").read_text(encoding="utf-8"), None)
+            script = (HERE / "history.mld").read_text(encoding="utf-8")
+            restored = history.replay(script, None, recover=True)
             if not self.allow_account_change and restored.get("account_tag") != self.account_tag(history):
                 reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
                           "The previous ChatGPT account is unknown")
                 raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
-        if restored["turn"] != meta.get("turn"):
-            raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
+            if restored["turn"] != meta.get("turn"):
+                raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
+            recovery = restored.get("recovery")
+            if recovery:
+                # Checkpoint the recovered context before a new prompt can add events to this batch.
+                history.withheld.update(restored["withheld"])
+                history.open()
+                history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
+                meta["tool_calls"] = recovery["tool_calls"]
+                print("Recovered an unfinished batch. Check for running scripts and file changes.", file=sys.stderr)
         self.items = restored["items"]
         self.previous = {"turn": restored["turn"], "totals": restored["totals"]}
         self.withheld.update(restored["withheld"])
@@ -75,7 +84,7 @@ class Spike(agent.Agent):
         self.meta.update(restored["totals"])
         self.meta.update(status="running", finish_summary=None)
         self.transcript_sha = meta.get("transcript_sha", "")
-        self.saved_len = len(self.items)
+        self.saved_len = len(self.items) - (recovery["tail_count"] if recovery else 0)
         self.load_transcript_if_edited(when="between turns")
         if self.edited_pending:
             self.replace_pending = True
@@ -172,6 +181,11 @@ class Spike(agent.Agent):
         if reply["status"] == "incomplete":
             detail = json.dumps(reply.get("incomplete_details"))
             self.notes.append(f"[harness] the model response was cut off: {detail}")
+        if batch["calls"]:
+            # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
+            prefix = self.items if self.replace_pending else None
+            self.history.checkpoint(batch, [], prefix, self.account_tag(self.history), pending=True)
+            self.save_meta()
         for number, call in enumerate(batch["calls"], 1):
             self.items.append(self.tool(number, call))
         self.load_transcript_if_edited(when="mid-turn")

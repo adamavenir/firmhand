@@ -26,7 +26,13 @@ without consuming another prompt. An interrupted script may already have changed
 Inspect the workspace before continuing. During a tool batch, Ctrl-C checkpoints results already returned, marks
 an in-flight call interrupted and lists later calls as not started. `--resume` sends these outcomes alongside your
 next prompt; it never retries the batch. Interrupting a model request before any reply leaves the previous
-checkpoint unchanged. A session without a checkpoint cannot be resumed.
+checkpoint unchanged.
+
+If the launcher is killed mid-batch, `--resume` reconstructs it from native tape events before accepting a new
+prompt. A recorded dispatch without a result has an **unknown outcome**: the script might still be running.
+Check the workspace and running processes before resuming. A call with no dispatch is marked not started.
+`--history` and `--fork` see only completed checkpoints until `--resume` saves the recovered turn. A session
+that stopped before its first reply or batch record has no turn to recover.
 
 The launcher uses the active subscription from the original Firmhand login. It shares the OAuth refresh lock and
 credential store because refresh tokens rotate. **Do not copy auth.json.** Run `firmhand login` in the original
@@ -48,7 +54,8 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 `transcript.json` is editable working context, not a deletion mechanism. A separate, credential-free mlld process
 records the session under `.llm/tapes/history/` in the session directory, never the workspace. It records the initial
 user message, accepted assistant items, calls and results, and a `firmhand.context` checkpoint with usage and notes
-for each completed turn. An edit adds a replacement checkpoint instead of rewriting prior events. Image snapshots
+for each completed turn. Before tool execution, `firmhand.batch` saves the turn, ordered call IDs, account
+fingerprint and usage. An edit adds a replacement checkpoint instead of rewriting prior events. Image snapshots
 remain in the session directory. Refused output is not recorded. Tool results marked secret are withheld on the tape.
 The tape is local and unsigned by default; treat it as private, untrusted data. Keep the entire session together.
 This tape is independent of workspace policy checks. A history write failure stops the run.

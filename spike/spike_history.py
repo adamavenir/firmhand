@@ -30,11 +30,12 @@ class History:
             raise HistoryError(f"Cannot access session history ({method})")
         return frame["result"]
 
-    def open(self, text):
+    def open(self, text=None):
         result = self.request("tape:open", name="history", host="firmhand", session=self.session,
                               basePath=str(self.directory), lockWaitMs=0)
         self.tape = result["tape"]
-        self.user(text)
+        if text is not None:
+            self.user(text)
 
     def user(self, text):
         self.record(kind="user", conversation="main", text=text)
@@ -74,7 +75,7 @@ class History:
             fields = {"value": item["output"]}
         self.record(kind="tool_result", tool=mlldlive.HostSession.TOOL, toolUseId=key, labels=labels, **fields)
 
-    def checkpoint(self, batch, notes, replacement, account_tag):
+    def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False):
         data = {"turn": batch["turn"], "usage": batch["usage"], "notes": notes, "account_tag": account_tag}
         if replacement is not None:
             # A snapshot must not put previously withheld results back onto the tape.
@@ -83,16 +84,20 @@ class History:
                 if item.get("type") == "function_call_output" and item.get("call_id") in self.withheld else item
                 for item in replacement
             ]
-        self.record(kind="event", type="firmhand.context", data=data)
+        if pending:
+            data["ids"] = [call["result"]["call_id"] for call in batch["calls"]]
+            data["output_count"] = len(batch["reply"]["output"])
+        self.record(kind="event", type="firmhand.batch" if pending else "firmhand.context", data=data)
 
-    def replay(self, script, turn, *, branch=None):
+    def replay(self, script, turn, *, branch=None, recover=False):
         checked = self.request("tape:verify", name="history", host="firmhand", session=self.session,
                                basePath=str(self.directory))
         if not checked.get("verified") or not checked.get("files"):
             raise HistoryError("Missing or invalid session tape")
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
-                              payload={"session": self.session, "turn": turn, "branch": branch}, tape=False)
+                              payload={"session": self.session, "turn": turn, "branch": branch, "recover": recover},
+                              tape=False)
         data = json.loads(result["output"])
         if data.get("status") == "missing":
             raise HistoryError("No matching completed turn in this session")
