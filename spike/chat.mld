@@ -1,6 +1,6 @@
 import { @mlldTool } from "./tools.mld"
 import { @chatOptions } from "./chat_options.mld"
-import { @event, @failure, @deployment, @messageText, @pick } from "./openai.mld"
+import { @event, @failure, @deployment, @inputText, @messageText, @pick } from "./openai.mld"
 
 exe @part(block) = [
   if @block.type == "input_image" [ => { type: "image_url", image_url: { url: @block.image_url } } ]
@@ -61,7 +61,7 @@ exe @add(messages, it, opt, mapping) = [
   if @it.role != "user" && @it.role != "developer" [ => @messages ]
   let @parts = @it.content
   let @content = @parts.isArray() && @parts.some(@item.type == "input_image" || @item.type == "image_url")
-    ? @parts.map(@part(@item)) : @messageText(@parts)
+    ? @parts.map(@part(@item)) : @inputText(@parts)
   let @gap = @opt.mistral && @last.role == "tool" ? [{ role: "assistant", content: "Done." }] : []
   => [...@messages, ...@gap, { role: "user", content: @content }]
 ]

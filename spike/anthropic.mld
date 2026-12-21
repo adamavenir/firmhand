@@ -1,4 +1,4 @@
-import { @event, @failure, @deployment, @messageText } from "./openai.mld"
+import { @event, @failure, @deployment, @inputText } from "./openai.mld"
 import { @mlldTool } from "./tools.mld"
 
 exe @part(block) = [
@@ -36,7 +36,7 @@ exe @append(messages, it, system) = [
   let @end = @messages.length - 1
   let @last = @messages[@end]
   if @system && @it.role == "developer" && @last.role == "user" [
-    => [...@messages, { role: "system", content: @messageText(@it.content) }]
+    => [...@messages, { role: "system", content: @inputText(@it.content) }]
   ]
   let @blocks = @toBlocks(@it)
   if !@blocks [ => @messages ]

@@ -19,7 +19,7 @@ from rich.console import Console, Group
 from rich.text import Text
 
 from firmhand import __version__, brand, inputs, session, style, tui, ui
-from firmhand.runtime import agent, providers
+from firmhand.runtime import agent
 
 
 def clean(value):
@@ -202,7 +202,7 @@ class Composer(tui.InputArea):
         @keys.add("escape", "p", filter=typing)
         @keys.add("escape", "P", filter=typing)
         def model(event):
-            self.flash("This client uses the configured ChatGPT model.")
+            self.flash("This client uses the model in the next configuration.")
 
         return keys
 
@@ -224,7 +224,7 @@ class Inbox(queue.Queue):
 class Terminal:
     BROWSE = object()
 
-    def __init__(self, sessions, *, resuming=False):
+    def __init__(self, sessions, *, resuming=False, provider="ChatGPT"):
         self.sessions = sessions
         self.loading = False
         self.picker = []
@@ -248,10 +248,11 @@ class Terminal:
         self.renderer.logc = self.scrollback
         self.messages = Inbox()
         self.directory = None
-        self.model, self.usage = "ChatGPT", ""
+        self.provider = provider
+        self.model, self.usage = "", ""
         self.level = self.window = None
         if not resuming:
-            cfg = session.new_config(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES})
+            cfg = session.new_config(Path.cwd(), interactive=False)
             self.configure(cfg["model"], cfg.get("reasoning_effort"), cfg.get("context_window"))
         self.busy = self.stopping = False
         self.turn_t0 = 0.0
@@ -273,7 +274,8 @@ class Terminal:
         where = clean(ui.short_path(Path.cwd()))
         if tui.get_cwidth(where) > room:
             where = "…" + tui.cells(where, tui.get_cwidth(where) - room + 1, tui.get_cwidth(where))
-        lines = [Text(tui.fit(self.model + " · ChatGPT · mlld", room), style="dim"), Text(where, style="dim")]
+        label = " · ".join(filter(None, (self.model, self.provider, "mlld")))
+        lines = [Text(tui.fit(label, room), style="dim"), Text(where, style="dim")]
         return Group(*brand.banner(self.palette, __version__, lines, drawn=drawn))
 
     def configure(self, model, effort, window):

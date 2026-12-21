@@ -107,6 +107,11 @@ exe @transcriptItem(entry) = [
   => @entry
 ]
 
+exe @inputText(parts) = [
+  if @parts.isString() [ => @parts ]
+  => @parts.filter(@item.type == "input_text" || @item.type == "text").map(@item.text ?? "").join("")
+]
+
 exe @messageText(parts) = [
   if @parts.isString() [ => @parts ]
   let @types = ["text", "output_text"]
@@ -201,5 +206,5 @@ exe @complete(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-export { @failure, @event, @deployment, @messageText, @pick,
+export { @failure, @event, @deployment, @inputText, @messageText, @pick,
   @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }

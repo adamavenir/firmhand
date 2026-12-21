@@ -1,4 +1,4 @@
-# Firmhand next: subscription spike
+# Firmhand next: mlld agent
 
 From the `next` worktree, with Python 3.10+ and mlld on PATH (or set `FIRMHAND_MLLD_BIN`). Use a build
 with `host_session.author` support, tested with mlld `35dfd416` (older 2.2 builds lack it):
@@ -11,7 +11,7 @@ python3 -I spike/run.py --sessions
 python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 ```
 
-`--check` is offline. `-p`, `--chat` and `--tui` use ChatGPT plan usage and run scripts in the current
+`--check` is offline. `-p`, `--chat` and `--tui` use the configured provider and run scripts in the current
 directory.
 Run the launcher from a trusted installation. To work in another folder, invoke it by absolute path from there.
 
@@ -92,16 +92,53 @@ Check the workspace and running processes before resuming. A call with no dispat
 `--history` and `--fork` see only completed checkpoints until `--resume` saves the recovered turn. A session
 that stopped before its first reply or batch record has no turn to recover.
 
-The launcher uses the active subscription from the original Firmhand login. It shares the OAuth refresh lock and
-credential store because refresh tokens rotate. **Do not copy auth.json.** Run `firmhand login` in the original
-installation if needed. There is no API-key fallback. Separate settings and sessions live in `~/.firmhand-next`;
-`model` and `reasoning_effort` in its `config.json` select the model and effort. The subscription endpoint is fixed.
+## Providers
+
+By default the launcher uses the active ChatGPT subscription from the original Firmhand login. It shares the
+OAuth refresh lock and credential store because refresh tokens rotate. **Do not copy auth.json.** There is no
+automatic API-key fallback. Select a different connection in `~/.firmhand-next/config.json` before starting
+`uv run firmhand`. Choose **one** of these examples and set a `model` available to that account:
+
+```json
+{"provider": "openai-responses", "auth": "api_key", "api_key_env": "OPENAI_API_KEY", "model": "gpt-5"}
+```
+
+```json
+{"provider": "openai-chat", "api_base": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY",
+ "model": "openai/gpt-5"}
+```
+
+```json
+{"provider": "anthropic", "api_key_env": "ANTHROPIC_API_KEY", "model": "claude-sonnet-4-6"}
+```
+
+```json
+{"provider": "copilot", "model": "gpt-5"}
+```
+
+`api_key_env` names a variable, **not the key**. The launcher checks the environment and then Firmhand's original
+credential store. HTTP destinations require HTTPS except `localhost` and `127.0.0.1`. A compatible local server can
+use `openai-chat`, `"auth": "none"` and an `api_base` such as `http://127.0.0.1:8080/v1`. For Gemini, use
+`openai-chat`, `https://generativelanguage.googleapis.com/v1beta/openai` and `GEMINI_API_KEY`. Use `stream: false`
+for providers returning a JSON response. ChatGPT subscriptions always request SSE. `--check` validates local
+configuration, not provider access. Copilot requires Python 3.11+, the `copilot` extra and the original SDK sign-in
+(`uv run --extra copilot firmhand login copilot`, then `uv run --extra copilot firmhand`). Its SDK handles auth
+and organization policy, not tool execution. It does not use a custom endpoint or an API key.
+
+The editable transcript stays in Responses item format. The provider modules convert it only at the wire boundary.
+Changing the configured provider, endpoint or credential requires `--allow-account-change` to resume existing
+history. The saved session's model remains in effect on resume. A session file cannot redirect credentials.
+
+## Implementation
 
 - `agent.mld` owns the loop and live conversation. It decides which calls to dispatch and whether to continue.
 - `settings.mld` builds driver settings from selected model options, pricing data and host session facts. It fixes
   the 20-request budget per prompt, normalizes reasoning and cache settings, and prefers session pricing over the
-  built-in or cached model rates. The host keeps connection details and sandbox configuration out of these inputs.
-- `openai.mld` builds subscription requests using the tool schema in `tools.mld`, calls the Responses API with a
+  built-in or cached model rates. The host keeps credentials and sandbox configuration out of these inputs.
+- `transport.mld` handles HTTP requests with host-scoped key injection. `chat.mld` and `chat_options.mld` handle
+  Chat Completions, tool-call fragments, reasoning controls and vendor signatures. `anthropic.mld` handles Messages,
+  signed thinking, tool blocks and prompt caching. `copilot.mld` speaks to the official SDK via the host bridge.
+- `openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
 - `retry.mld` parses `Retry-After` (seconds or HTTP date) and calculates the next delay and retry counters.
@@ -187,7 +224,7 @@ continue the latest completed turn. Resume verifies the tape, restores context (
 accepts edits to the working copy, and keeps the same cache ID, cumulative usage and turn numbering. It does not
 rerun tools or restore files. Keep the session metadata and image snapshots alongside the tape.
 
-If the active ChatGPT account differs from the last completed turn, resume stops before sending any context.
+If the active provider account differs from the last completed turn, resume stops before sending any context.
 To intentionally share this conversation with the active account, use:
 
 ```sh
@@ -213,4 +250,4 @@ waits start at 0.2 seconds and double with ±10% jitter. `retry_budget_s` option
 that request. Ctrl-C cancels a wait. Failed attempts do not add transcript items, turns or token charges.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
-to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.
+against Python reference behavior using loopback fake providers and a mocked Copilot bridge.

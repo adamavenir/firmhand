@@ -676,7 +676,7 @@ def main(argv=None, *, default_tui=False):
     mode.add_argument("-p", metavar="TASK")
     mode.add_argument("--chat", action="store_true", help="read one prompt per line until EOF")
     mode.add_argument("--tui", action="store_true", help="open the interactive terminal client (default for firmhand)")
-    mode.add_argument("--check", action="store_true", help="check login and mlld availability offline")
+    mode.add_argument("--check", action="store_true", help="check provider configuration and mlld availability offline")
     mode.add_argument("--sessions", action="store_true", help="list local sessions for this workspace offline")
     mode.add_argument("--fork", metavar="SESSION", help="branch a completed conversation without changing files")
     mode.add_argument("--history", metavar="SESSION", help="reconstruct working context from the local tape")
@@ -744,7 +744,9 @@ def main(argv=None, *, default_tui=False):
         try:
             while True:
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
-                with Terminal(lambda: list_sessions(binary), resuming=args.resume is not None) as screen:
+                label = "ChatGPT" if link.plan else link.provider
+                with Terminal(lambda: list_sessions(binary), provider=label,
+                              resuming=args.resume is not None) as screen:
                     rc = run_session(args, store, binary, screen)
                 if not screen.switch:
                     return rc

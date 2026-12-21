@@ -128,6 +128,7 @@ def test_chat_provider(launch, tmp_path, monkeypatch):
         assert api.requests[0]["tools"][0]["function"]["name"] == "mlld"
         messages = api.requests[1]["messages"]
         assert [m["role"] for m in messages] == ["system", "user", "assistant", "tool", "tool", "user"]
+        assert messages[1]["content"].endswith("Compute a number.\n") and messages[-1]["content"]
         assert messages[2]["reasoning_content"] == "Working"
         assert messages[2]["reasoning_details"] == first["reasoning_details"]
         assert messages[2]["tool_calls"][0]["extra_content"] == extra["extra_content"]
@@ -166,6 +167,28 @@ def test_chat_rejects_partial_calls_and_refusals(provider_call):
     assert provider_call("assembleChat", module="./chat.mld", body=stream)["status"] == "interrupted"
 
 
+@pytest.mark.parametrize("host, model", [("api.mistral.ai", "mistral-large-4"), ("api.deepseek.com", "deepseek-v4"),
+                                         ("openrouter.ai", "anthropic/claude-opus-4-8")])
+def test_chat_wire_parity(provider_call, tmp_path, host, model):
+    reference = run.agent.Agent(tmp_path / "reference")
+    reference.cfg.update(provider=run.providers.CHAT, api_base=f"https://{host}/v1", model=model,
+                         reasoning_effort="high", max_output_tokens=123, request_extra={"temperature": 0.25})
+    reference.user, reference.prompt = "example", "Instructions"
+    reference.provider = run.providers.Chat()
+    call = {"id": "short", "type": "function", "function": {"name": "mlld", "arguments": "{}"}}
+    reference.items = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                       {"role": "tool", "tool_call_id": "short", "content": "OK"}, {"role": "user", "content": "Next"}]
+    expected = reference.provider.body(reference)
+    cfg = {"model": model, "user": reference.user, "prompt": reference.prompt, "effort": "high", "hostname": host,
+           "max_output_tokens": 123, "request_extra": {"temperature": 0.25}}
+    items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello"}]},
+             {"type": "function_call", "name": "mlld", "call_id": "short", "arguments": "{}"},
+             {"type": "function_call_output", "call_id": "short", "output": "OK"},
+             {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Next"}]}]
+    actual = provider_call("chatBody", module="./chat.mld", cfg=cfg, items=items)
+    assert actual == expected
+
+
 def test_chat_effort_parity(provider_call):
     for host, slug in [("openrouter.ai", "claude-opus"), ("api.deepseek.com", "deepseek-v4"),
                        ("api.z.ai", "glm-5.3"), ("api.moonshot.ai", "kimi-k2.7"), ("api.groq.com", "gpt-oss"),
@@ -190,6 +213,7 @@ def test_anthropic_provider(launch, tmp_path, monkeypatch):
         assert first["tools"][0]["input_schema"]["required"] == ["source", "description"]
         messages = second["messages"]
         assert [m["role"] for m in messages] == ["user", "assistant", "user", "system"]
+        assert messages[0]["content"][0]["text"].endswith("Compute a number.\n") and messages[-1]["content"]
         assert messages[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
         assert messages[1]["content"] == blocks
         assert [b["tool_use_id"] for b in messages[2]["content"]] == [b["id"] for b in blocks[2:]]
@@ -275,6 +299,7 @@ def test_copilot_provider(launch, tmp_path, monkeypatch):
     bridge.request.side_effect = sdk
     assert run.main() == 0
     assert not server.requests and len(calls) == 2
+    assert calls[0]["items"][0]["content"].endswith("Compute a number.\n")
     assert calls[0]["expected_login"] == "fixture-user"
     assert [t["name"] for t in calls[0]["tools"]] == ["mlld"]
     assert calls[1]["items"][2]["tool_call_id"] == "one" and "echo" in calls[1]["items"][2]["content"]
@@ -2503,7 +2528,8 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
             return Size(rows=24, columns=self.columns)
 
     out = Output()
-    with create_pipe_input() as keys, create_app_session(input=keys, output=out), spike_tui.Terminal(list) as client:
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=out),
+          spike_tui.Terminal(list, provider="anthropic") as client):
         def frame(needle):
             def ready():
                 screen = client.app.renderer.last_rendered_screen
@@ -2525,6 +2551,7 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
             return rows
 
         assert "Ask anything" in frame("Ask anything")[-3]
+        assert any("anthropic" in row for row in frame("anthropic"))
         keys.send_text("Explore.\r")
         wait_until(lambda: not client.messages.empty(), timeout=3)
         assert client.prompt() == "Explore."
@@ -2581,6 +2608,15 @@ def test_tui_interrupt_retry_after_tool(launch, monkeypatch):
         expect(b"Stopped.")
         assert len(server.requests) == 3
         assert server.requests[-1]["input"][-1]["content"][0]["text"] == "Stop here."
+
+
+def test_tui_chat_provider_label(launch, tmp_path, monkeypatch):
+    with contextlib.closing(fake.FakeChat([{"content": "Chat works."}])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="local-example")
+        with terminal_client() as (send, expect):
+            send(b"Start.\r")
+            expect(b"Chat works.")
+            assert api.requests[0]["model"] == "local-example"
 
 
 def test_tui_chat_editing_and_rendering(launch, screen):
