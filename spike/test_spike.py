@@ -1056,6 +1056,61 @@ def test_fork_missing_turn_leaves_no_session(launch, tmp_path, monkeypatch):
     assert list(root.iterdir()) == [directory]
 
 
+@pytest.mark.parametrize("operation", [".op:cmd", ".op:tool:w"])
+def test_project_influence_reaches_model_script_and_tool_gate(launch, tmp_path, operation):
+    server, _ = launch
+    Path("mlld-config.json").write_text('{"policy":{"import":["./rules.mld"]}}')
+    rules = """policy @rules = {
+  * { llm: { influence_from: [.untrusted] } }
+  .influenced { deny: [OP] }
+}
+export { @rules }
+"""
+    Path("rules.mld").write_text(rules.replace("OP", operation))
+    server.script = [[fakes.call("mlld", 1, source='const .untrusted @x = "orchid"\nshow @x'),
+                      fakes.call("mlld", 2, source="run cmd { touch unexpected }")], [fakes.say("Done.")]]
+    assert run.main() == 0
+    first, second = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert first.startswith("orchid\n[exit 0")
+    assert not Path("unexpected").exists()
+    if operation == ".op:cmd":
+        assert ".influenced" in second and ".op:cmd" in second
+    else:
+        assert "project policy denied" in second
+    files = list(Path(".llm/tapes/firmhand").glob("*.tape.jsonl"))
+    authors = [json.loads(f.read_text().splitlines()[0])["payload"]["host"].get("author") for f in files]
+    assert authors.count("model") == (2 if operation == ".op:cmd" else 1)
+    assert all("Compute a number." not in f.read_text() for f in files)
+
+
+def test_legacy_policy_store_is_migrated_once_without_resetting_influence(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    Path("mlld-config.json").write_text('{"policy":{"import":["./rules.mld"]}}')
+    Path("rules.mld").write_text("""policy @rules = {
+  * { llm: { influence_from: [.untrusted] } }
+  .influenced { deny: [.op:tool:w] }
+}
+export { @rules }
+""")
+    server.script = [[fakes.call("mlld", 1, source='const .untrusted @x = "orchid"\nshow @x')],
+                     [fakes.say("Done.")], [fakes.call("mlld", 2, source="show 2")], [fakes.say("Next.")]]
+    with monkeypatch.context() as patch:
+        patch.setattr(run.Project, "for_tool", lambda worker, live: None)
+        assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["mlld_store"]
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Continue."])
+    assert run.main() == 0
+    assert not fakes.meta(directory)["mlld_store"]
+    assert "project policy denied" in server.requests[-1]["input"][-2]["output"]
+    for file in Path(".llm/tapes/firmhand").glob("*.tape.jsonl"):
+        assert "orchid" not in file.read_text()
+    shutil.rmtree(".llm/tapes/firmhand")
+    server.script.append([fakes.call("mlld", 3, source="show 3")])
+    assert run.main() == 1
+    assert "policy history" in fakes.meta(directory)["finish_summary"]
+
+
 def test_branch_across_runs_preserves_workspace_policy_parent(launch, tmp_path, monkeypatch, capsys):
     server, _ = launch
     (tmp_path / "workspace" / "mlld-config.json").write_text("{}")

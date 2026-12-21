@@ -1,6 +1,7 @@
 # Firmhand next: subscription spike
 
-From the `next` worktree, with Python 3.10+ and mlld 2.2 on PATH:
+From the `next` worktree, with Python 3.10+ and mlld on PATH (or set `FIRMHAND_MLLD_BIN`). Use a build
+with `host_session.author` support, tested with mlld `35dfd416` (older 2.2 builds lack it):
 
 ```sh
 python3 -I spike/run.py --check
@@ -100,10 +101,18 @@ installation if needed. There is no API-key fallback. Separate settings and sess
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
 
+In an mlld project, the normal write gate and the workspace script share a file-backed policy session.
+The host closes its handle before a model-authored launch and reopens it to record the result labels.
+mlld writes native run records under the project’s `.llm/tapes/firmhand/`; these may contain commands and
+outputs. Keep them private and preserve them for resumes and forks. Previous classification-only policy
+records migrate on first use. A missing or invalid policy tape stops execution; an unsupported launcher is
+never retried as human-authored. Outside projects the existing standalone mode still applies.
+
 `transcript.json` is editable working context, not a deletion mechanism. A separate, credential-free mlld process
 records the session under `.llm/tapes/history/` in the session directory, never the workspace. It records the initial
 user message, accepted assistant items, calls and results, and a `firmhand.context` checkpoint with usage and notes
-for each completed turn. Before tool execution, `firmhand.batch` saves the turn, ordered call IDs, account
+for each completed turn. The assistant and its first checkpoint are written atomically.
+Before tool execution, `firmhand.batch` saves the turn, ordered call IDs, account
 fingerprint and usage. An edit adds a replacement checkpoint instead of rewriting prior events. Image snapshots
 remain in the session directory. Refused output is not recorded. Tool results marked secret are withheld from
 the tape, transcript, terminal and subsequent requests.

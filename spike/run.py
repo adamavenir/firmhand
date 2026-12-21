@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "src"), str(HERE)]
 
 from spike_history import History, HistoryError
+from spike_workspace import Project
 from firmhand import hooks, session
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
@@ -114,10 +115,45 @@ class Spike(agent.Agent):
             # Never let a saved config redirect the credentialed driver or change the workspace sandbox.
             self.cfg.update(self.pins, workdir=str(Path.cwd()))
 
-    def _run_mlld(self, *args, **kwargs):
-        result = super()._run_mlld(*args, **kwargs)
+    def _run_mlld(self, live, args, cmd, timeout, write):
+        try:
+            project = Project.for_tool(self, live)
+            if not project:
+                result = super()._run_mlld(live, args, cmd, timeout, write)
+            else:
+                result = self.run_in_project(project, args, cmd, timeout, write)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise Stop("Cannot verify or update workspace policy history; check mlld and the project tape.") from exc
         self.tool_security = result.get("security") or {}
         self.tool_failed = result["status"] != "ok"
+        return result
+
+    def run_in_project(self, project, args, cmd, timeout, write):
+        self._check_cancel()
+        with project.opened(self.meta.get("mlld_parent_session")):
+            self.meta.update(mlld_session=project.key["session"], mlld_store=False)
+            self.save_meta()
+            key, check = project.check(args)
+            verdict = check.get("verdict")
+            if verdict != "allow":
+                reason = "requires approval" if verdict == "ask" else "denied"
+                write(f"mlld: project policy {reason}; the script was not run\n")
+                return {"status": "denied", "denials": [{"verdict": verdict, "check": check.get("check")}]}
+        path = str(Path(project.live.cwd) / "firmhand-script.mld")
+        with self._cancel_lock:
+            self._check_cancel()
+            self._request = project.live.request("process", script=cmd, filePath=path,
+                                                 host_session={**project.key, "author": "model"})
+        try:
+            result = self._request.run(timeout, write, on_wait=self._cache_keepalive())
+        finally:
+            with self._cancel_lock:
+                self._request = None
+        if (result.get("error") or {}).get("code") == "INVALID_REQUEST":
+            raise Stop("Model-authored workspace sessions require mlld with host_session.author support.")
+        if not self._cancel.is_set():
+            with project.opened():
+                project.record(key, result)
         return result
 
     def show_context(self, items, meta, tail=0):
