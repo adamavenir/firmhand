@@ -1524,3 +1524,147 @@ run.Spike.tool_mlld = stop
     assert run.main() == 0
     recovered = json.loads(capsys.readouterr().out)["items"]
     assert "Earlier." in json.dumps(recovered) and "[withheld: secret]" in json.dumps(recovered)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX line-oriented terminal")
+def test_live_steer_finishes_current_script_and_skips_rest(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    first = "run cmd { touch started }\nrun cmd { sleep 1 }\nrun cmd { touch finished }"
+    server.script = [[fakes.call("mlld", 1, source=first),
+                      fakes.call("mlld", 2, source="run cmd { touch unexpected }"),
+                      fakes.call("mlld", 3, source="run cmd { touch third }")], [fakes.say("Redirected.")]]
+    master, slave = os.openpty()
+    with os.fdopen(master, "wb", buffering=0) as keyboard, os.fdopen(slave, "rb") as terminal:
+        with subprocess.Popen(chat_command(), stdin=terminal, stdout=subprocess.PIPE) as proc:
+            try:
+                keyboard.write(b"Run the batch.\n")
+                deadline = time.monotonic() + 10
+                while not Path("started").exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert Path("started").exists() and not Path("finished").exists()
+                keyboard.write(b"  \nStop after this one.\nExplain instead.\n")
+                while len(server.requests) < 2 and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert len(server.requests) == 2
+                keyboard.write(b"\x04")
+                stdout, _ = proc.communicate(timeout=5)
+                assert proc.returncode == 0 and stdout.strip() == b"Redirected."
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    assert Path("finished").exists() and not Path("unexpected").exists() and not Path("third").exists()
+    context = server.requests[1]["input"]
+    results = [i for i in context if i.get("type") == "function_call_output"]
+    assert [i["call_id"] for i in results] == ["call_mlld_1", "call_mlld_2", "call_mlld_3"]
+    assert "exit 0" in results[0]["output"]
+    assert all("Not started" in i["output"] and "redirected" in i["output"] for i in results[1:])
+    assert [i["content"][0]["text"] for i in context[-2:] if i["role"] == "user"] == [
+        "Stop after this one.", "Explain instead."
+    ]
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["tool_calls"] == 1
+    events = history_events(directory, conversation=True)
+    assert [e["type"] for e in events] == ["message", "assistant_turn", "tool_call", "tool_result",
+                                          "tool_failed", "tool_failed", "message", "message", "assistant_turn"]
+    before = fakes.transcript(directory)
+    (directory / "transcript.json").unlink()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
+    assert run.main() == 0
+    assert json.loads(capsys.readouterr().out)["items"] == before
+
+
+def test_steering_at_last_tool_after_edit_resets_request_budget(launch, tmp_path, monkeypatch, updates):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
+    settings = run.Spike.settings
+    monkeypatch.setattr(run.Spike, "settings", lambda self: {**settings(self), "limit": 1})
+    waiting = []
+
+    def tool(self, args, number):
+        (self.h / "transcript.json").write_text('{"items": []}')
+        waiting.append(["One.", "Two."])
+        return "Saved."
+
+    monkeypatch.setattr(run, "read_steering", lambda: waiting.pop() if waiting else [])
+    monkeypatch.setattr(run.Spike, "tool_mlld", tool)
+    assert chat(monkeypatch, "Start.\n") == 0
+    assert len(server.requests) == 2
+    assert set(updates[0]) == {"turn", "replace", "steer"}
+    context = server.requests[-1]["input"]
+    assert [i["content"][0]["text"] for i in context if i.get("role") == "user"] == ["One.", "Two."]
+    assert sum(i.get("output") == "Saved." for i in context) == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["model_calls"] == 2
+
+
+def test_steering_before_dispatch_checks_login_before_recording(launch, tmp_path, monkeypatch, capsys):
+    server, store = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    execute = Mock(side_effect=AssertionError("started a redirected call"))
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+
+    def steer():
+        store.load.return_value = {"active": "different"}
+        return ["Do not send."]
+
+    monkeypatch.setattr(run, "read_steering", steer)
+    assert chat(monkeypatch, "Start.\n") == 1
+    assert "login changed" in capsys.readouterr().err
+    execute.assert_not_called()
+    assert len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert "Do not send." not in json.dumps(history_events(directory))
+    assert "Do not send." not in json.dumps(fakes.transcript(directory))
+
+
+def test_steering_before_first_tool_applies_only_to_that_batch(launch, monkeypatch, updates):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.call("mlld", 2, source="show 2")],
+                     [fakes.say("Done.")]]
+    waiting = [["Change course."]]
+    monkeypatch.setattr(run, "read_steering", lambda: waiting.pop() if waiting else [])
+    execute = Mock(return_value="Result.")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    assert chat(monkeypatch, "Start.\n") == 0
+    assert execute.call_count == 1 and execute.call_args.args[0]["source"] == "show 2"
+    assert [u.get("steer") for u in updates] == [["Change course."], None]
+    assert json.dumps(server.requests[-1]["input"]).count("Change course.") == 1
+
+
+def test_piped_followups_do_not_steer_tool_batch(launch, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)], [fakes.say("First.")],
+                     [fakes.say("Second.")]]
+    execute = Mock(return_value="Result.")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    assert chat(monkeypatch, "Start.\nLater.\n") == 0
+    assert execute.call_count == 2 and len(server.requests) == 3
+    assert "Later." not in json.dumps(server.requests[1])
+    assert server.requests[2]["input"][-1]["content"][0]["text"] == "Later."
+
+
+def test_steering_refreshes_login_without_replaying_completed_tool(launch, monkeypatch):
+    server, store = launch
+    server.script = [[], [fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Done.")]]
+    original = fakes.send_sse
+
+    def send(handler, events):
+        if len(server.requests) in (1, 3):
+            return fakes.send_json(handler, 401, {})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    waiting = []
+
+    def tool(*args):
+        waiting.append(["Report the result."])
+        return "Finished."
+
+    execute = Mock(side_effect=tool)
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    monkeypatch.setattr(run, "read_steering", lambda: waiting.pop() if waiting else [])
+    assert chat(monkeypatch, "Start.\n") == 0
+    execute.assert_called_once()
+    assert len(server.requests) == 4 and store.access_token.call_count == 3
+    assert server.requests[2] == server.requests[3]
+    assert json.dumps(server.requests[3]["input"]).count("Report the result.") == 1

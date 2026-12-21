@@ -20,6 +20,11 @@ limit). Only the fixed chat question gets an answer, never a guard or policy rev
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
 ends the run. The driver restarts on credential refresh, not between prompts.
 
+In an interactive POSIX terminal, **Enter steers**: type a new message while the agent works. A running script
+finishes, but remaining calls in that batch are marked not started. If you send a message while the model is
+responding, its request finishes before the agent checks for input, so it can skip the entire proposed batch.
+Messages arrive in order before the next model request. Piped lines remain separate prompts.
+
 Ctrl-C during a request or tool stops work. Interactive `--chat` prompts again if a checkpoint exists; enter a
 new message to continue or Ctrl-D to exit with status 130. `-p` and piped chat exit immediately with status 130
 without consuming another prompt. An interrupted script may already have changed files.
@@ -116,7 +121,7 @@ gets up to two retries, counting usage but not adding blank messages. Refusals a
 On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
 rejected request counts toward the cap. This does not rerun completed tools. Other HTTP errors stop the run.
-There is no live steering or automatic compaction. The original CLI is unchanged.
+There is no automatic compaction. The original CLI is unchanged.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
 to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.

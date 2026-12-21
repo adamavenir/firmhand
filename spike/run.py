@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import sys
@@ -123,9 +124,10 @@ class Spike(agent.Agent):
             raise KeyboardInterrupt
         return ack
 
-    def tool(self, number, call):
-        if self.interrupted:
-            item = {**call["result"], "output": "Not started: the user interrupted this batch."}
+    def tool(self, number, call, *, redirected):
+        if self.interrupted or redirected:
+            reason = "interrupted" if self.interrupted else "redirected"
+            item = {**call["result"], "output": f"Not started: the user {reason} this batch."}
             self.history.result(item, True, {})
             return item
         self.history.call(call)
@@ -186,8 +188,11 @@ class Spike(agent.Agent):
             prefix = self.items if self.replace_pending else None
             self.history.checkpoint(batch, [], prefix, self.account_tag(self.history), pending=True)
             self.save_meta()
+        steering = []
         for number, call in enumerate(batch["calls"], 1):
-            self.items.append(self.tool(number, call))
+            if self.next_prompt and not self.interrupted and not steering:
+                steering = read_steering()
+            self.items.append(self.tool(number, call, redirected=bool(steering)))
         self.load_transcript_if_edited(when="mid-turn")
         notes_start = len(self.items)
         self.flush_notes()
@@ -204,9 +209,22 @@ class Spike(agent.Agent):
         self.replace_pending = False
         if not batch["more"] and (self.next_prompt is None or batch["empty"]):
             return None
+        # outgoing() may return self.items itself. Freeze the prefix before appending new messages locally.
+        ack = {"turn": turn}
         if replace:
-            return {"turn": turn, "replace": self.transcript()}
-        return {"turn": turn, "append": self.items[host_start:]}
+            ack["replace"] = self.transcript()[:]
+        else:
+            ack["append"] = self.items[host_start:]
+        if self.next_prompt and batch["more"] and not self.interrupted:
+            # Also catch input during the last tool. All calls must be paired before the new user messages.
+            steering.extend(read_steering())
+            if steering:
+                self.check_login()
+                for text in steering:
+                    self.history.user(text)
+                    self.append_user(text)
+                ack["steer"] = steering
+        return ack
 
     def settings(self):
         cfg = self.cfg
@@ -287,6 +305,8 @@ class Spike(agent.Agent):
             ack = self.accept(batch)
             if ack is not None:
                 if batch["more"]:
+                    if ack.get("steer"):
+                        deadline = time.monotonic() + 3600
                     update(ack)
                 else:
                     pending = batch["answer"], ack
@@ -471,6 +491,24 @@ def list_sessions(binary):
         result = reader.request("process", script=script, filePath=str(root / "sessions.mld"),
                                 payload={"ids": ids, "cwd": str(Path.cwd())}, tape=False)
         return json.loads(result["output"])
+
+
+def read_steering():
+    # A POSIX terminal in line mode becomes readable on Enter. A pipe holds future prompts, not live input.
+    if os.name != "posix" or not sys.stdin.isatty():
+        return []
+    try:
+        fd = sys.stdin.fileno()
+    except OSError:
+        return []
+    messages = []
+    while select.select([fd], [], [], 0)[0]:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        if line.strip():
+            messages.append(line.strip())
+    return messages
 
 
 def read_prompt(answer=None):
