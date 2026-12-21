@@ -20,7 +20,8 @@ exe @finishTurn(edited, pending, roles, notices, status, empty) = [
 exe @advance(items, kept, results, ack, messages) = [
   let @context = @ack.replace ?? [...@items, ...@kept, ...@results, ...@ack.append]
   let @users = for @text in @messages [
-    => { type: "message", role: "user", content: [{ type: "input_text", text: @text }] }
+    let @images = @ack.images[@mx.for.index] ?? []
+    => { type: "message", role: "user", content: [{ type: "input_text", text: @text }, ...@images] }
   ]
   => [...@context, ...@users]
 ]

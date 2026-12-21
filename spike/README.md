@@ -75,6 +75,12 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 - Type `/` for local commands, `@` to complete a workspace path, or `?` on an empty draft for shortcuts.
 - Ctrl-F searches scrollback. Ctrl-G opens the draft in your editor. Esc stops the current turn while busy.
 - Paste multiple lines as one draft in terminals supporting bracketed paste. Up recalls earlier prompts.
+- Ctrl-V pastes a clipboard image. Drop an image file or select it from `@` completion to insert an `[Image #N]`
+  placeholder. Backspace or Delete removes the whole placeholder. A local image path in a message also attaches
+  the file; quote paths with spaces. Up recalls submitted file paths but not clipboard images.
+- Attach up to eight PNG, JPEG, GIF or WebP images per message, including when steering. The editor accepts files
+  up to 20 MB and resizes large images to fit the configured budget (at most 4 MB each). Submitted snapshots stay
+  with the session across resume, forks and provider changes. `--chat` and `-p` treat paths as ordinary text.
 - PgUp/PgDn scroll through messages. End returns to the latest message.
 - Ctrl-C clears an idle draft or interrupts work. Pending messages are discarded on interruption; send a fresh
   prompt to continue from a checkpoint. Ctrl-D at an empty idle prompt quits.
@@ -195,9 +201,10 @@ records the session under `.llm/tapes/history/` in the session directory, never 
 user message, accepted assistant items, calls and results, and a `firmhand.context` checkpoint with usage and notes
 for each completed turn. The assistant and its first checkpoint are written atomically.
 Before tool execution, `firmhand.batch` saves the turn, ordered call IDs, account
-fingerprint and usage. An edit adds a replacement checkpoint instead of rewriting prior events. Image snapshots
-remain in the session directory. Refused output is not recorded. Tool results marked secret are withheld from
-the tape, transcript, terminal and subsequent requests.
+fingerprint and usage. An edit adds a replacement checkpoint instead of rewriting prior events. For an image attachment,
+`firmhand.images` records the snapshot references atomically with the user message. The bytes stay in the session
+image directory, not in the tape or journal. Refused output is not recorded. Tool results marked secret are withheld
+from the tape, transcript, terminal and subsequent requests.
 The tape is local and unsigned by default; treat it as private, untrusted data. Keep the entire session together.
 This tape is independent of workspace policy checks. A history write failure stops the run.
 

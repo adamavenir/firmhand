@@ -34,15 +34,13 @@ class History:
             raise HistoryError(f"Cannot access session history ({method})")
         return frame["result"]
 
-    def open(self, text=None):
+    def open(self):
         result = self.request("tape:open", name="history", host="firmhand", session=self.session,
                               basePath=str(self.directory), lockWaitMs=0)
         self.tape = result["tape"]
-        if text is not None:
-            self.user(text)
 
-    def user(self, text):
-        self.write("userRecord", text=text)
+    def user(self, text, images=()):
+        self.write("userRecord", text=text, images=images)
 
     def close(self):
         try:

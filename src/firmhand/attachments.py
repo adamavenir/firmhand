@@ -1,6 +1,7 @@
 """Budgets for user-attached images, separate from file previews and model tool output."""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,15 @@ IMAGES_MAX = 8
 # Eight base64 attachments must still fit in the 64 MB message envelope, with room for text.
 OUTPUT_MAX = 4_000_000
 OUTPUT_MIN = 1024
+
+
+@dataclass(frozen=True)
+class Message:
+    """A submitted prompt owns the prepared bytes, not a path or a reference to the mutable editor."""
+
+    text: str
+    images: tuple[bytes, ...] = field(default=(), repr=False)
+    labels: tuple[str, ...] = ()
 
 
 def budget(cfg: dict[str, Any]) -> int:

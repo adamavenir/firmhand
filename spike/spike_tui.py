@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from prompt_toolkit.filters import Condition
@@ -19,7 +20,7 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.console import Console, Group
 from rich.text import Text
 
-from firmhand import __version__, brand, connections, inputs, session, style, tui, ui
+from firmhand import __version__, attachments, brand, connections, inputs, session, style, tui, ui
 from firmhand.runtime import agent, providers
 
 
@@ -111,7 +112,7 @@ class ToolEntry(ui.Deferred):
 class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
-    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "ctrl+v", "esc esc", "ctrl+r")]
+    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "esc esc", "ctrl+r")]
     commands = {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort",
                 "/sessions": "switch conversations", "/new": "start a new conversation",
                 "/fork": "branch at a completed turn", "/rename": "name this conversation",
@@ -143,13 +144,31 @@ class Composer(tui.InputArea):
             return [("class:dim", "Enter steers · Ctrl-C stops")]
         return super()._hints()
 
+    def _accept_menu(self):
+        insert = self.menu[self.menu_at][0]
+        if insert.startswith("@") and insert.endswith(" "):
+            path = insert[1:-1]
+            if inputs.image_path(path, self.host.cwd):
+                token = self.host.on_paste(path)
+                if token.startswith("[Image #"):
+                    word = self.buffer.document.text_before_cursor.split()[-1]
+                    self.buffer.delete_before_cursor(len(word))
+                    self.buffer.insert_text(token)
+                    return token
+        return super()._accept_menu()
+
     def _submit(self):
         host, buf = self.host, self.buffer
         text = buf.text.strip()
         if not text or self.finding or host.loading or host.switch or host.picker:
             return
         command = text.split(maxsplit=1)[0]
-        buf.reset(append_to_history=command not in self.commands)
+        if command not in self.commands:
+            kept = host.for_history(text).strip()
+            history = buf.history.get_strings()
+            if kept and (not history or history[-1] != kept):
+                buf.history.append_string(kept)
+        buf.reset()
         self._text_changed()
         if command in ("/sessions", "/new", "/fork", "/rename"):
             host._navigate(*text.split())
@@ -162,7 +181,12 @@ class Composer(tui.InputArea):
         else:
             host.viewing = False
             host.waiting = False
-            host.messages.put(text)
+            expanded, images, labels, problems = host.compose(text)
+            for problem in problems:
+                host.renderer.notice(clean(problem), "warn")
+            message = attachments.Message(expanded, tuple(data for _, data in images), tuple(labels))
+            host.messages.put(Queued(message, text, host.images, host.image_paths, host.pastes))
+            host.images, host.image_paths, host.pastes = {}, {}, {}
             host.log.bottom()
 
     def _bindings(self):
@@ -228,24 +252,35 @@ class Composer(tui.InputArea):
         return keys
 
 
+@dataclass
+class Queued:
+    # Up must restore editable placeholders until the driver claims this submission.
+    message: attachments.Message
+    draft: str
+    images: dict
+    paths: dict
+    pastes: dict
+
+
 class Inbox(queue.Queue):
     """The editor can reclaim a steering message only until the launcher takes it."""
 
     def pending(self):
         with self.mutex:
-            return [text for text in self.queue if isinstance(text, str)]
+            return [entry.draft for entry in self.queue if isinstance(entry, Queued)]
 
     def take_back(self):
         with self.mutex:
-            if self.queue and isinstance(self.queue[-1], str):
+            if self.queue and isinstance(self.queue[-1], Queued):
                 return self.queue.pop()
             return None
 
 
-class Terminal:
+class Terminal(ui.PasteBuffer):
     BROWSE = object()
 
     def __init__(self, sessions, *, resuming=False, provider="ChatGPT"):
+        super().__init__(Path.cwd())
         self.sessions = sessions
         self.loading = False
         self.picker = []
@@ -318,7 +353,11 @@ class Terminal:
         return self.messages.pending()
 
     def take_back(self):
-        return self.messages.take_back()
+        entry = self.messages.take_back()
+        if entry is not None:
+            self.images, self.image_paths, self.pastes = entry.images, entry.paths, entry.pastes
+            return entry.draft
+        return None
 
     def activity(self):
         return self.renderer.activity(self.turn_t0, self.stopping, [clean(text) for text in self.queued])
@@ -326,11 +365,11 @@ class Terminal:
     def footer_parts(self):
         return self.model, self.level, self.usage
 
-    def on_paste(self, data):
-        return data
+    def image_budget(self):
+        return attachments.budget(self.cfg)
 
-    def paste_image(self):
-        self.editor.flash("Image paste is not available in this client.")
+    def flash(self, text):
+        self.editor.flash(clean(text))
 
     def expand_last(self):
         if not self.picker:
@@ -526,9 +565,9 @@ class Terminal:
         self.directory = directory
         self.app.invalidate()
 
-    def _message(self, text, user=False):
+    def _message(self, text, user=False, labels=()):
         if user:
-            self.renderer.user(clean(text))
+            self.renderer.user(clean(text), [clean(label) for label in labels])
         else:
             self.renderer.reply(clean(text))
 
@@ -579,7 +618,9 @@ class Terminal:
                 if first and text.startswith("<context>\n") and "\n</context>\n\n" in text:
                     text = text.partition("\n</context>\n\n")[2].rstrip()
                 first = False
-                self._message(text, user=True)
+                count = row.get("images", 0)
+                labels = [f"{count} image{'s' if count != 1 else ''}"] if count else []
+                self._message(text, user=True, labels=labels)
             elif kind == "assistant":
                 self._message(row["text"])
             elif kind in ("script", "outcome"):
@@ -622,41 +663,43 @@ class Terminal:
         self.busy = self.stopping = False
         self.waiting = True
         self.app.invalidate()
-        text = self.messages.get()
-        while text is self.BROWSE or isinstance(text, tuple):
-            if text is self.BROWSE:
+        entry = self.messages.get()
+        while entry is self.BROWSE or isinstance(entry, tuple):
+            if entry is self.BROWSE:
                 self.selected = 0
                 self.picker = self.sessions()
                 if not self.picker:
                     self.console.print("No saved sessions in this workspace.", style="dim")
             else:
-                message = self.change_target(*text)
+                message = self.change_target(*entry)
                 self.console.print(clean(message), style="dim")
                 if self.closed.is_set():
                     return None
             self.loading = False
             self.waiting = True
             self.app.invalidate()
-            text = self.messages.get()
+            entry = self.messages.get()
         self.waiting = False
-        if text is not None:
+        if entry is not None:
             self.turn_t0 = time.time()
             self.renderer("model_call", {})
             self.busy = True
-            self._message(text, user=True)
-        return text
+            message = entry.message
+            self._message(message.text, user=True, labels=message.labels)
+            return message
+        return None
 
     def steering(self):
         messages = []
         while True:
             try:
-                text = self.messages.get_nowait()
+                entry = self.messages.get_nowait()
             except queue.Empty:
                 break
-            if text is None:
+            if entry is None:
                 self.messages.put(None)
                 break
-            messages.append(text)
+            messages.append(entry.message)
         return messages
 
     def interrupted(self):
@@ -688,7 +731,7 @@ class Terminal:
         elif kind == "commentary":
             self._message(data["text"])
         elif kind == "steered":
-            self._message(data["text"], user=True)
+            self._message(data["text"], user=True, labels=data.get("labels", ()))
         elif kind == "notice":
             self.renderer.notice(clean(data["text"]), "warn")
         elif kind == "transcript_edit":

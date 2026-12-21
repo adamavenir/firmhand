@@ -1,8 +1,11 @@
 >> Pure constructors for the conversation tape read by history.mld. Only the host can append these records.
 const @tool = "harness:firmhand/mlld"
 
-exe @userRecord(text) = [
-  => [{ kind: "user", conversation: "main", text: @text }]
+>> The native user record is text-only. Append its snapshot references in the same atomic write.
+exe @userRecord(text, images) = [
+  let @user = { kind: "user", conversation: "main", text: @text }
+  if !@images.length [ => [@user] ]
+  => [@user, { kind: "event", type: "firmhand.images", data: { parts: @images } }]
 ]
 
 exe @callRecord(call) = [

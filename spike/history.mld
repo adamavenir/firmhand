@@ -1,10 +1,16 @@
 >> Rebuild a committed working context. Never execute recorded tools or trust edits as host events.
 tape @history = { name: "history" }
 
-exe @items(event, replies) = [
+>> Only the event immediately following the user record can supply its image parts.
+exe @images(next) = [
+  => @next.type == "firmhand.images" ? @next.payload.data.parts : []
+]
+
+exe @items(event, replies, next) = [
   let @entry = @event.payload
   if @event.type == "message" [
-    => [{ type: "message", role: "user", content: [{ type: "input_text", text: @entry.text }] }]
+    let @parts = [{ type: "input_text", text: @entry.text }, ...@images(@next)]
+    => [{ type: "message", role: "user", content: @parts }]
   ]
   if @event.type == "assistant_turn" [
     let @message = @replies[@entry.turn_id].payload.message
@@ -42,14 +48,15 @@ exe @branch(query, end, name, source, totals) = [
   >> Keep images from earlier edits too, so a branch can itself be rewound.
   let @snapshots = @marks.map(@item.payload.data.replace ?? []).flat()
   let @parts = @snapshots.filter(@item.role == "user").map(@item.content).flat()
-  let @images = @parts.filter(@item.type == "input_image").map(@item.image_url)
+  let @attached = @copy.select({ ...@query, type: "firmhand.images" }).map(@item.payload.data.parts).flat()
+  let @urls = [...@parts, ...@attached].filter(@item.type == "input_image").map(@item.image_url)
   let @turn = @end.payload.data.turn
   let @info = { history_session: @query.session, forked_from: @source, fork_turn: @turn }
   let @meta = {
     ...@totals, turn: @turn, status: "idle", tool_calls: @tools.length,
     cost_known: @costs.every(@item != null), cost_usd: @costs.reduce(@acc + (@item ?? 0), 0)
   }
-  => { images: @images, info: @info, meta: @meta }
+  => { images: @urls, info: @info, meta: @meta }
 ]
 
 >> A tool_call records dispatch intent, not proof that a process finished or even started.
@@ -58,7 +65,7 @@ exe @recover(query, batch, tail, restored) = [
   let @results = @tail.filter(@item.type == "tool_result" || @item.type == "tool_failed")
   let @outputs = for @id in @batch.ids [
     let @result = @results.find(@item.payload.tool_use_id == @id)
-    let @part = @result ? @items(@result, []) : []
+    let @part = @result ? @items(@result, [], null) : []
     let @text = match [
       @calls.includes(@id) => "Agent stopped. Outcome unknown; the script may still be running or have changed files."
       * => "Not started: the agent stopped before dispatch."
@@ -95,7 +102,7 @@ exe @context(base, end, query, through, replies) = [
   ]
   let @range = { ...@query, before: @through, "after"?: @base ? `${@base.session_id}/${@base.id}` : null }
   let @events = @history.select(@range)
-  let @parts = for @event in @events => @items(@event, @replies)
+  let @parts = for @event in @events => @items(@event, @replies, @events.at(@mx.for.index + 1))
   let @prefix = @base.payload.data.replace ?? []
   => [...@prefix, ...@parts.flat(), ...@end.payload.data.notes]
 ]
@@ -140,11 +147,14 @@ exe @restore(session, turn, branchName, recovering, source) = [
 ]
 
 >> Scrollback follows recorded events, never the editable replacements used for the next model request.
-exe @display(event, replies) = [
+exe @display(event, replies, next) = [
   let @entry = @event.payload
-  if @event.type == "message" [ => { kind: "user", text: @entry.text } ]
+  if @event.type == "message" [
+    let @attached = @images(@next)
+    => { kind: "user", text: @entry.text, "images"?: @attached.length ? @attached.length : null }
+  ]
   if @event.type == "assistant_turn" [
-    let @output = @items(@event, @replies)
+    let @output = @items(@event, @replies, null)
     let @messages = @output.filter(@item.type == "message" && @item.role == "assistant")
     let @parts = @messages.map(@item.content).flat()
     let @texts = for @part in @parts if @part.isString() || @part.type == "output_text" || @part.type == "text" [
@@ -162,7 +172,7 @@ exe @display(event, replies) = [
     => { kind: "script", id: @entry.tool_use_id, title: @title, source: @entry.args.source }
   ]
   if @event.type == "tool_result" || @event.type == "tool_failed" [
-    let @result = @items(@event, [])
+    let @result = @items(@event, [], null)
     => {
       kind: "outcome", id: @entry.tool_use_id, failed: @event.type == "tool_failed",
       output: @result[0].output ?? "[result unavailable]"
@@ -183,7 +193,7 @@ exe @timeline(session) = [
   let @conversation = @history.conversation({ ...@query, conversation: "main" })
   let @replies = @conversation.events.filter(@item.type == "assistant_turn")
   let @events = @history.select(@query)
-  let @rows = for @event in @events => @display(@event, @replies)
+  let @rows = for @event in @events => @display(@event, @replies, @events.at(@mx.for.index + 1))
   => @rows.filter(@item != null)
 ]
 

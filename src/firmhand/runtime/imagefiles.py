@@ -62,7 +62,7 @@ def local_data(raw: str, workdir: Path, home: Path | None = None, limit: int = M
     return _read(path, limit)
 
 
-def _store(home: Path, data: bytes) -> str:
+def store(home: Path, data: bytes) -> str:
     folder = home / DIRECTORY
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder.is_symlink():
@@ -151,7 +151,7 @@ def capture(agent: Any) -> list[dict[str, Any]]:
         workdir = Path(agent.cfg.get("workdir") or "/app")
         cap = agent.cfg.get("image_max_bytes")
         limit = min(cap, MAX_BYTES) if type(cap) is int and cap > 0 else MAX_BYTES
-        return _store(agent.h, local_data(url, workdir, agent.h, limit))
+        return store(agent.h, local_data(url, workdir, agent.h, limit))
 
     return _replace(agent.items, agent.provider.name, freeze)
 

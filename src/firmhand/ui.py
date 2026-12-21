@@ -1276,7 +1276,105 @@ def said_item(provider: str, text: str) -> dict[str, Any] | None:
     return None
 
 
-class Interactive:
+class PasteBuffer:
+    """The original and mlld terminal editors share placeholder, attachment and recall semantics."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.cwd = cwd
+        self.images: dict[int, tuple[str, bytes]] = {}
+        self.image_paths: dict[int, str] = {}          # an image pasted as a file: its path, for the history
+        self.pastes: dict[int, str] = {}
+
+    def image_budget(self) -> int:
+        raise NotImplementedError
+
+    def flash(self, text: str) -> None:
+        raise NotImplementedError
+
+    def add_image(self, data: bytes, label: str) -> str:
+        try:
+            data = attachments.prepare(data, self.image_budget())
+        except ValueError as exc:
+            self.flash(f"{label} was not attached ({exc})")
+            return ""
+        n = len(self.images) + 1
+        self.images[n] = (label, data)
+        return f"[Image #{n}]"
+
+    def expand_pastes(self, text: str) -> str:
+        for n, body in self.pastes.items():
+            text = text.replace(f"[Pasted text #{n} +{paste_lines(body)} lines]", body)
+        return text
+
+    def for_history(self, text: str) -> str:
+        """What ↑ brings back of a sent message: pasted text whole, an image file by its path (it attaches again);
+        a clipboard image, which nothing can bring back, is left out."""
+        text = self.expand_pastes(text)
+        for n, path in self.image_paths.items():
+            text = text.replace(f"[Image #{n}]", shlex.quote(path))
+        return re.sub(r"\[Image #\d+\] ?", "", text)
+
+    def paste_image(self) -> str | None:
+        data = inputs.clipboard_image()
+        if not data:
+            self.flash("No image on the clipboard (Cmd+V pastes text)")
+            return None
+        token = self.add_image(data, "clipboard")
+        return token + " " if token else None
+
+    def on_paste(self, data: str) -> str:
+        path = inputs.image_path(data, self.cwd)
+        if path:
+            try:
+                token = self.add_image(attachments.read(path), path.name)
+            except OSError:
+                self.flash(f"{path.name} could not be read")
+                return ""
+            if token:
+                self.image_paths[len(self.images)] = str(path)
+                return token + " "
+        lines = paste_lines(data)
+        if len(data) > 1500 or lines > 20:
+            n = len(self.pastes) + 1
+            self.pastes[n] = data
+            return f"[Pasted text #{n} +{lines} lines] "
+        return data
+
+    def compose(self, text: str) -> tuple[str, list[tuple[str, bytes]], list[str], list[str]]:
+        """What the model receives: pasted text expanded, `[Image #n]` and named image files attached. Returns
+        (text, images as (label, bytes), attachment labels to show, problems)."""
+        text = self.expand_pastes(text)
+        images: list[tuple[str, bytes]] = []
+        labels: list[str] = []
+        budget = self.image_budget()
+        problems: list[str] = []
+        for n in dict.fromkeys(int(x) for x in re.findall(r"\[Image #(\d+)\]", text)):
+            if n in self.images:
+                if len(images) >= attachments.IMAGES_MAX:
+                    problems.append(f"Only {attachments.IMAGES_MAX} images can be attached per message.")
+                    return text, images, labels, problems
+                label, data = self.images[n]
+                try:
+                    data = attachments.prepare(data, budget)  # the model may have changed since paste
+                except ValueError as exc:
+                    problems.append(f"{label} was not attached ({exc})")
+                    continue
+                images.append((label, data))
+                labels.append(f"[Image #{n}] {label} · {size_text(len(data))}")
+        found, notes = inputs.find_images(text, self.cwd, budget, remaining=attachments.IMAGES_MAX - len(images))
+        problems.extend(notes)
+        for path, data in found:
+            images.append((path.name, data))
+            labels.append(f"{short_path(path)} · {size_text(len(data))}")
+        return text, images, labels, problems
+
+    def forget_inputs(self) -> None:
+        self.images.clear()
+        self.image_paths.clear()
+        self.pastes.clear()
+
+
+class Interactive(PasteBuffer):
     """The input stays at the bottom while the model works in a background thread. Enter while it works sends a
     message for its next step; Esc or Ctrl-C stops the turn; Ctrl-D quits when idle."""
 
@@ -1286,7 +1384,7 @@ class Interactive:
     def __init__(self, session_dir: Path, cwd: Path, *, console: Console | None = None,
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
                  overrides: dict[str, Any] | None = None) -> None:
-        self.cwd = cwd
+        super().__init__(cwd)
         # --model, --effort and the rest as given to this process: /new and /fork keep them, as the first one had
         self.overrides = dict(overrides or {})
         self.hidden_steps = 0                            # of a resumed session, not drawn (ctrl+o draws them)
@@ -1320,9 +1418,6 @@ class Interactive:
         self.queued: list[str] = []
         self.queue_lock = threading.RLock()
         self.sent_as: dict[str, str] = {}       # a queued message as typed -> as the model gets it (@ expanded)
-        self.images: dict[int, tuple[str, bytes]] = {}
-        self.image_paths: dict[int, str] = {}          # an image pasted as a file: its path, for the history
-        self.pastes: dict[int, str] = {}
         self.prefill = ""
         self.model_cache: dict[tuple[Any, Any], list[str]] = {}
         self.resumed = False
@@ -1462,50 +1557,8 @@ class Interactive:
         if snap is not None:
             snap.wait()
 
-    def add_image(self, data: bytes, label: str) -> str:
-        try:
-            data = attachments.prepare(data, attachments.budget(self.agent.cfg))
-        except ValueError as exc:
-            self.flash(f"{label} was not attached ({exc})")
-            return ""
-        n = len(self.images) + 1
-        self.images[n] = (label, data)
-        return f"[Image #{n}]"
-
-    def expand_pastes(self, text: str) -> str:
-        for n, body in self.pastes.items():
-            text = text.replace(f"[Pasted text #{n} +{paste_lines(body)} lines]", body)
-        return text
-
-    def for_history(self, text: str) -> str:
-        """What ↑ brings back of a sent message: pasted text whole, an image file by its path (it attaches again);
-        a clipboard image, which nothing can bring back, is left out."""
-        text = self.expand_pastes(text)
-        for n, path in self.image_paths.items():
-            text = text.replace(f"[Image #{n}]", shlex.quote(path))
-        return re.sub(r"\[Image #\d+\] ?", "", text)
-
-    def paste_image(self) -> str | None:
-        data = inputs.clipboard_image()
-        if not data:
-            self.flash("No image on the clipboard (Cmd+V pastes text)")
-            return None
-        token = self.add_image(data, "clipboard")
-        return token + " " if token else None
-
-    def on_paste(self, data: str) -> str:
-        path = inputs.image_path(data, self.cwd)
-        if path:
-            token = self.add_image(attachments.read(path), path.name)
-            if token:
-                self.image_paths[len(self.images)] = str(path)
-                return token + " "
-        lines = paste_lines(data)
-        if len(data) > 1500 or lines > 20:
-            n = len(self.pastes) + 1
-            self.pastes[n] = data
-            return f"[Pasted text #{n} +{lines} lines] "
-        return data
+    def image_budget(self) -> int:
+        return attachments.budget(self.agent.cfg)
 
     def expand_last(self) -> None:
         """ctrl+o: on the full screen, every run of commands opens up to each command and its whole output (again to
@@ -1719,34 +1772,6 @@ class Interactive:
         if self.log is None:
             self.renderer.notice("Session saved · firmhand -c resumes it here")
         return 0
-
-    def compose(self, text: str) -> tuple[str, list[tuple[str, bytes]], list[str], list[str]]:
-        """What the model receives: pasted text expanded, `[Image #n]` and named image files attached. Returns
-        (text, images as (label, bytes), attachment labels to show, problems)."""
-        text = self.expand_pastes(text)
-        images: list[tuple[str, bytes]] = []
-        labels: list[str] = []
-        budget = attachments.budget(self.agent.cfg)
-        problems: list[str] = []
-        for n in dict.fromkeys(int(x) for x in re.findall(r"\[Image #(\d+)\]", text)):
-            if n in self.images:
-                if len(images) >= attachments.IMAGES_MAX:
-                    problems.append(f"Only {attachments.IMAGES_MAX} images can be attached per message.")
-                    return text, images, labels, problems
-                label, data = self.images[n]
-                try:
-                    data = attachments.prepare(data, budget)  # the model may have changed since paste
-                except ValueError as exc:
-                    problems.append(f"{label} was not attached ({exc})")
-                    continue
-                images.append((label, data))
-                labels.append(f"[Image #{n}] {label} · {size_text(len(data))}")
-        found, notes = inputs.find_images(text, self.cwd, budget, remaining=attachments.IMAGES_MAX - len(images))
-        problems.extend(notes)
-        for path, data in found:
-            images.append((path.name, data))
-            labels.append(f"{short_path(path)} · {size_text(len(data))}")
-        return text, images, labels, problems
 
     def handle(self, text: str) -> str | None:
         stripped = text.strip()
@@ -2903,11 +2928,6 @@ class Interactive:
             text, which = blocks[pick][1], f"code block from the {which}"
         tui.copy_to_clipboard(text, self.prompt.app.output if self.prompt else self.pt_output)
         self.say(f"Copied the model's {which} ({len(text):,} characters).", "ok")
-
-    def forget_inputs(self) -> None:
-        self.images.clear()
-        self.image_paths.clear()
-        self.pastes.clear()
 
     def start_over(self) -> None:
         """Another session on the screen (/new, /resume, /fork): the last one's conversation goes; this one's welcome

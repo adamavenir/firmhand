@@ -26,6 +26,7 @@ else:
     from spike_history import History, HistoryError
     from spike_workspace import Project
 from firmhand import hooks, session
+from firmhand.attachments import Message
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 
@@ -37,8 +38,20 @@ class Reconnect(Exception):
     """The next prompt belongs to a new, separately credentialed driver."""
 
 
+def as_message(value):
+    if value is None or isinstance(value, Message):
+        return value
+    return Message(value)
+
+
+def attach_images(ack, messages):
+    # Never send the data URLs through the free-text answer channel or persist them in a tape event.
+    if any(message.images for message in messages):
+        ack["images"] = [[agent.image_part(data) for data in message.images] for message in messages]
+
+
 class Spike:
-    def __init__(self, directory, store, *, followup=None, pins=None, allow_account_change=False):
+    def __init__(self, directory, store, *, followup=None, initial_images=(), pins=None, allow_account_change=False):
         self.host = agent.SessionHost(directory)
         self.target = store if isinstance(store, Connection) else None
         self.link = self.target if self.target and not self.target.plan else None
@@ -48,6 +61,7 @@ class Spike:
         self.resume_prompt = None
         self.steering = read_steering
         self.followup = followup
+        self.initial_images = initial_images
         self.pins = pins or {}
         self.previous = None
         self.replace_pending = False
@@ -307,11 +321,12 @@ class Spike:
             steering = self.redirects + self.steering()
             if steering:
                 self.check_login()
-                for text in steering:
-                    self.history.user(text)
-                    self.append_user(text)
-                    self.host.observe("steered", text=text)
-                ack["steer"] = steering
+                messages = [as_message(value) for value in steering]
+                for message in messages:
+                    self.append_user(message)
+                    self.host.observe("steered", text=message.text, labels=message.labels)
+                ack["steer"] = [message.text for message in messages]
+                attach_images(ack, messages)
         return ack
 
     def settings_inputs(self):
@@ -343,18 +358,18 @@ class Spike:
         if not pending or not self.expected_ask(ask, "Next message", "End chat"):
             raise Stop("Unexpected question from agent.mld")
         answer, ack = pending
-        text = self.next_prompt(answer)
-        if text is None:
+        message = self.next_prompt(answer)
+        if message is None:
             return None, {"chosen": "1"}
         self.check_login()
         self.load_transcript_if_edited(when="between turns")
         self.replace_pending = self.host.edited_pending
-        self.history.user(text)
-        self.append_user(text)
+        self.append_user(message)
         if self.host.edited_pending:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
-        return ack, {"text": text}
+        attach_images(ack, [message])
+        return ack, {"text": message.text}
 
     def drive(self, live, checkpoint):
         deadline = time.monotonic() + 3600
@@ -490,22 +505,33 @@ class Spike:
             raise Stop(f"No final reply ({result['status']})")
         return result["answer"]
 
-    def append_user(self, text):
-        self.host.items.append(self.host.provider.user([{"type": "input_text", "text": text}]))
-        self.host.journal("user", text=text)
-        self.host.save_transcript()
-        self.host.save_meta()
+    def append_user(self, message, *, initial=False):
+        images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
+                  for data in message.images]
+        self.history.user(message.text, images)
+        if initial:
+            # SessionHost has already written the project context and first prompt from task.md.
+            if images:
+                self.host.items[0]["content"].extend(images)
+                self.host.save_transcript()
+        else:
+            parts = [{"type": "input_text", "text": message.text}, *images]
+            self.host.items.append(self.host.provider.user(parts))
+            self.host.journal("user", text=message.text, images=len(images))
+            self.host.save_transcript()
+            self.host.save_meta()
         self.show_context(self.host.items, self.host.meta)
 
     def run_turn(self, interactive=False):
         try:
             with conversation(self.host.cfg["mlld_bin"], self.host.h) as self.history:
+                self.history.withheld.update(self.withheld)
+                self.history.open()
                 if self.followup is None:
-                    self.history.open(self.host.items[0]["content"][0]["text"])
-                    self.show_context(self.host.items, self.host.meta)
+                    task = self.host.items[0]["content"][0]["text"]
+                    self.append_user(Message(task, self.initial_images), initial=True)
+                    self.initial_images = ()
                 else:
-                    self.history.withheld.update(self.withheld)
-                    self.history.open(self.followup)
                     self.append_user(self.followup)
                 return self.run_driver()
         except (HistoryError, Stop) as exc:
@@ -813,7 +839,7 @@ def run_session(args, link, binary, screen):
         if worker:
             authorized = False
         text = screen.prompt(*values) if screen else read_prompt(*values)
-        return submission(text)
+        return submission(as_message(text))
 
     def submission(text):
         if worker and worker.target is not link:
@@ -830,31 +856,34 @@ def run_session(args, link, binary, screen):
         directory = session_directory(args.resume)
         if screen:
             screen.session(directory)
+    initial_images = ()
     if args.resume is not None and screen:
         # Delay the first prompt until the locked tape has passed the normal resume checks.
-        text = None
+        message = None
     else:
-        text = prompt() if args.chat else args.p.strip()
-        if text is None:
+        message = prompt() if args.chat else Message(args.p.strip())
+        if message is None:
             if link.sdk:
                 link.sdk.close()
             return 0
     if args.resume is None:
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary))
         # Use the original prompt before adding project context or applying any future transcript edits.
+        text, initial_images = message.text, message.images
         first = " ".join(text.splitlines()[0].split()) if text else ""
         session.set_title(directory, session.clip_title("".join(c for c in first if c.isprintable())))
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         (directory / "task.md").write_text(context + text + "\n", encoding="utf-8")
-        text = None
+        message = None
         if screen:
             screen.session(directory)
     if not screen:
         print(f"Session: {directory.name}", file=sys.stderr)
     while True:
-        worker = Spike(directory, link, followup=text,
+        worker = Spike(directory, link, followup=message, initial_images=initial_images,
                        pins=link.overrides(binary), allow_account_change=authorized)
-        if screen and args.resume and text is None:
+        initial_images = ()
+        if screen and args.resume and message is None:
             worker.resume_prompt = lambda restored: submission(screen.resume_prompt(restored))
         if args.chat:
             worker.next_prompt = prompt
@@ -869,7 +898,7 @@ def run_session(args, link, binary, screen):
         except EndChat:
             return 0
         except Reconnect as changed:
-            text, = changed.args
+            message, = changed.args
             continue
         except KeyboardInterrupt:
             worker.notice("Interrupted. Check workspace files before continuing; scripts may have made changes.")
@@ -879,8 +908,8 @@ def run_session(args, link, binary, screen):
             if screen:
                 screen.interrupted()
             authorized = False
-            text = screen.prompt() if screen else read_prompt()
-            if text is None:
+            message = screen.prompt() if screen else as_message(read_prompt())
+            if message is None:
                 return 130
             # Reopen from tape, not from a possibly incomplete driver.
             if worker.target is link:
