@@ -321,3 +321,20 @@ def test_history_only_accepts_local_session_ids(launch, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["firmhand", "--history", value])
         with pytest.raises(run.Stop, match="Unknown session"):
             run.main()
+
+
+def test_mlld_tool_output_parity(launch, tmp_path, monkeypatch):
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        security = {"influenced": True, "untrusted": True, "labels": [".one", ".two"]}
+        for text, limit in [("", 5), (" \n\t\x85", 1_000), ("\ufeff\n", -1), ("a\n\n", 3), ("x\r\n", 3),
+                            ("🐳✨abcdef🐳", 5), ("a" * 100000, 10), ("🐳🐳", 1), ("a\nb\nc", 0)]:
+            shown = run.agent.truncate_middle(text, limit, "log")
+            body = shown.rstrip("\n") + "\n" if shown.strip() else ""
+            result = history.tool_output("id", text, limit, "log", 1, "2.0", None, security)
+            assert result == body + "[exit 1, 2.0s, untrusted influenced, labels .one .two]"
+        assert history.tool_output("id", "line", 4, "log", 1, "1.0", 1, {}) == "line\n[killed after 1s timeout]"
+        monkeypatch.setattr(history, "pure", Mock(side_effect=AssertionError("protected output reached mlld")))
+        for flags in ({"secret": True}, {"labels": [".secret"]}, {}):
+            if not flags:
+                history.withheld.add("id")
+            assert history.tool_output("id", "hidden", 4, "log", 0, "0.1", None, flags) == "[withheld: secret]"

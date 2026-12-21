@@ -219,7 +219,10 @@ class Driver:
         self.host.cfg["provider"] = providers.RESPONSES
 
     def tool_mlld(self, args, number):
-        return self.host.execute_script(args, number, self.dispatch)
+        return self.host.execute_script(args, number, self.dispatch, self.render_result)
+
+    def render_result(self, text, limit, path, rc, duration, timeout, security):
+        return self.history.tool_output(self.tool_id, text, limit, path, rc, duration, timeout, security)
 
     def dispatch(self, live, args, cmd, timeout, write):
         try:
@@ -279,6 +282,7 @@ class Driver:
             self.host.observe("skipped", reason=call["skip"])
             return item
         self.history.call(call)
+        self.tool_id = call["result"]["call_id"]
         self.tool_security = {}
         self.tool_failed = "error" in call
         self.host.meta["tool_calls"] += 1

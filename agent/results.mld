@@ -1,0 +1,32 @@
+>> The host bounds each window by the configured character budget. Python counts Unicode code points,
+>> whereas native string slices count UTF-16 units. Only split a window if it contains a surrogate pair.
+exe @edge(window, start, end) = [
+  if @window.match(/[\u{10000}-\u{10ffff}]/u) [
+    => @window.match(/[\s\S]/gu).slice(@start, @end).join("")
+  ]
+  => @window.slice(@start, @end)
+]
+
+exe @clip(text, last, chars, limit, path) = [
+  if @limit <= 0 || @chars <= @limit [ => @text ]
+  let @head = (@limit - (@limit % 2)) / 2
+  let @left = @edge(@text, 0, @head)
+  let @right = @edge(@last, @head - @limit, @last.length)
+  let @where = @path ? `; full output: ${@path}` : ""
+  => `${@left}
+…[${@chars - @limit} chars truncated${@where}]…
+${@right}`
+]
+
+exe @result(text, last, chars, limit, path, exit, duration, timeout, security) = [
+  let @shown = @clip(@text, @last, @chars, @limit, @path)
+  let @flags = for @flag in ["untrusted", "influenced", "secret"] if @security[@flag] => @flag
+  let @marks = @flags.length ? `, ${@flags.join(" ")}` : ""
+  let @labels = @security.labels.length ? `, labels ${@security.labels.join(" ")}` : ""
+  let @tail = @timeout ? `[killed after ${@timeout}s timeout]` : `[exit ${@exit}, ${@duration}s${@marks}${@labels}]`
+  >> Match Python str.strip(), including record separators but not the byte order mark.
+  if !@shown.match(/[^\x09-\x0d\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/u) [ => @tail ]
+  => [@shown.replace(/\n+$/, ""), @tail].join("\n")
+]
+
+export { @result }

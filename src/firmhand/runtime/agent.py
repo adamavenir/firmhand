@@ -942,7 +942,8 @@ class SessionHost:
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
-    def execute_script(self, args: dict[str, Any], k: int, dispatch: Callable) -> str:
+    def execute_script(self, args: dict[str, Any], k: int, dispatch: Callable,
+                       render: Callable | None = None) -> str:
         gate = self.tools_gate
         while gate is not None and not gate.wait(0.2):   # no script before the snapshot it could be undone to
             self._check_cancel()
@@ -1011,7 +1012,10 @@ class SessionHost:
         self.journal("tool_result", tool=TOOL, exit_code=rc, killed=killed, duration_s=round(dur, 1),
                      command_failures=self._command_failures,
                      chars=len(text), output=str(outfile), security=security, denials=res["denials"])
-        shown = truncate_middle(text, int(self.cfg.get("tool_output_max_chars") or 40000), str(outfile))
+        limit = int(self.cfg.get("tool_output_max_chars") or 40000)
+        if render:
+            return render(text, limit, str(outfile), rc, f"{dur:.1f}", timeout if killed else None, security)
+        shown = truncate_middle(text, limit, str(outfile))
         flags = [name for name in ("untrusted", "influenced", "secret") if security.get(name)]
         labels = f", labels {' '.join(security.get('labels') or [])}" if security.get("labels") else ""
         marks = f", {' '.join(flags)}" if flags else ""

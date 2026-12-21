@@ -68,6 +68,20 @@ class History:
     def call(self, call):
         self.write("callRecord", call=call)
 
+    def tool_output(self, key, text, limit, path, rc, duration, timeout, security):
+        # Neither raw protected output nor the large middle of a tool log should cross the RPC boundary.
+        if key in self.withheld or security.get("secret") or ".secret" in (security.get("labels") or []):
+            return "[withheld: secret]"
+        last = None
+        chars = len(text)
+        if 0 < limit < chars:
+            text, last = text[:limit], text[-limit:]
+        result = self.pure("results.mld", "result", text=text, last=last, chars=chars, limit=limit, path=path,
+                           exit=rc, duration=duration, timeout=timeout, security=security)
+        if not isinstance(result, str):
+            raise HistoryError("Missing tool output")
+        return result
+
     def result(self, item, failed, security):
         key = item["call_id"]
         labels = list(security.get("labels") or [])

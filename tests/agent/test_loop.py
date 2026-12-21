@@ -13,6 +13,7 @@ from firmhand.host import driver as run
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
     assert not issubclass(run.Driver, run.agent.Agent)
+    monkeypatch.setattr(run.agent, "truncate_middle", Mock(side_effect=AssertionError("Python rendered tool output")))
     monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
     monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
     monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
