@@ -269,6 +269,13 @@ On HTTP 401, mlld can request one credential refresh per prompt. The host checks
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
 rejected request counts toward the cap. This does not rerun completed tools. There is no automatic compaction.
 
+When a provider rejects a pending transcript edit, mlld can retry with the unedited context, keeping completed
+calls, results and subsequent user input. A checkpoint containing an unconfirmed edit also saves its redacted
+fallback for same-account recovery. Transferring a session never sends that hidden fallback to a different account.
+Image validation failures can replace image parts with rejection markers in working context. Original snapshot
+references remain on tape. Repairs count against the prompt cap, retry only a changed request, and keep raw
+provider errors out of the session. A successful retry checkpoints the repaired context.
+
 Transient network and 5xx failures allow `request_max_retries` (default 4); HTTP 408/409, temporary rate limits
 and explicit transient stream errors allow `stream_max_retries` (default 5). These counters apply to one model
 request, and all attempts count toward the prompt cap. An unclassified 429 needs `Retry-After` to qualify.

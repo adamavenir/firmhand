@@ -103,11 +103,11 @@ class History:
             raise HistoryError("Cannot reconcile transcript notes")
         return plan
 
-    def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False, model=None):
+    def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False, model=None, rollback=None):
         if replacement is not None:
             replacement = self.redact(replacement)
         self.write("checkpoint", batch=batch, model=model, notes=notes, replacement=replacement,
-                   account=account_tag, pending=pending)
+                   account=account_tag, pending=pending, rollback=None if rollback is None else self.redact(rollback))
 
     def replay(self, script, turn, *, branch=None, recover=False, timeline=False):
         checked = self.request("tape:verify", name="history", host="firmhand", session=self.session,

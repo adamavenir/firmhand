@@ -26,6 +26,27 @@ exe @advance(items, kept, results, ack, messages) = [
   => [...@context, ...@users]
 ]
 
+>> A failed edit must not erase completed calls or the new prompt. The saved fallback includes both.
+exe @recoverInput(items, rollback, reason, marker) = [
+  if @reason.edit && @rollback.isArray() [
+    let @why = @reason.http ? `HTTP ${@reason.http}` : "stream validation"
+    let @note = `[harness] the API rejected your edited transcript (${@why});`
+    let @text = `${@note} the last accepted transcript was restored.`
+    => { kind: "transcript_revert", items: [...@rollback, @developer(@text)] }
+  ]
+  if !@reason.images [ => null ]
+  let @kinds = ["input_image", "image_url", "image"]
+  let @clean = for @it in @items [
+    if @it.role != "user" || !@it.content.isArray() [ => @it ]
+    let @parts = for @part in @it.content [
+      => @kinds.includes(@part.type) ? { type: "input_text", text: @marker } : @part
+    ]
+    => { ...@it, content: @parts }
+  ]
+  if @clean == @items [ => null ]
+  => { kind: "image_strip", items: @clean }
+]
+
 >> Private reasoning, signatures and provider IDs are meaningful only to the model that produced them.
 >> Keep the original tape intact; the first new checkpoint snapshots this portable working context.
 exe @portable(items) = [
@@ -41,4 +62,4 @@ exe @portable(items) = [
   => @kept.filter(@item != null)
 ]
 
-export { @mergeEdit, @finishTurn, @advance, @portable }
+export { @mergeEdit, @finishTurn, @advance, @recoverInput, @portable }

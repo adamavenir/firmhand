@@ -10,7 +10,7 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = {
-  sdk_request: object?, sdk_reply: object?,
+  sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?,
   retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
 }
 
@@ -52,6 +52,16 @@ exe @dispatch(turn, calls) = [
 exe @prompt() = match ask "Next message" [
   "End chat" => null
   * => @mx.answer.text
+]
+
+>> The host holds snapshot references and the unedited prefix. Keep data out of the ask channel.
+exe @repaired() = match ask "Context repair" [
+  "Ready" => @bridge.repaired
+]
+
+exe @tryRepair(turn, reason) = [
+  @bridge.set({ repair: { turn: @turn, ...@reason } })
+  => @repaired()
 ]
 
 exe @sdkResponse() = match ask "Copilot response" [
@@ -99,6 +109,10 @@ const @result = loop(endless) [
   ]
   let @failed = @reply.status != "completed" && @reply.status != "incomplete"
   if @failed && @attempt >= @cfg.limit => done @reply
+  let @fix = @failed && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
+  if @fix && @fix.turn == @turn && @fix.changed == true [
+    continue { ...@prior, items: @fix.items, attempt: @attempt }
+  ]
   let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
   if @failed && !@plan => done @reply
   if @plan [

@@ -1041,6 +1041,203 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
     assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
 
 
+def reject_request(server, monkeypatch, at, status, error):
+    original = fakes.send_sse
+
+    def send(handler, events):
+        if len(server.requests) != at:
+            return original(handler, events)
+        if status == "response.failed":
+            return original(handler, [{"type": status, "response": {"error": error}}])
+        if status == "error":
+            return original(handler, [{"type": status, **error}])
+        return fakes.send_json(handler, status, {"error": error})
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+
+
+@pytest.mark.parametrize("status", [400, 422, "response.failed", "error"])
+def test_rejected_edit_restores_completed_tool_batch(launch, tmp_path, monkeypatch, status):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+    marker = "never echo diagnostics"
+    detail = ("messages[3].content: unknown variant" if status == 422 else
+              "No tool call found for function call output with call_id orphan.")
+    reject_request(server, monkeypatch, 2, status, {"code": "validation_error", "message": detail + " " + marker})
+    calls = []
+
+    def edit(self, args, number):
+        calls.append(number)
+        orphan = {"type": "function_call_output", "call_id": "orphan", "output": "bad edit"}
+        (self.host.h / "transcript.json").write_text(json.dumps([orphan]))
+        return "tool ran once"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", edit)
+    assert run.main() == 0
+    first, bad, fixed = [request["input"] for request in server.requests]
+    assert bad[0]["call_id"] == "orphan"
+    assert fixed[0] == first[0] and "orphan" not in json.dumps(fixed)
+    assert calls == [1] and json.dumps(fixed).count("tool ran once") == 1
+    assert "last accepted transcript was restored" in json.dumps(fixed)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert fakes.meta(directory)["model_calls"] == 2 and fakes.meta(directory)["input_tokens"] == 2002
+    assert not fakes.meta(directory)["transcript_edit_pending"]
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    assert "orphan" not in json.dumps(fakes.transcript(directory))
+    assert all(marker.encode() not in p.read_bytes() for p in directory.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("status", [400, 422, "response.failed", "error"])
+def test_rejected_image_retry_preserves_text_and_tape(launch, tmp_path, monkeypatch, status):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+    reject_request(server, monkeypatch, 2, status, {"code": "unknown_error",
+                                                   "message": "input_image image_url normalization error"})
+
+    def edit(self, args, number):
+        items = fakes.transcript(self.host.h)
+        items[0]["content"].append(run.agent.image_part(b"GIF89areject"))
+        (self.host.h / "transcript.json").write_text(json.dumps(items))
+        return "done"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", edit)
+    assert run.main() == 0
+    first, bad, fixed = [request["input"] for request in server.requests]
+    assert "input_image" in json.dumps(bad) and "image_url" not in json.dumps(fixed)
+    assert fixed[0]["content"][0] == first[0]["content"][0]
+    if status == 400:
+        assert "last accepted transcript was restored" in json.dumps(fixed)
+    else:
+        assert fixed[0]["content"][1]["text"] == run.providers.IMAGE_REMOVED
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    assert "input_image" not in json.dumps(fakes.transcript(directory))
+
+
+@pytest.mark.parametrize("transfer", [False, True])
+def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, monkeypatch, transfer):
+    server, store = launch
+    shorten_budget(1)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+
+    def edit(self, args, number):
+        self.tool_security = {"secret": True}
+        (self.host.h / "transcript.json").write_text('[{"role":"user","content":"replacement"}]')
+        return "secret marker"
+
+    monkeypatch.setattr(run.Spike, "tool_mlld", edit)
+    assert run.main() == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert len(server.requests) == 1
+    assert "secret marker" not in json.dumps(history_events(directory))
+    (directory / "transcript.json").unlink()
+    (directory / ".state" / "transcript.last_good.json").unlink(missing_ok=True)
+    shutil.copy(Path(run.__file__).parent / "settings.mld", run.HERE)
+    reject_request(server, monkeypatch, 2, 400, {"message": "bad history"})
+    if transfer:
+        store.load.return_value = {"active": "other"}
+    args = ["--resume", directory.name, "-p", "Keep this follow-up."]
+    if transfer:
+        assert run.main([*args, "--allow-account-change"]) == 1
+        assert len(server.requests) == 2
+        assert "Compute a number" not in json.dumps(server.requests[-1])
+    else:
+        assert run.main(args) == 0
+        assert len(server.requests) == 3
+        recovered = json.dumps(server.requests[-1]["input"])
+        assert "Compute a number" in recovered and "replacement" not in recovered
+        assert recovered.count("Keep this follow-up.") == 1
+        assert "secret marker" not in recovered and "[withheld: secret]" in recovered
+        assert replay_screen(directory)["items"] == fakes.transcript(directory)
+
+
+def test_clipboard_rejection_does_not_poison_live_followups(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[], [fakes.say("No image.")], [fakes.say("Next reply.")]]
+    reject_request(server, monkeypatch, 1, 400, {"code": "invalid_image_url"})
+    with terminal_client(setup="from firmhand import inputs; inputs.clipboard_image = lambda: b'GIF89aclip'") as client:
+        send, expect = client
+        send(b"Review \x16\r")
+        expect(b"Retrying without images")
+        expect(b"No image.")
+        send(b"Continue\r")
+        expect(b"Next reply.")
+    first, retry, next_turn = server.requests
+    assert "image_url" in json.dumps(first["input"])
+    for request in (retry, next_turn):
+        assert "image_url" not in json.dumps(request["input"])
+        assert run.providers.IMAGE_REMOVED in json.dumps(request["input"])
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    assert fakes.meta(directory)["model_calls"] == 2
+
+
+@pytest.mark.parametrize("status, message, attempts", [
+    (422, "tools[0]: missing field name", 1), (422, "messages[1].content: too long", 1),
+    (400, "Unsupported reasoning_effort", 1), (422, "input.2: invalid type", 2),
+    (400, "invalid transcript", 2), ("error", "Unsupported service tier", 1),
+])
+def test_edit_repair_is_bounded_and_specific(launch, tmp_path, monkeypatch, status, message, attempts):
+    server, _ = launch
+    server.script = [[fakes.say("Original.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").write_text("[]")
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        error = {"code": "validation_error", "message": message}
+        if status == "error":
+            return original(handler, [{"type": "error", **error}])
+        return fakes.send_json(handler, status, {"error": error})
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    assert run.main(["--resume", directory.name, "-p", "Follow up."]) == 1
+    assert len(server.requests) == 1 + attempts
+    assert ("Original." in json.dumps(server.requests[-1])) == (attempts == 2)
+    assert fakes.meta(directory)["model_calls"] == 1
+
+
+def test_edit_repair_between_prompts_survives_refresh(launch, tmp_path, monkeypatch):
+    server, store = launch
+    server.script = [[fakes.say("Keep this reply.")], [], [], [fakes.say("Fixed.")], [fakes.say("Finished.")]]
+    read = run.read_prompt
+    original = fakes.send_sse
+
+    def edit(answer=None):
+        if answer == "Keep this reply.":
+            directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+            (directory / "transcript.json").write_text('[{"role":"user","content":"invalid edit"}]')
+        return read(answer)
+
+    def send(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 400, {"error": "history rejected"})
+        if len(server.requests) == 3:
+            return fakes.send_json(handler, 401, {"error": "expired"})
+        return original(handler, events)
+
+    monkeypatch.setattr(run, "read_prompt", edit)
+    monkeypatch.setattr(fakes, "send_sse", send)
+    assert chat(monkeypatch, "Start.\nKeep this question.\nMore.\n") == 0
+    assert len(server.requests) == 5 and store.access_token.call_count == 2
+    assert server.requests[2] == server.requests[3]
+    for request in server.requests[2:]:
+        context = json.dumps(request["input"])
+        assert "invalid edit" not in context
+        assert context.count("Keep this reply.") == context.count("Keep this question.") == 1
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    assert fakes.meta(directory)["model_calls"] == 3
+
+
+def test_image_rejection_stops_without_images(launch, monkeypatch):
+    server, _ = launch
+    reject_request(server, monkeypatch, 1, "error", {"code": "invalid_image"})
+    assert run.main() == 1
+    assert len(server.requests) == 1
+
+
 def test_native_retry_policy(provider_call):
     def retry(function, **args):
         return provider_call(function, module="./retry.mld", **args)

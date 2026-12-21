@@ -66,6 +66,7 @@ class Spike:
         self.previous = None
         self.replace_pending = False
         self.withheld = set()
+        self.rollback = None
 
     def run(self):
         try:
@@ -152,15 +153,51 @@ class Spike:
             self.host.meta.update(restored["meta"])
             self.host.transcript_sha = meta.get("transcript_sha", "")
             self.host.saved_len = restored["saved_len"]
+            self.rollback = restored.get("rollback")
+            self.host.edited_pending = self.rollback is not None
             self.load_transcript_if_edited(when="between turns")
+            if transfer:
+                # Permission to share working context never authorizes restoring omitted history on another account.
+                self.rollback = None
             if convert:
                 self.host.items = self.history.pure("transcript.mld", "portable", items=self.host.items)
+                if self.rollback is not None:
+                    self.rollback = self.history.pure("transcript.mld", "portable", items=self.rollback)
             if self.host.edited_pending or convert:
                 self.replace_pending = True
         return True
 
     def load_transcript_if_edited(self, when):
-        self.host.load_transcript_if_edited(when, merge=self.history.merge_edit)
+        def merge(items, tail):
+            # Save the unedited prefix with the completed batch. Never use a mutable last-good file for rollback.
+            if self.rollback is None:
+                self.rollback = self.history.redact(self.host.items)
+            return self.history.merge_edit(items, tail)
+
+        self.host.load_transcript_if_edited(when, merge=merge)
+
+    def repair(self, reason):
+        turn = self.host.meta["turn"] + 1
+        if reason.get("turn") != turn or reason.get("http") not in (None, 400, 422):
+            raise Stop("Unexpected context repair from agent.mld")
+        fixed = self.history.pure("transcript.mld", "recoverInput", items=self.host.items,
+                                  rollback=self.rollback, reason=reason, marker=providers.IMAGE_REMOVED)
+        if not fixed:
+            return {"turn": turn, "changed": False, "items": []}
+        self.check_login()
+        kind = fixed["kind"]
+        self.host.items = self.history.redact(fixed["items"])
+        self.rollback = None
+        self.host.edited_pending = False
+        self.host.context_est = None
+        self.replace_pending = True
+        self.host.save_transcript(good=False)
+        self.host.save_meta()
+        self.host.journal(kind, http=reason.get("http"))
+        self.show_context(self.host.items, self.host.meta)
+        self.notice("Rejected transcript edit reverted. Retrying with the previous context."
+                    if kind == "transcript_revert" else "Provider rejected image input. Retrying without images.")
+        return {"turn": turn, "changed": True, "items": self.transcript()}
 
     def apply_model(self):
         cfg = self.target.cfg
@@ -268,6 +305,7 @@ class Spike:
         self.redirects = []
         turn = self.host.meta["turn"] = batch["turn"]
         self.host.edited_pending = False
+        self.rollback = None
         reply = batch["reply"]
         self.host.meta.update(batch["usage"]["totals"])
         self.host.meta.update(batch["balance"])
@@ -298,6 +336,8 @@ class Spike:
                                         roles=[item.get("role") for item in reply["output"]],
                                         notices=self.host.notes, status=self.host.status_line(), empty=batch["empty"])
         self.host.items.extend(plan["notes"])
+        if self.rollback is not None:
+            self.rollback.extend(plan["notes"])
         self.host.notes = []
         if self.interrupted:
             self.host.meta["status"] = "interrupted"
@@ -305,7 +345,7 @@ class Spike:
         self.host.save_meta()
         snapshot = self.host.items if plan["snapshot"] else None
         self.history.checkpoint(batch, plan["notes"], snapshot, self.account_tag(self.history),
-                                model=self.host.cfg["model"])
+                                model=self.host.cfg["model"], rollback=self.rollback)
         self.show_context(self.host.items, self.host.meta)
         self.replace_pending = False
         if not batch["more"] and (self.next_prompt is None or batch["empty"]):
@@ -378,7 +418,7 @@ class Spike:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = receipt = sdk_body = None
+        pending = active = receipt = sdk_body = repair = None
         dispatched = 0
         stack = contextlib.ExitStack()
 
@@ -388,10 +428,16 @@ class Spike:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def receive(frame):
-            nonlocal deadline, pending, active, receipt, dispatched, sdk_body
+            nonlocal deadline, pending, active, receipt, dispatched, sdk_body, repair
             if frame["type"] == "guard_ask":
                 ask = frame["guard_ask"]
-                if sdk_body is not None:
+                if repair is not None:
+                    if not self.expected_ask(ask, "Context repair", "Ready", free_text=False):
+                        raise Stop("Unexpected context question from agent.mld")
+                    update(self.repair(repair), "repaired")
+                    reply = {"chosen": "1"}
+                    repair = None
+                elif sdk_body is not None:
                     if not self.expected_ask(ask, "Copilot response", "Ready", free_text=False):
                         raise Stop("Unexpected SDK question from agent.mld")
                     response = self.link.call_sdk(sdk_body)
@@ -425,12 +471,15 @@ class Spike:
             if frame["type"] != "state:write":
                 return
             path, value = frame["write"]["path"], frame["write"]["value"]
-            if pending or receipt is not None or sdk_body is not None:
+            if pending or receipt is not None or sdk_body is not None or repair is not None:
                 raise Stop("Unexpected state write from agent.mld")
             if path == "sdk_request" and active is None and self.link and self.link.sdk:
                 if set(value) != {"model", "prompt", "items", "tools", "effort"}:
                     raise Stop("Unexpected SDK request from agent.mld")
                 sdk_body = value
+                return
+            if path == "repair" and active is None:
+                repair = value
                 return
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)
@@ -517,6 +566,8 @@ class Spike:
         else:
             parts = [{"type": "input_text", "text": message.text}, *images]
             self.host.items.append(self.host.provider.user(parts))
+            if self.rollback is not None:
+                self.rollback.append(self.host.items[-1])
             self.host.journal("user", text=message.text, images=len(images))
             self.host.save_transcript()
             self.host.save_meta()

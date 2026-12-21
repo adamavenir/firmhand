@@ -28,6 +28,30 @@ const @permanent = [
   "invalid_request_error", "context_length_exceeded", "model_not_found", "content_policy_violation"
 ]
 
+>> Classify only provider diagnostics, not a quoted request or arbitrary fields from a failed stream.
+exe @rejection(http, code, error) = [
+  if @http != null && @http != 400 && @http != 422 [ => null ]
+  if @permanent.includes(@code) && @code != "invalid_request_error" [ => null ]
+  let @detail = @error.isString() ? @error : @error.message
+  let @message = @detail.isString() ? @detail.toLowerCase() : ""
+  let @key = @code.isString() ? @code.toLowerCase() : ""
+  if @message.match(/\b(effort|reasoning_effort)\b/) [ => null ]
+  let @path = @message.match(/\b(messages|input)(\[[0-9]+\]|\.[0-9]+)(\.content)?(\s|:|$)/)
+  let @schema = @path && @message.match(/\b(missing field|invalid type|unknown variant|unknown field)\b/)
+  let @pair = @message.match(/no tool call found for function call output|no tool output found for function call/)
+  let @missing = @message.match(/ids were found without .*tool_result|must be followed by tool messages responding/)
+  let @counts = @message.match(/number of function response parts|not the same number of function calls and responses/)
+  let @validation = @key == "validation_error" || @key == "invalid_request_error"
+  let @edit = @http == 400 || (@http == 422 && @schema) ||
+    (@http == null && @validation && (@pair || @missing || @counts))
+  let @invalid = @message.match(/input_image image_url normalization error|\binvalid image\b|\binvalid_image(_\w+)?\b/)
+  let @badData = @message.match(/\bimage data\b.*\b(invalid|valid image|decode)\b/)
+  let @vision = @http != null && @message.match(/\b(image|vision|multimodal)\b/)
+  let @image = @invalid || @badData || @vision || @key.match(/^invalid_image(_\w+)?$/)
+  if !@edit && !@image [ => null ]
+  => { edit: @edit ? true : false, images: @image ? true : false, http: @http }
+]
+
 exe @failure(body, http, advice) = [
   let @error = @body.isObject() ? (@body.error ?? @body) : @body
   let @fields = @error.isObject() ? @error : {}
@@ -40,6 +64,10 @@ exe @failure(body, http, advice) = [
     * => "failed"
   ]
   let @failed = { status: @reason, "http"?: @http }
+  if @reason == "failed" [
+    let @repair = @rejection(@http, @code, @error)
+    if @repair [ => { ...@failed, repair: @repair } ]
+  ]
   if @permanent.includes(@code) [ => @failed ]
   let @ms = @fields.retry_after_ms
   let @after = @http == null && @ms.isNumber() && @ms >= 0 ? @ms / 1000 : @advice

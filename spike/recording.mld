@@ -32,9 +32,10 @@ exe @assistant(batch, model) = [
 
 >> The assistant and its first checkpoint are indivisible. A tool batch closes with a second checkpoint;
 >> that also works for crash recovery, where only the saved turn and usage remain.
-exe @checkpoint(batch, model, notes, replacement, account, pending) = [
+exe @checkpoint(batch, model, notes, replacement, account, pending, rollback) = [
   let @base = {
-    turn: @batch.turn, usage: @batch.usage, notes: @notes, account_tag: @account, "selection"?: @batch.selection
+    turn: @batch.turn, usage: @batch.usage, notes: @notes, account_tag: @account, "selection"?: @batch.selection,
+    "rollback"?: @rollback
   }
   let @data = @replacement == null ? @base : { ...@base, replace: @replacement }
   if @pending [
