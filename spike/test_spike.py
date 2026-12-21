@@ -36,6 +36,7 @@ def launch(tmp_path, monkeypatch):
     shutil.copy(run.HERE / "tools.mld", root)
     shutil.copy(run.HERE / "usage.mld", root)
     shutil.copy(run.HERE / "settings.mld", root)
+    shutil.copy(run.HERE / "retry.mld", root)
     shutil.copy(run.HERE / "transcript.mld", root)
     shutil.copy(run.HERE / "mlld-config.json", root)
     source = (run.HERE / "openai.mld").read_text()
@@ -392,7 +393,8 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
     del worker.host.cfg["parallel_tool_calls"], worker.host.cfg["prompt_cache_key"]
     inputs = worker.settings_inputs()
     assert set(inputs["options"]) == {"model", "accounts", "reasoning_effort", "reasoning_summary",
-                                      "service_tier", "pricing_per_token"}
+                                      "service_tier", "pricing_per_token", "request_max_retries",
+                                      "stream_max_retries", "retry_budget_s"}
     inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
     cfg = provider_call("settings", module="./settings.mld", **inputs)
     assert cfg["limit"] == 20 and cfg["chat"] is True
@@ -653,7 +655,7 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
             error = {"type": run.agent.USAGE_LIMIT_CODE, "message": marker}
             return fakes.send_json(handler, 429, {"error": error})
         if kind == "unknown":
-            return fakes.send_json(handler, 503, {"error": {"code": marker}})
+            return fakes.send_json(handler, 503, {"error": {"code": marker}}, {"Retry-After": "0"})
         if kind == "spoofed":
             return fakes.send_json(handler, 200, {"status": "http_error", "http": marker, "code": marker})
         frames = list(events)
@@ -661,7 +663,7 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
             error = {"code": "context_length_exceeded", "message": marker}
             frames[-1] = {"type": "response.failed", "response": {"error": error}}
         else:
-            frames[-1] = {"type": "error", "code": "rate_limit_exceeded", "message": marker}
+            frames[-1] = {"type": "error", "code": "rate_limit_exceeded", "message": marker, "retry_after_ms": 0}
         original(handler, frames)
 
     monkeypatch.setattr(fakes, "send_sse", send)
@@ -670,12 +672,94 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
     monkeypatch.setattr(run.Spike, "tool_mlld", execute)
     assert run.main() == 1
     execute.assert_not_called()
-    assert len(server.requests) == 1
+    assert len(server.requests) == {"unknown": 5, "error": 6}.get(kind, 1)
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert expected in fakes.meta(directory)["finish_summary"]
     out, err = capsys.readouterr()
     assert marker not in out + err
     assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+
+
+def test_native_retry_policy(provider_call):
+    def retry(function, **args):
+        return provider_call(function, module="./retry.mld", **args)
+
+    clock = {"seconds": 784111767, "nanos": 500000}
+    assert retry("retryAfter", raw="Sun, 06 Nov 1994 08:49:37 GMT", clock=clock) == pytest.approx(9.9995)
+    assert retry("retryAfter", raw="Sun, 06 Nov 1994 08:49:07 GMT", clock=clock) == 0
+    assert retry("retryAfter", raw=" 0.125 ", clock=clock) == 0.125
+    assert retry("retryAfter", raw="not a date", clock=clock) is None
+    cfg = {"request_max_retries": 4, "stream_max_retries": 5}
+    failure = {"layer": "request", "status": "failed", "http": 503}
+    state = {}
+    for n in range(4):
+        plan = retry("retryPlan", cfg=cfg, failure=failure, previous=state, clock=clock)
+        assert plan["event"]["wait_s"] == pytest.approx(0.2 * 2 ** n)
+        state = plan["state"]
+    assert retry("retryPlan", cfg=cfg, failure=failure, previous=state, clock=clock) is None
+    cfg["retry_budget_s"] = 0.1
+    assert retry("retryPlan", cfg=cfg, failure=failure, previous={}, clock=clock) is None
+    for message in ["HTTP request to x failed: Connection Failed: invalid certificate", "policy denied"]:
+        assert retry("transportFailure", error={"message": message}) == {"status": "failed"}
+
+
+@pytest.mark.parametrize("failure", ["network", "503", "429", "stream"])
+def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
+    server, _ = launch
+    original = fakes.send_sse
+    execute = Mock(return_value="one result")
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    received = []
+
+    def send(handler, events):
+        received.append(time.monotonic())
+        if len(server.requests) == 2:
+            if failure == "network":
+                handler.close_connection = True
+                return
+            if failure == "stream":
+                return original(handler, [{"type": "error", "code": "rate_limit_error", "retry_after_ms": 350}])
+            return fakes.send_json(handler, int(failure), {}, {"Retry-After": "0.35"})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+    assert run.main() == 0
+    execute.assert_called_once()
+    assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
+    assert received[2] - received[1] >= (0.17 if failure == "network" else 0.34)
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["model_calls"] == meta["turn"] == 2 and meta["input_tokens"] == 2002
+    assert meta["tool_calls"] == 1
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    assert "Recovered." in json.dumps(fakes.transcript(directory))
+
+
+@pytest.mark.parametrize("case, expected", [("refresh", 3), ("budget", 1), ("cap", 2), ("quota", 1)])
+def test_transient_retry_limits(launch, tmp_path, monkeypatch, case, expected):
+    server, store = launch
+    if case == "cap":
+        shorten_budget(2)
+    config = tmp_path / ".firmhand-next" / "config.json"
+    config.parent.mkdir()
+    settings = {"request_max_retries": 1} if case == "refresh" else {"retry_budget_s": 0.25}
+    config.write_text(json.dumps(settings))
+
+    def send(handler, events):
+        if case == "refresh" and len(server.requests) == 2:
+            return fakes.send_json(handler, 401, {})
+        error = {"code": "insufficient_quota"} if case == "quota" else {}
+        delay = "2" if case == "budget" else "0"
+        return fakes.send_json(handler, 503, {"error": error}, {"Retry-After": delay})
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    assert run.main() == 1
+    assert len(server.requests) == expected and all(r == server.requests[0] for r in server.requests)
+    assert store.access_token.call_count == (2 if case == "refresh" else 1)
+    directory, = (config.parent / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert "HTTP 503" in meta["finish_summary"] and meta["model_calls"] == meta["turn"] == 0
 
 
 def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
@@ -2194,6 +2278,13 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         client.app.invalidate()
         assert frame("Check files")[-3] == "› draft in progress"
         client.event("outcome", {"id": "one", "output": "123", "failed": False})
+        out.columns = 100
+        client.event("retry", {"wait_s": 45, "status": 429, "attempt": 1, "max_retries": 5, "layer": "stream"})
+        rows = frame("Retrying in")
+        assert any("HTTP 429" in line and "stream retry 1/5" in line for line in rows)
+        assert any("Check files" in line for line in rows) and rows[-3] == "› draft in progress"
+        client.event("usage", {"turn": 2, "input_tokens": 1000, "output_tokens": 1})
+        assert client.renderer.retrying is None
         client.messages.put(None)
         client.prompt("**All done.**")
         out.columns = 100
@@ -2202,6 +2293,32 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert rows[-3] == "› draft in progress" and "Running" not in "\n".join(rows)
         assert any("├─ All done." in row for row in rows)
         assert sum("Check files" in row for row in rows) == 1
+
+
+def test_tui_interrupt_retry_after_tool(launch, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+
+    def throttle(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 429, {}, {"Retry-After": "45"})
+        original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", throttle)
+    server.script = [[fakes.call("mlld", 1, source="show 33", description="Get number")], [], [fakes.say("Stopped.")]]
+    # Disable per-letter color changes so the raw PTY can synchronize with the countdown.
+    setup = "from firmhand import ui; ui.shimmer = lambda text, *args: [('', text)]"
+    with terminal_client(setup=setup) as (send, expect):
+        send(b"Begin.\r")
+        expect(b"Get number")
+        expect(b"429")
+        send(b"\x03")
+        expect(b"Interrupted.")
+        assert len(server.requests) == 2
+        send(b"Stop here.\r")
+        expect(b"Stopped.")
+        assert len(server.requests) == 3
+        assert server.requests[-1]["input"][-1]["content"][0]["text"] == "Stop here."
 
 
 def test_tui_chat_editing_and_rendering(launch, screen):

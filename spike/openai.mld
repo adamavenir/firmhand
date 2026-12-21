@@ -1,3 +1,4 @@
+import { @retryAfter, @transportFailure } from "./retry.mld"
 import { @mlldTool } from "./tools.mld"
 
 >> The subscription endpoint requires streaming, even when the client buffers it.
@@ -17,10 +18,20 @@ exe @event(block, index) = [
   => { ...@parsed.value, index: @index, type: @kind }
 ]
 
->> Errors can contain echoed request data. Only fixed categories and transport status may reach the CLI.
-exe @failure(body, http) = [
-  let @error = @body.error ?? @body
-  let @code = @error.isString() ? @error : (@error.code ?? @error.type)
+>> Error bodies may echo the request. Return only categories, transport status and parsed delays.
+const @permanent = [
+  "subscription_sharing_usage_limit_exceeded", "subscription_sharing_user_not_eligible",
+  "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported",
+  "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
+  "chatpass_v2_invalid_authorization_context", "insufficient_quota", "quota_exceeded", "usage_limit_reached",
+  "billing_hard_limit_reached", "invalid_api_key", "authentication_error", "permission_error",
+  "invalid_request_error", "context_length_exceeded", "model_not_found", "content_policy_violation"
+]
+
+exe @failure(body, http, advice) = [
+  let @error = @body.isObject() ? (@body.error ?? @body) : @body
+  let @fields = @error.isObject() ? @error : {}
+  let @code = @error.isString() ? @error : (@fields.code ?? @fields.type)
   let @reason = match @code [
     "subscription_sharing_usage_limit_exceeded" => "usage_limit"
     "context_length_exceeded" => "context_full"
@@ -28,13 +39,25 @@ exe @failure(body, http) = [
     "rate_limit_error" => "rate_limit"
     * => "failed"
   ]
-  => { status: @reason, "http"?: @http }
+  let @failed = { status: @reason, "http"?: @http }
+  if @permanent.includes(@code) [ => @failed ]
+  let @ms = @fields.retry_after_ms
+  let @after = @http == null && @ms.isNumber() && @ms >= 0 ? @ms / 1000 : @advice
+  let @layer = match [
+    @http >= 500 => "request"
+    @http == 408 || @http == 409 => "stream"
+    @http == 429 && (@reason == "rate_limit" || @after != null) => "stream"
+    @http == null && (@reason == "rate_limit" || @code == "server_error") => "stream"
+    @http == null && @after != null && ["server_overloaded", "policy_capacity_unavailable"].includes(@code) => "stream"
+    * => null
+  ]
+  => { ...@failed, "layer"?: @layer, "after"?: @after }
 ]
 
 exe @assemble(body) = [
   if @body.isObject() [
     if @body.status == "completed" || @body.status == "incomplete" [ => @body ]
-    => @failure(@body, null)
+    => @failure(@body, null, null)
   ]
   if !@body.isString() [ => { status: "interrupted" } ]
   let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
@@ -42,10 +65,10 @@ exe @assemble(body) = [
   let @terminal = ["response.completed", "response.incomplete", "response.failed", "error", "[DONE]"]
   let @done = @events.find(@item && @terminal.includes(@item.type))
   if !@done || @done.type == "[DONE]" [ => { status: "interrupted" } ]
-  if @done.type == "error" [ => @failure(@done, null) ]
-  if @done.type == "response.failed" [ => @failure(@done.response, null) ]
+  if @done.type == "error" [ => @failure(@done, null, null) ]
+  if @done.type == "response.failed" [ => @failure(@done.response, null, null) ]
   if @done.response.status != "completed" && @done.response.status != "incomplete" [
-    => @failure(@done.response, null)
+    => @failure(@done.response, null, null)
   ]
   >> Only finalized output before the first terminal event may supply calls or encrypted reasoning.
   let @frames = @events.slice(0, @done.index).filter(@item && @typeof(@item.item) == "object")
@@ -167,9 +190,11 @@ exe @complete(cfg, items) = [
   let @options = { method: "POST", headers: @headers, body: @body(@cfg, @items) }
   let @url = "https://api.openai.com/v1/responses"
   let @start = @now.parseTime()
-  let @r = @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
+  let @sent = try @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
   let @end = @now.parseTime()
-  if !@r.ok [ => @failure(@r.body, @r.status) ]
+  if !@sent.ok [ => @transportFailure(@sent.error) ]
+  let @r = @sent.value
+  if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @reply = @assemble(@r.body)
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }

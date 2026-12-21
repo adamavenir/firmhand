@@ -104,6 +104,8 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 - `openai.mld` builds subscription requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
   stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
+- `retry.mld` parses `Retry-After` (seconds or HTTP date) and calculates the next delay and retry counters.
+  Providers classify errors. The shared loop emits a `retry` event with the delay and sanitized status for the TUI.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
 - `usage.mld` tracks tokens, cumulative cost and model latency, and builds each model-call journal entry.
@@ -201,8 +203,14 @@ Each prompt allows up to 20 requests. A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
 On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The
-rejected request counts toward the cap. This does not rerun completed tools. Other HTTP errors stop the run.
-There is no automatic compaction.
+rejected request counts toward the cap. This does not rerun completed tools. There is no automatic compaction.
+
+Transient network and 5xx failures allow `request_max_retries` (default 4); HTTP 408/409, temporary rate limits
+and explicit transient stream errors allow `stream_max_retries` (default 5). These counters apply to one model
+request, and all attempts count toward the prompt cap. An unclassified 429 needs `Retry-After` to qualify.
+Subscription exhaustion, quota and context errors are terminal even with retry advice. Without server advice,
+waits start at 0.2 seconds and double with ±10% jitter. `retry_budget_s` optionally caps cumulative waits for
+that request. Ctrl-C cancels a wait. Failed attempts do not add transcript items, turns or token charges.
 
 Run `uv run pytest -q spike/test_spike.py` with mlld installed. Tests compare requests, replies and tool arguments
 to Python's `Responses.body(plan=True)`, `Responses.digest()` and `invalid_arguments()` using a local fake provider.

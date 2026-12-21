@@ -557,7 +557,12 @@ class Terminal:
         elif kind == "session":
             self.configure(data["model"], data.get("effort"), data.get("window"))
             self.banner.changed()
+        elif kind == "retry":
+            # Buffered responses have no partial text to roll back. Keep earlier tools and the user prompt.
+            self.renderer.call_state = None
+            self.renderer.retry(data)
         elif kind == "usage":
+            self.renderer.retrying = None
             self.turn = data["turn"]
             if self.window:
                 self.level = min(1.0, (data.get("last_context_tokens") or 0) / self.window)

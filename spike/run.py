@@ -277,7 +277,8 @@ class Spike:
     def settings_inputs(self):
         # The full session config can contain environment overrides and connection details.
         fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
-                  "reasoning_summary", "service_tier", "pricing_per_token")
+                  "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
+                  "stream_max_retries", "retry_budget_s")
         model = str(self.host.cfg["model"])
         standard = agent.PRICING.get(agent.base_model(model))
         return {
@@ -359,6 +360,11 @@ class Spike:
             path, value = frame["write"]["path"], frame["write"]["value"]
             if pending or receipt is not None:
                 raise Stop("Unexpected state write from agent.mld")
+            if path == "retry" and active is None:
+                self.host.observe("retry", **value)
+                if not self.host.observer:
+                    self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
+                return
             if path == "batch" and active is None:
                 stack.enter_context(self.batch_signals())
                 active = value
@@ -419,6 +425,8 @@ class Spike:
             raise Stop("ChatGPT rejected the login. Run `firmhand login` in the original installation.")
         if result.get("http"):
             raise Stop(f"ChatGPT request failed (HTTP {result['http']})")
+        if result["status"] == "network":
+            raise Stop("Could not reach ChatGPT. Check your connection and try again.")
         if result["status"] == "interrupted":
             raise Stop("ChatGPT stream ended before a complete response arrived.")
         if result["status"] != "done" or not result["answer"].strip():

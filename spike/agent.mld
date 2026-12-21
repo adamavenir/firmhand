@@ -1,5 +1,6 @@
 import { @complete, @digest, @tokenUsage, @toolResult } from "./openai.mld"
 import { @settings } from "./settings.mld"
+import { @retryPlan } from "./retry.mld"
 import { @account } from "./usage.mld"
 import { @advance } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
@@ -7,7 +8,7 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = {
-  batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
+  retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
 }
 
 >> Block on a fixed host-only question instead of polling while a workspace script is running.
@@ -50,6 +51,8 @@ exe @prompt() = match ask "Next message" [
   * => @mx.answer.text
 ]
 
+exe @pause(seconds) = cmd { /bin/sleep "$seconds" }
+
 const @start = @input.sdk
 const @cfg = @settings(@start.options, @start.prices, @start.host)
 const @result = loop(endless) [
@@ -63,11 +66,21 @@ const @result = loop(endless) [
   >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
   if @reply.status == "failed" && @reply.http == 401 && !@prior.refreshed && @attempt < @cfg.limit [
     let @saved = {
-      turn: @turn - 1, attempt: @attempt, totals: @prior.totals, blanks: @prior.blanks, refreshed: true
+      turn: @turn - 1, attempt: @attempt, totals: @prior.totals, blanks: @prior.blanks,
+      retries: @prior.retries, refreshed: true
     }
     done { status: "refresh", checkpoint: @saved }
   ]
-  if @reply.status != "completed" && @reply.status != "incomplete" => done @reply
+  let @failed = @reply.status != "completed" && @reply.status != "incomplete"
+  if @failed && @attempt >= @cfg.limit => done @reply
+  let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
+  if @failed && !@plan => done @reply
+  if @plan [
+    @bridge.set({ retry: @plan.event })
+    if @plan.event.wait_s > 0 [ let @wait = @pause(@plan.event.wait_s) ]
+    >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
+    continue { ...@prior, attempt: @attempt, retries: @plan.state }
+  ]
   let @response = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
   let @balance = @prior.balance ?? @start.balance
@@ -95,7 +108,7 @@ const @result = loop(endless) [
   let @ack = loop(endless) [
     let @current = @bridge.ack
     if @current.turn == @turn => done @current
-    let @pause = run cmd { /bin/sleep 0.1 }
+    let @poll = run cmd { /bin/sleep 0.1 }
     continue
   ]
   >> Steering arrives at a tool boundary, after every requested call has an outcome.

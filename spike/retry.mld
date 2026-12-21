@@ -1,0 +1,54 @@
+>> HTTP dates use IMF-fixdate rather than the RFC 3339 format accepted by parseTime.
+exe @retryAfter(raw, clock) = [
+  if !@raw.isString() [ => null ]
+  let @text = @raw.trim()
+  if @text.match(/^-?[0-9]{1,12}(\.[0-9]+)?$/) [ => @text * 1 > 0 ? @text * 1 : 0 ]
+  if !@text.match(/^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9:]{8} GMT$/) [ => null ]
+  let @parts = @text.split(" ")
+  let @months = { Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06",
+                  Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12" }
+  let @month = @months[@parts[2]]
+  let @date = `${@parts[3]}-${@month}-${@parts[1]}T${@parts[4]}Z`
+  let @target = @date.parseTime()
+  if !@target [ => null ]
+  let @delay = @target.seconds - @clock.seconds - @clock.nanos / 1000000000
+  => @delay > 0 ? @delay : 0
+]
+
+>> Only transport failures qualify. Policy denials, certificate errors and local configuration failures do not.
+exe @transportFailure(error) = [
+  let @message = @error.message.toLowerCase()
+  let @retryable = !@error.code && !@message.includes("certificate") && @message.includes("http request to ")
+  let @network = @message.match(/network error:|connection failed:|timed out|timeout|dns error:/)
+  if @retryable && @network [ => { status: "network", layer: "request" } ]
+  => { status: "failed" }
+]
+
+>> Each provider classifies failures, never assistant content. Only sanitized status and numeric hints cross over.
+exe @retryPlan(cfg, failure, previous, clock) = [
+  let @layer = @failure.layer
+  if !@layer [ => null ]
+  let @prior = @previous[@layer]
+  let @count = (@prior.count ?? 0) + 1
+  let @limit = @layer == "request" ? @cfg.request_max_retries : @cfg.stream_max_retries
+  if @count > @limit [ => null ]
+  let @base = @prior.delay ?? 0.2
+  let @jitter = 0.9 + (@clock.nanos % 1000000) / 5000000
+  let @wait = @failure.after ?? (@base * @jitter)
+  let @total = (@previous.waited ?? 0) + @wait
+  >> Never shorten server advice to squeeze in another try before the host deadline.
+  if @total >= 3600 || (@cfg.retry_budget_s != null && @total > @cfg.retry_budget_s) [ => null ]
+  let @next = { count: @count, delay: @base * 2 }
+  let @counters = { ...@previous, [@layer]: @next, waited: @total }
+  let @reason = match @failure.status [
+    "network" => "network error"
+    "rate_limit" => "rate limit"
+    * => "temporary provider failure"
+  ]
+  let @event = {
+    layer: @layer, attempt: @count, max_retries: @limit, wait_s: @wait, status: @failure.http, reason: @reason
+  }
+  => { state: @counters, event: @event }
+]
+
+export { @retryAfter, @transportFailure, @retryPlan }
