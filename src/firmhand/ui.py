@@ -184,12 +184,23 @@ def viewed_note(viewed: list[dict[str, Any]]) -> str:
 
 
 def cost_text(agent: Agent, long: bool = True) -> str:
-    m = agent.meta
-    if not m.get("cost_known", True) or not m["input_tokens"]:
+    return session_cost(agent.meta, long)
+
+
+def session_cost(m: dict[str, Any], long: bool = True) -> str:
+    if not m.get("cost_known", True) or not m.get("input_tokens"):
         return ""
     if m.get("auth") == "chatgpt":
         return f"≈${m['cost_usd']:.2f}" + (" at API prices" if long else "")
     return f"${m['cost_usd']:.2f}"
+
+
+def usage_text(m: dict[str, Any]) -> str:
+    cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
+    price = session_cost(m)
+    calls = m["model_calls"]
+    return (f"This session: {calls} model call{'s' * (calls != 1)} · in {m['input_tokens']:,}{cached} · "
+            f"out {m['output_tokens']:,}" + (f" · {price}" if price else ""))
 
 
 def status_text(agent: Agent) -> str:
@@ -385,6 +396,35 @@ class Deferred:
 
     def __rich_console__(self, console: Console, options: Any) -> Any:
         yield self.build()
+
+
+def command_help(width: int, groups: list[tuple[str, dict[str, str]]], shortcuts: list[tuple[str, str]]) -> Group:
+    """The available commands by group, then the keys in as many columns as the width takes."""
+    room = width - 4                      # beside the margin and the keys' own indent
+    table = Table.grid(padding=(0, 2))
+    table.add_column(no_wrap=True)
+    table.add_column(style="dim")
+    for n, (title, group) in enumerate(groups):
+        if n:
+            table.add_row("", "")
+        table.add_row(Text(title, style="title"), "")
+        for name, about in group.items():
+            table.add_row(Text("  " + name, style="accent"), about)
+    keys = shortcuts + [("\\ enter", "new line"), ("?", "these keys")]
+    key_w, what_w = max(len(k) for k, _ in keys), max(len(w) for _, w in keys)
+    cols = max(1, min(3, (room + 2) // (key_w + what_w + 4)))
+    rows = -(-len(keys) // cols)
+    grid = Table.grid(padding=(0, 2))
+    for _ in range(cols):
+        grid.add_column(style="accent", no_wrap=True, min_width=key_w)
+        grid.add_column(style="dim", no_wrap=True, min_width=what_w)
+    for r in range(rows):                        # down the columns, as the footer's `?` lists them
+        cells: list[str] = []
+        for c in range(cols):
+            i = c * rows + r
+            cells += list(keys[i]) if i < len(keys) else ["", ""]
+        grid.add_row(*cells)
+    return Group(table, Text(""), Text("Keys", style="title"), Padding(grid, (0, 0, 0, 2)))
 
 
 def summary_text(scripts: list[str], active: bool) -> Text:
@@ -2318,34 +2358,7 @@ class Interactive(PasteBuffer):
         self.say(f"Undone: {files} restored. The model will be told with your next message.", "ok")
 
     def help(self) -> None:
-        """The commands by what they are for, then the keys in as many columns as the width takes."""
-        def build() -> Any:
-            room = self.c.width - 4                      # beside the margin and the keys' own indent
-            table = Table.grid(padding=(0, 2))
-            table.add_column(no_wrap=True)
-            table.add_column(style="dim")
-            for n, (title, group) in enumerate(COMMAND_GROUPS):
-                if n:
-                    table.add_row("", "")
-                table.add_row(Text(title, style="title"), "")
-                for name, about in group.items():
-                    table.add_row(Text("  " + name, style="accent"), about)
-            keys = tui.SHORTCUTS + [("\\ enter", "new line"), ("?", "these keys")]
-            key_w, what_w = max(len(k) for k, _ in keys), max(len(w) for _, w in keys)
-            cols = max(1, min(3, (room + 2) // (key_w + what_w + 4)))
-            rows = -(-len(keys) // cols)
-            grid = Table.grid(padding=(0, 2))
-            for _ in range(cols):
-                grid.add_column(style="accent", no_wrap=True, min_width=key_w)
-                grid.add_column(style="dim", no_wrap=True, min_width=what_w)
-            for r in range(rows):                        # down the columns, as the footer's `?` lists them
-                cells: list[str] = []
-                for c in range(cols):
-                    i = c * rows + r
-                    cells += list(keys[i]) if i < len(keys) else ["", ""]
-                grid.add_row(*cells)
-            return Group(table, Text(""), Text("Keys", style="title"), Padding(grid, (0, 0, 0, 2)))
-        self.renderer.info(Deferred(build))
+        self.renderer.info(Deferred(lambda: command_help(self.c.width, COMMAND_GROUPS, tui.SHORTCUTS)))
 
     def credentials(self) -> list[str]:
         """Every credential Firmhand could use, by name only: the sign-in, and keys saved or in the environment;
@@ -2576,11 +2589,7 @@ class Interactive(PasteBuffer):
             self.renderer.info(link)
         elif cmd == "/usage":
             m = self.agent.meta
-            cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
-            cost = f" · {cost_text(self.agent)}" if cost_text(self.agent) else ""
-            calls = m["model_calls"]
-            self.say(f"This session: {calls} model call{'s' * (calls != 1)} · in {m['input_tokens']:,}{cached} · "
-                     f"out {m['output_tokens']:,}{cost}")
+            self.say(usage_text(m))
             if m.get("auth") == "chatgpt":           # the plan's limits are ChatGPT's to show
                 self.say(f"Your ChatGPT plan's usage: {auth.USAGE_URL}", "dim")
         elif cmd == "/login":

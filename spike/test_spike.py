@@ -3001,6 +3001,12 @@ def test_tui_clipboard_drop_followup_and_fork(launch, tmp_path, monkeypatch):
     with terminal_client("--resume", child.name) as (send, expect):
         expect(b"2 images")
         expect(b"End of saved history")
+        send(b"/export pictures.html\r")
+        expect(b"pictures.html")
+        page = Path("pictures.html").read_text()
+        assert page.count("data:image/gif;") == 3
+        for data in (clipboard, dropped, named):
+            assert run.agent.image_part(data)["image_url"] in page
         send(b"Branch\r")
         expect(b"Branch answer.")
     users = [it["content"] for it in server.requests[-1]["input"] if it.get("role") == "user"]
@@ -3193,6 +3199,11 @@ def test_tui_history_separate_from_context(launch, tmp_path, monkeypatch):
         output = expect(b"End of saved history")
         assert b"Removed message." in output and b"Retained message." in output
         assert b"Working context updated" in output and b"<environment>" not in output
+        send(b"/export edits.md\r")
+        expect(b"edits.md")
+        body = Path("edits.md").read_text()
+        assert body.index("Removed message.") < body.index("Retained message.")
+        assert "Working context updated" in body
         send(b"/context\r")
         current = expect(b"Retained message.")
         assert b"Removed message." not in current
@@ -3252,6 +3263,85 @@ def test_context_never_dumps_tool_or_provider_payloads():
     assert [context_line(i)[1] for i in items] == ["[result hidden]", "[reasoning hidden]", "[call]", "[image]"]
 
 
+def test_tui_local_commands_before_first_message(launch, tmp_path):
+    server, _ = launch
+    with terminal_client() as (send, expect):
+        send(b"/status\r")
+        expect(b"ChatGPT subscription")
+        expect(b"not started")
+        send(b"/usage\r")
+        expect(b"0 model calls")
+        send(b"/help\r")
+        expect(b"/export")
+        expect(b"/provider")
+        send(b"/copy\r")
+        expect(b"No reply to copy")
+        send(b"/export\r")
+        expect(b"before exporting")
+    assert not server.requests
+    assert not list((tmp_path / ".firmhand-next" / "sessions").glob("*"))
+
+
+def test_tui_export_and_copy_from_tape(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say("First reply.")], [fakes.say("Second.\n```py\nfirst()\n```\n```sh\nsecond\n```")]]
+    setup = "from firmhand import tui; tui.copy_to_clipboard = lambda text, out: Path('copied').write_text(text)"
+    with terminal_client(setup=setup) as (send, expect):
+        send(b"Initial question\r")
+        expect(b"First reply.")
+        send(b"/copy\r")
+        expect(b"Copied last reply")
+        assert Path("copied").read_text() == "First reply."
+        send(b"/export my session.md\r")
+        expect(b"Saved my session.md")
+        text = Path("my session.md").read_text()
+        assert "Initial question" in text and "First reply." in text and "<environment>" not in text
+        send(b"Follow up\r")
+        expect(b"Second.")
+        send(b"/export my session.md\r")
+        expect(b"/export PATH")
+        assert Path("my session.md").read_text() == text
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    before = history_events(directory)
+    with terminal_client("--resume", directory.name, setup=setup) as (send, expect):
+        expect(b"End of saved history")
+        send(b"/usage\r")
+        expect(b"2 model calls")
+        send(b"/copy code\r")
+        expect(b"Copy which code block?")
+        send(b"\x1b[B\r")
+        expect(b"Copied code block")
+        assert Path("copied").read_text() == "second"
+        send(b"/copy 2\r")
+        expect(b"reply 2 from the end")
+        assert Path("copied").read_text() == "First reply."
+        send(b"/export\r")
+        expect(b".html")
+    page = Path(f"firmhand-{directory.name}.html").read_text()
+    assert all(term in page for term in ("Initial question", "First reply.", "Follow up", "Second."))
+    assert "&lt;environment&gt;" not in page
+    assert history_events(directory) == before and not (directory / "transcript.json").exists()
+    assert len(server.requests) == 2
+
+
+def test_tui_info_commands_do_not_steer(launch, screen):
+    server, _ = launch
+    send, expect = screen
+    server.script = [[fakes.call("mlld", 1, description="Holding the batch", source="run cmd { sleep 2 }"),
+                      fakes.call("mlld", 2, source="run cmd { touch ran }")], [fakes.say("Completed both.")]]
+    send(b"Go.\r")
+    expect(b"Holding the batch")
+    send(b"/export busy.md\r")
+    expect(b"Export between prompts")
+    send(b"/status\r/usage\r/copy\r/help\r")
+    expect(b"Completed both.")
+    assert not Path("busy.md").exists() and Path("ran").exists()
+    assert len(server.requests) == 2
+    users = [item for item in server.requests[-1]["input"] if item.get("role") == "user"]
+    assert len(users) == 1 and users[0]["content"][0]["text"].endswith("Go.\n")
+
+
 def test_tui_toggle_live_and_resumed_tools(launch, tmp_path):
     server, _ = launch
     Path("first").write_text("firstValue")
@@ -3306,11 +3396,19 @@ run.Spike.tool_mlld = tool
         send(b"\x0f")
         output = expect(b"withheld: secret")
         assert b"protectedValue" not in output and b"show 42" in output
+        send(b"/export protected.md\r")
+        expect(b"protected.md")
+        body = Path("protected.md").read_text()
+        assert "show 42" in body and "[withheld: secret]" in body and "protectedValue" not in body
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     with terminal_client("--resume", directory.name) as (send, expect):
         assert b"protectedValue" not in expect(b"End of saved history")
         send(b"/tool 1\r")
         assert b"protectedValue" not in expect(b"withheld: secret")
+        send(b"/export protected.html\r")
+        expect(b"protected.html")
+        page = Path("protected.html").read_text()
+        assert "show 42" in page and "[withheld: secret]" in page and "protectedValue" not in page
     assert len(server.requests) == 2
 
 

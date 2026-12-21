@@ -233,10 +233,16 @@ class Spike:
         self.host.observe("session", model=cfg["model"], turn=turn, effort=cfg.get("reasoning_effort"),
                           window=cfg.get("context_window"))
 
+    @staticmethod
+    def display_stats(meta):
+        # Never pass the rest of the host state (including account and policy identifiers) to the UI.
+        keys = ("tool_calls", "transcript_edits", "cost_usd", "cost_known", "auth")
+        return {key: meta[key] for key in keys if key in meta}
+
     def show_context(self, items, meta, tail=0):
         if self.host.observer:
             self.host.observe("working", items=items[:], path=self.host.h / "transcript.json",
-                              saved=meta.get("transcript_sha", ""), tail=tail)
+                              saved=meta.get("transcript_sha", ""), tail=tail, stats=self.display_stats(meta))
 
     def notice(self, text):
         if self.host.observer:
@@ -313,7 +319,7 @@ class Spike:
         self.host.journal(**batch["journal"])
         if reply.get("refusal") is not None:
             raise Stop(self.host.handle_refusal(reply))
-        self.host.observe("usage", turn=turn, **batch["usage"]["totals"])
+        self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
         if batch["answer"] and batch["more"]:
             self.host.observe("commentary", text=batch["answer"])
         if batch["answer"]:
@@ -900,7 +906,17 @@ def run_session(args, link, binary, screen):
                 link.sdk.close()
         return text
 
+    def export_rows():
+        # Interrupts can close the live writer before the next prompt. Use a separate read-only replay.
+        try:
+            with conversation(binary, directory) as reader:
+                script = (HERE / "history.mld").read_text(encoding="utf-8")
+                return reader.replay(script, None, recover=True, timeline=True)["timeline"]
+        except (HistoryError, Stop) as exc:
+            raise ValueError("Cannot read session history") from exc
+
     if screen:
+        screen.export_rows = export_rows
         screen.change_target = change_target
         screen.set_target(link.label, link.cfg)
     if args.resume is not None:

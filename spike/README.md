@@ -32,6 +32,17 @@ Scrollback keeps earlier messages and script descriptions even when a context ed
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
 
+These TUI commands are local. They never add a prompt or steer a running batch:
+
+- `/help` lists the available commands and keys. `/status` shows the model, credential type, context usage,
+  activity and session path. `/usage` shows cumulative token counts and cost when known.
+- `/copy` copies the latest assistant reply. `/copy 2` copies the previous one. `/copy code` or `/copy code 2`
+  copies a fenced code block from that reply, offering a picker if there are several.
+- Between prompts, `/export` saves `firmhand-SESSION.html` in the working directory. `/export notes.md` writes
+  Markdown instead. Use a new filename; existing files are never overwritten. Both formats include **full tape
+  history**, including messages removed from working context, image snapshots, scripts and their visible results.
+  Protected results remain withheld. Review the file before sharing it.
+
 Between prompts, change the model without starting a new session:
 
 - `/model` or **Alt-P** opens the model picker. Type to filter or enter an unlisted ID. The list comes from saved

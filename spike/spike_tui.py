@@ -18,10 +18,16 @@ from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import DynamicContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.console import Console, Group
+from rich.table import Table
 from rich.text import Text
 
 from firmhand import __version__, attachments, brand, connections, inputs, session, style, tui, ui
-from firmhand.runtime import agent, providers
+from firmhand.runtime import agent, auth, providers
+
+if __package__:
+    from . import spike_export
+else:
+    import spike_export
 
 
 def clean(value):
@@ -113,10 +119,15 @@ class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
     shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("!", "esc esc", "ctrl+r")]
-    commands = {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort",
-                "/sessions": "switch conversations", "/new": "start a new conversation",
-                "/fork": "branch at a completed turn", "/rename": "name this conversation",
-                "/context": "view the working transcript", "/tool": "toggle the latest script or /tool N"}
+    groups = [
+        ("Conversation", {"/context": "view the working transcript", "/tool": "toggle the latest script or /tool N",
+                          "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
+        ("Session", {"/sessions": "switch conversations", "/new": "start a new conversation",
+                     "/fork": "branch at a completed turn", "/rename": "name this conversation",
+                     "/status": ui.COMMANDS["/status"], "/usage": ui.COMMANDS["/usage"], "/help": "commands and keys"}),
+        ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
+    ]
+    commands = {key: value for _, group in groups for key, value in group.items()}
 
     def __init__(self, host):
         super().__init__(host, commands=self.commands, files=inputs.FileIndex(Path.cwd()), history=InMemoryHistory(),
@@ -174,6 +185,8 @@ class Composer(tui.InputArea):
             host._navigate(*text.split())
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
+        elif command in ("/help", "/usage", "/status", "/copy", "/export"):
+            host._local(command, text[len(command):].strip())
         elif text == "/context":
             host._toggle_context()
         elif command == "/tool":
@@ -301,6 +314,9 @@ class Terminal(ui.PasteBuffer):
         self.context_log = tui.LogConsole(self.context, self.preview)
         self.scrollback = tui.LogConsole(self.console, self.log)
         self.tools = []
+        self.replies = []
+        self.stats = dict.fromkeys(("input_tokens", "cached_tokens", "output_tokens", "model_calls", "tool_calls",
+                                    "last_context_tokens", "transcript_edits", "cost_usd"), 0)
         self.renderer = ui.Renderer(self.console, live=True, theme=theme)
         self.renderer.logc = self.scrollback
         self.messages = Inbox()
@@ -387,6 +403,104 @@ class Terminal(ui.PasteBuffer):
         self.banner.changed()
         self.app.invalidate()
 
+    def _local(self, command, arg):
+        self.viewing = False
+        self.log.bottom()
+        if arg and command not in ("/copy", "/export"):
+            self.renderer.notice(f"Use {command} without arguments.")
+        elif command == "/help":
+            start = self.log.mark()
+            self.renderer.info(ui.Deferred(lambda: ui.command_help(self.console.width, Composer.groups,
+                                                                    Composer.shortcuts)))
+            if not self.busy:
+                self.log.show_line(start)
+        elif command == "/status":
+            self._status()
+        elif command == "/usage":
+            self.renderer.info(Text(ui.usage_text(self.stats)))
+            if self.provider == "ChatGPT":
+                self.renderer.notice("ChatGPT plan usage: " + auth.USAGE_URL)
+        elif command == "/copy":
+            self._copy(arg)
+        elif not self.waiting or not self.messages.empty():
+            self.renderer.notice("Export between prompts.")
+        elif not self.directory:
+            self.renderer.notice("Send a message before exporting this chat.")
+        else:
+            self.waiting = False
+            self.loading = True
+            self.messages.put(("/export", arg))
+
+    def _status(self):
+        m = self.stats
+        used = m["last_context_tokens"]
+        context = f"{used:,} tokens"
+        if self.window:
+            context += f" of {self.window:,} ({100 * used / self.window:.0f}%)"
+        credentials = "API key" if self.cfg.get("api_key_env") and self.cfg.get("auth") != "none" else "none"
+        if self.provider == "ChatGPT":
+            credentials = "ChatGPT subscription"
+        elif self.provider == providers.COPILOT:
+            credentials = "GitHub Copilot"
+        grid = Table.grid(padding=(0, 3))
+        grid.add_column(style="dim", no_wrap=True)
+        grid.add_column()
+        grid.add_row("Model", Text(f"{self.model} · {clean(self.cfg['provider'])}"))
+        grid.add_row("Credentials", credentials)
+        grid.add_row("Context", context)
+        grid.add_row("Activity", f"{m['tool_calls']:,} tool calls · {m['transcript_edits']:,} context edits")
+        grid.add_row("Usage", ui.usage_text(m))
+        grid.add_row("Session", Text(clean(ui.short_path(self.directory)) if self.directory else "not started"))
+        self.renderer.info(grid)
+
+    def _copy(self, arg):
+        parts = arg.split()
+        code = parts[:1] == ["code"]
+        if code:
+            parts.pop(0)
+        if len(parts) > 1 or (parts and (not parts[0].isdecimal() or len(parts[0]) > 9)):
+            self.renderer.notice("Use /copy, /copy N or /copy code [N].")
+            return
+        n = int(parts[0]) if parts else 1
+        if not self.replies:
+            self.renderer.notice("No reply to copy yet.")
+            return
+        if not 1 <= n <= len(self.replies):
+            self.renderer.notice(f"Choose /copy 1 through /copy {len(self.replies)}.")
+            return
+        text = self.replies[-n]
+        if not code:
+            self._clipboard(text, "last reply" if n == 1 else f"reply {n} from the end")
+            return
+        blocks = ui.code_blocks(text)
+        if not blocks:
+            self.renderer.notice("No code block in that reply.")
+        elif len(blocks) == 1:
+            self._clipboard(blocks[0][1], "code block")
+        else:
+            self.selected = 0
+            self.picker_kind = "/copy"
+            self.picker_title = "Copy which code block?"
+            self.picker = [(body, tui.fit((clean(body).strip().splitlines() or [""])[0], 70), clean(lang) or "text")
+                           for lang, body in blocks]
+
+    def _clipboard(self, text, label):
+        try:
+            tui.copy_to_clipboard(text, self.app.output)
+        except OSError:
+            self.renderer.notice("Cannot access the clipboard.", "warn")
+        else:
+            self.renderer.notice(f"Copied {label} ({len(text):,} characters).", "ok")
+
+    def _export(self, arg):
+        try:
+            target = spike_export.save(self.directory, self.cfg, self.stats, self.export_rows(), arg)
+        except FileExistsError:
+            return "File already exists. Choose a new path with /export PATH."
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            return "Could not export this session. Check the history and destination."
+        return "Saved " + ui.short_path(target)
+
     def _choose(self, command, *args):
         self.viewing = False
         if not self.waiting or not self.messages.empty():
@@ -445,6 +559,9 @@ class Terminal(ui.PasteBuffer):
         self.picker = []
         if kind == "transfer":
             self.messages.put(value is True)
+        elif kind == "/copy":
+            if value is not None:
+                self._clipboard(value, "code block")
         elif value:
             self._choose(kind, value)
 
@@ -569,6 +686,8 @@ class Terminal(ui.PasteBuffer):
         if user:
             self.renderer.user(clean(text), [clean(label) for label in labels])
         else:
+            if text.strip():
+                self.replies.append(text)
             self.renderer.reply(clean(text))
 
     def _toggle_tool(self, target=""):
@@ -614,9 +733,7 @@ class Terminal(ui.PasteBuffer):
         for row in restored["timeline"]:
             kind = row["kind"]
             if kind == "user":
-                text = row["text"]
-                if first and text.startswith("<context>\n") and "\n</context>\n\n" in text:
-                    text = text.partition("\n</context>\n\n")[2].rstrip()
+                text = spike_export.prompt_text(row["text"], first)
                 first = False
                 count = row.get("images", 0)
                 labels = [f"{count} image{'s' if count != 1 else ''}"] if count else []
@@ -671,7 +788,7 @@ class Terminal(ui.PasteBuffer):
                 if not self.picker:
                     self.console.print("No saved sessions in this workspace.", style="dim")
             else:
-                message = self.change_target(*entry)
+                message = self._export(entry[1]) if entry[0] == "/export" else self.change_target(*entry)
                 self.console.print(clean(message), style="dim")
                 if self.closed.is_set():
                     return None
@@ -710,6 +827,7 @@ class Terminal(ui.PasteBuffer):
     def event(self, kind, data):
         if kind == "working":
             self.working = data
+            self.stats.update(data.get("stats", {}))
         elif kind == "session":
             self.configure(data["model"], data.get("effort"), data.get("window"))
             self.banner.changed()
@@ -718,6 +836,7 @@ class Terminal(ui.PasteBuffer):
             self.renderer.call_state = None
             self.renderer.retry(data)
         elif kind == "usage":
+            self.stats.update(data)
             self.renderer.retrying = None
             self.turn = data["turn"]
             if self.window:
@@ -725,6 +844,8 @@ class Terminal(ui.PasteBuffer):
             self.usage = (f"turn {data['turn']}  ·  {ui.kfmt(data['input_tokens'])} in  "
                           f"{ui.kfmt(data['output_tokens'])} out")
         elif kind in ("script", "outcome"):
+            if kind == "script":
+                self.stats["tool_calls"] += 1
             self._tool_event(kind, data)
         elif kind == "skipped":
             self.console.print("    Not started: " + data["reason"], style="warn")

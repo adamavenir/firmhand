@@ -284,12 +284,10 @@ def _diff(patch: str) -> str:
 
 def export_html(d: Path) -> str:
     s = session.info(d)
-    meta = s.get("meta") or {}
     try:
         cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cfg = {}
-    title = s.get("title") or d.name
     images = iter(stored_images(d))
     cwd = Path(str(s.get("cwd") or "/"))
 
@@ -360,6 +358,13 @@ def export_html(d: Path) -> str:
             out.append('<div class="note">Interrupted</div>')
         elif k == "refusal":
             out.append('<div class="note">The model declined to continue</div>')
+    return html_document(d, s, cfg, out)
+
+
+def html_document(d: Path, s: dict[str, Any], cfg: dict[str, Any], out: list[str]) -> str:
+    """Frame rendered entries from either a legacy journal or a conversation tape."""
+    title = s.get("title") or d.name
+    meta = s.get("meta") or {}
     stats = []
     if meta:
         inp = int(meta.get("input_tokens") or 0)
