@@ -77,6 +77,10 @@ def render(directory, cfg, stats, rows, markdown):
 def save(directory, cfg, stats, rows, arg):
     target = Path(arg).expanduser() if arg else Path.cwd() / f"firmhand-{directory.name}.html"
     text = render(directory, cfg, stats, rows, target.suffix.lower() in (".md", ".markdown"))
+    return write(target, text)
+
+
+def write(target, text):
     # History can contain deleted messages. Never overwrite files or follow a destination symlink.
     with open(target, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
         stream.write(text)

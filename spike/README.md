@@ -11,8 +11,9 @@ python3 -I spike/run.py --sessions
 python3 -I spike/run.py --resume SESSION -p "Explain the installation steps."
 ```
 
-`--check` is offline. `-p`, `--chat` and `--tui` use the configured provider and run scripts in the current
-directory.
+`--check` verifies provider configuration and runs a constant expression through mlld's model-authored live
+protocol in an isolated temporary directory, without calling a provider. `-p`, `--chat` and `--tui` use the
+configured provider and run scripts in the current directory.
 Run the launcher from a trusted installation. To work in another folder, invoke it by absolute path from there.
 
 The launcher composes a `SessionHost` for locks, local files, hooks and script execution. Neither live runs nor
@@ -32,7 +33,15 @@ Scrollback keeps earlier messages and script descriptions even when a context ed
 turn that saved each edit. Browsing and quitting does not append a turn, rerun tools or call the model.
 The session ID is printed on exit. Input recall is in memory only.
 
+When starting a new chat in a folder with project instructions or skills, the TUI asks once whether to include
+those files. The decision is saved under `projects` in the next configuration. Without an explicit yes, headless
+runs omit these files and warn on stderr. This setting controls context, not permission to execute scripts.
+
 These TUI commands are local. They never add a prompt or steer a running batch:
+
+- `/quit` (or `/exit`) closes the terminal client. `/resume` opens `/sessions`.
+- `/skills` lists available skills. `/mcp` lists configured server names without starting them.
+- Unrecognized slash commands remain in the composer for correction instead of being sent to the model.
 
 - `/help` lists the available commands and keys. `/status` shows the model, credential type, context usage,
   activity and session path. `/usage` shows cumulative token counts and cost when known.
@@ -289,8 +298,10 @@ image snapshot requires replacing the entire context.
 
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
-The launcher prints the session ID on stderr. `--sessions` lists IDs, turns and status for the current working
-folder, most recently updated first. It reads local metadata only, without a login or conversation text. Run `--resume SESSION -p "..."` from the original directory to
+The launcher prints the session ID on stderr. `firmhand sessions` and `firmhand --sessions` (JSON) read the same
+local metadata in `~/.firmhand-next/sessions` without a login or conversation text, newest first. Use
+`firmhand sessions --all` to include other folders, `firmhand sessions export ID` for the full tape history, or
+`firmhand sessions rm ID` to delete a next session. Run `--resume SESSION -p "..."` from the original directory to
 continue the latest completed turn. Resume verifies the tape, restores context (even without `transcript.json`),
 accepts edits to the working copy, and keeps the same cache ID, cumulative usage and turn numbering. It does not
 rerun tools or restore files. Keep the session metadata and image snapshots alongside the tape.
@@ -307,7 +318,12 @@ account, not the login identifier or credentials. A fork checks the account at i
 without a fingerprint need the flag once, until a turn completes. A login change during a run cannot be authorized
 with this flag. Offline history, listing and forking still need no login.
 
-Each prompt allows up to 20 requests. A completed reply without text or calls
+Each prompt allows up to 20 requests, including retries. A session's own `config.json` can set `max_turns` to a
+smaller number of completed model turns per prompt and `max_cost_usd` to stop further requests once cumulative
+recorded spend reaches the cap. Neither option raises the request ceiling. Cost is checked between requests, not
+predicted in advance. A configured `post_turn` hook runs once per user prompt, not once per tool or retry.
+
+A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
 On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
 refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters. The

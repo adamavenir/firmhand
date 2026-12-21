@@ -716,6 +716,16 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
     return app.run()
 
 
+def session_arguments(p: argparse.ArgumentParser) -> None:
+    p.add_argument("action", nargs="?", choices=["list", "export", "rm"], default="list")
+    p.add_argument("id", nargs="?", help="session ID (a unique prefix is enough)")
+    p.add_argument("--all", action="store_true", help="list sessions from every directory")
+    p.add_argument("--limit", type=int, default=30)
+    p.add_argument("-o", "--output", help="export: write to this file instead of stdout (.html for a web page)")
+    p.add_argument("--html", action="store_true", help="export: a self-contained web page instead of Markdown")
+    p.add_argument("-y", "--yes", action="store_true", help="rm: do not ask")
+
+
 def cmd_sessions(args: argparse.Namespace) -> int:
     from firmhand import session
     if args.action in ("rm", "export"):
@@ -1277,13 +1287,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog-url", help="override the catalog JSON URL for --sync")
     p.set_defaults(func=cmd_models)
     p = sub.add_parser("sessions", help="list, export or delete sessions")
-    p.add_argument("action", nargs="?", choices=["list", "export", "rm"], default="list")
-    p.add_argument("id", nargs="?", help="session ID (a unique prefix is enough)")
-    p.add_argument("--all", action="store_true", help="list sessions from every directory")
-    p.add_argument("--limit", type=int, default=30)
-    p.add_argument("-o", "--output", help="export: write to this file instead of stdout (.html for a web page)")
-    p.add_argument("--html", action="store_true", help="export: a self-contained web page instead of Markdown")
-    p.add_argument("-y", "--yes", action="store_true", help="rm: do not ask")
+    session_arguments(p)
     p.set_defaults(func=cmd_sessions)
     p = sub.add_parser("trace", help="what each model call of a session was sent and got back")
     p.add_argument("id", nargs="?", help="session ID (a unique prefix; default: the latest session here)")

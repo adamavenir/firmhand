@@ -768,7 +768,7 @@ def save_branch(source, temporary, data):
         raise
 
 
-def list_sessions(binary):
+def list_sessions(binary, *, everywhere=False):
     root = Path.home() / ".firmhand-next" / "sessions"
     if not root.is_dir():
         return []
@@ -785,7 +785,7 @@ def list_sessions(binary):
     with contextlib.closing(History(binary, root)) as reader:
         script = (HERE / "sessions.mld").read_text(encoding="utf-8")
         result = reader.request("process", script=script, filePath=str(root / "sessions.mld"),
-                                payload={"ids": ids, "cwd": str(Path.cwd())}, tape=False)
+                                payload={"ids": ids, "cwd": None if everywhere else str(Path.cwd())}, tape=False)
         return json.loads(result["output"])
 
 
@@ -1024,17 +1024,8 @@ def run_session(args, link, binary, screen):
                 link.sdk.close()
         return text
 
-    def export_rows():
-        # Interrupts can close the live writer before the next prompt. Use a separate read-only replay.
-        try:
-            with conversation(binary, directory) as reader:
-                script = (HERE / "history.mld").read_text(encoding="utf-8")
-                return reader.replay(script, None, recover=True, timeline=True)["timeline"]
-        except (HistoryError, Stop) as exc:
-            raise ValueError("Cannot read session history") from exc
-
     if screen:
-        screen.export_rows = export_rows
+        screen.export_rows = lambda: export_rows(binary, directory)
         screen.change_target = change_target
         screen.set_target(link.label, link.cfg)
     if args.resume is not None:
@@ -1114,11 +1105,68 @@ def run_session(args, link, binary, screen):
     return rc
 
 
+def export_rows(binary, directory):
+    # Interrupts can close the live writer before the next prompt. Use a separate read-only replay.
+    try:
+        with conversation(binary, directory) as reader:
+            script = (HERE / "history.mld").read_text(encoding="utf-8")
+            return reader.replay(script, None, recover=True, timeline=True)["timeline"]
+    except (HistoryError, Stop) as exc:
+        raise ValueError("Cannot read session history") from exc
+
+
+def sessions_command(argv):
+    from firmhand import cli, ui
+    from . import spike_export
+
+    parser = argparse.ArgumentParser(prog="firmhand sessions")
+    cli.session_arguments(parser)
+    args = parser.parse_args(argv)
+    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
+    if not binary and args.action != "rm":
+        raise Stop("mlld is not installed")
+    if args.action == "list":
+        rows = list_sessions(binary, everywhere=args.all)
+        for row in rows[:args.limit]:
+            where = "  " + str(row["cwd"]) if args.all else ""
+            print(ui.clean(f"{row['id']}  {row['turn']} turns  {row['status']}  {row['title']}{where}"))
+        if not rows:
+            print("No sessions yet." if args.all else "No sessions here yet.")
+        return 0
+
+    directory = session.find(args.id) if args.id else None
+    if directory is None or session_directory(directory.name) != directory:
+        raise Stop("No single session matches that ID. See `firmhand sessions`.")
+    if args.action == "rm":
+        return cli.cmd_sessions(args)
+    html = args.html or (args.output and args.output.lower().endswith((".html", ".htm")))
+    try:
+        cfg = agent.read_json(directory / "config.json", {})
+        stats = agent.read_json(directory / ".state/meta.json", {})
+        text = spike_export.render(directory, cfg, stats, export_rows(binary, directory), not html)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Stop("Cannot export this session. Check the saved history.") from exc
+    if args.output:
+        spike_export.write(Path(args.output), text)
+        print(f"Exported to {args.output}")
+    else:
+        print(text)
+    return 0
+
+
 def console():
     args = sys.argv[1:]
     if args and args[0] in ("login", "logout", "status"):
         from .accounts import command
         return command(args)
+    if args and args[0] in ("sessions", "skills", "mcp"):
+        from firmhand import cli
+        from .accounts import next_home
+        with next_home():
+            try:
+                return sessions_command(args[1:]) if args[0] == "sessions" else cli.main(args)
+            except (Stop, HistoryError, OSError) as exc:
+                sys.exit(str(exc))
     # Keep other existing subcommands available on this branch.
     if args and (not args[0].startswith("-") or args[0] == "--version"):
         from firmhand.cli import main as command

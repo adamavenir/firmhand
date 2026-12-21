@@ -4240,3 +4240,38 @@ def test_tui_unsupported_commands_dont_steer(launch, screen):
     expect(b"Next script")
     expect(b"Completed.")
     assert "secret-argument" not in json.dumps(server.requests)
+
+
+def test_sessions_command_uses_next_for_list_export_and_rm(launch, tmp_path, monkeypatch, capsys):
+    from firmhand_next import run as installed
+
+    server, store = launch
+    server.script = [[fakes.say("First response.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next/sessions").iterdir()
+    (directory / "transcript.json").unlink()
+    original = tmp_path / "original"
+    other = original / "sessions" / directory.name
+    other.mkdir(parents=True)
+    (other / "marker").write_text("original")
+    monkeypatch.setenv("FIRMHAND_HOME", str(original))
+    store.reset_mock()
+    capsys.readouterr()
+
+    def sessions(*args):
+        monkeypatch.setattr(sys, "argv", ["firmhand", "sessions", *args])
+        assert installed.console() == 0
+        assert os.environ["FIRMHAND_HOME"] == str(original)
+        return capsys.readouterr().out
+
+    assert directory.name in sessions()
+    monkeypatch.chdir(tmp_path)
+    assert directory.name not in sessions("list")
+    assert directory.name in sessions("--all")
+    assert "First response." in sessions("export", directory.name[:-1])
+    sessions("export", directory.name, "-o", "export.html")
+    assert "First response." in Path("export.html").read_text()
+    sessions("rm", directory.name, "-y")
+    assert not directory.exists() and (other / "marker").read_text() == "original"
+    assert len(server.requests) == 1
+    store.access_token.assert_not_called()
