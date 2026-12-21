@@ -88,7 +88,7 @@ class Spike(agent.Agent):
                 # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
                 self.observe("session", model=self.cfg["model"], turn=restored["turn"],
                              effort=self.cfg.get("reasoning_effort"), window=self.cfg.get("context_window"))
-                self.show_context(restored["items"], meta, recovery["tail_count"] if recovery else 0)
+                self.show_context(restored["items"], meta, restored["tail_count"])
                 self.followup = self.resume_prompt(restored)
                 if self.followup is None:
                     raise EndChat
@@ -97,17 +97,15 @@ class Spike(agent.Agent):
                 # Checkpoint the recovered context before a new prompt can add events to this batch.
                 self.history.open()
                 self.history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
-                meta["tool_calls"] = recovery["tool_calls"]
                 self.notice("Recovered an unfinished batch. Check for running scripts and file changes.")
             self.items = restored["items"]
-            self.previous = {"turn": restored["turn"], "totals": restored["totals"]}
+            self.previous = restored["previous"]
             self.withheld = self.history.withheld
-            self.replace_pending = restored["interrupted"]
+            self.replace_pending = restored["replace_pending"]
             self.meta.update(meta)
-            self.meta.update(restored["totals"])
-            self.meta.update(status="running", finish_summary=None)
+            self.meta.update(restored["meta"])
             self.transcript_sha = meta.get("transcript_sha", "")
-            self.saved_len = len(self.items) - (recovery["tail_count"] if recovery else 0)
+            self.saved_len = restored["saved_len"]
             self.load_transcript_if_edited(when="between turns")
             if self.edited_pending:
                 self.replace_pending = True
@@ -552,16 +550,17 @@ def fork_session(binary, source, turn):
     with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
         try:
             data = tape.replay(script, turn, branch=name)
-            return save_branch(source, tape.session, temporary, data)
+            return save_branch(source, temporary, data)
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
 
 
-def save_branch(source, key, temporary, data):
+def save_branch(source, temporary, data):
     target = session.create(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES})
     try:
         info = agent.read_json(target / "session.json", {})
-        info.update(history_session=key, forked_from=source.name, fork_turn=data["turn"])
+        branch = data["branch"]
+        info.update(branch["info"])
         title = agent.read_json(source / "session.json", {}).get("title")
         if isinstance(title, str) and title:
             suffix = " (branch)"
@@ -572,7 +571,6 @@ def save_branch(source, key, temporary, data):
         tapes = target / ".llm" / "tapes"
         tapes.mkdir(parents=True)
         temporary.rename(tapes / "history")
-        branch = data["branch"]
         copy_images(source, target, branch["images"])
         with contextlib.closing(agent.Agent(target)) as child:
             # Workspace policy history is never rewound, even when conversation context is.
@@ -581,8 +579,8 @@ def save_branch(source, key, temporary, data):
                 if field in meta:
                     child.meta[field] = meta[field]
             session.fork_mlld(child.meta, source, target)
-            child.meta.update(data["totals"], turn=data["turn"], tool_calls=branch["tool_calls"], status="idle",
-                              cost_known=branch["cost_known"], cost_usd=round(branch["cost_usd"], 6))
+            child.meta.update(branch["meta"])
+            child.meta["cost_usd"] = round(child.meta["cost_usd"], 6)
             child.items = data["items"]
             child.save_transcript()
             child.save_meta()

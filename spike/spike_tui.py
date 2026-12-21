@@ -479,12 +479,10 @@ class Terminal:
                 self._tool_event(kind, row, replay=True)
             elif kind in ("notice", "transcript_edit"):
                 self.event(kind, row)
-        if restored.get("recovery") or restored.get("interrupted"):
+        if restored["unfinished"]:
             self.console.print("  Unfinished turn · check the workspace before continuing", style="warn")
-        self.event("usage", {"turn": restored["turn"], **restored["totals"]})
-        if restored.get("recovery"):
-            # A recovered batch has no durable fork point until the next submission.
-            self.turn -= 1
+        self.event("usage", restored["meta"])
+        self.turn = restored["fork_turn"]
         self.renderer.close_turn(Text("End of saved history", style="dim"))
         return self.prompt()
 

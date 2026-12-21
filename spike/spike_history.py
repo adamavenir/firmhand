@@ -119,7 +119,7 @@ class History:
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
                               payload={"session": self.session, "turn": turn, "branch": branch,
-                                       "recover": recover, "timeline": timeline},
+                                       "recover": recover, "timeline": timeline, "source": self.directory.name},
                               tape=False)
         data = json.loads(result["output"])
         if data.get("status") == "missing":

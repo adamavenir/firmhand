@@ -106,6 +106,10 @@ installation if needed. There is no API-key fallback. Separate settings and sess
 - `transcript.mld` merges edits with the unsaved turn, builds developer messages from the original harness text,
   and chooses between incremental updates and replacements for the live loop and the tape. The host still validates
   the file, masks withheld results before the merge, reports edit diagnostics and freezes image paths on disk.
+- `history.mld` prepares the state for resuming or branching a session. It restores usage counters, separates
+  any unsaved tool batch from the editable prefix, and tells the terminal the last completed turn it can fork.
+  A branch gets its own metadata and references the original tape key, even when branching from another branch.
+  Python checks the workspace, lock, account and saved turn before applying a resume or writing a repair.
 - `recording.mld` constructs user, assistant, tool and checkpoint records for `history.mld` to replay.
   `spike_history.py` withholds protected values before calling the packaged module with `noEffects` in the
   credential-free history process. Only the host writes the returned batch, in one `tape:record` operation.

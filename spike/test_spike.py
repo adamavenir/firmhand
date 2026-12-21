@@ -1079,6 +1079,23 @@ def test_resume_rejects_wrong_workspace_and_damaged_tape(launch, tmp_path, monke
     store.access_token.assert_not_called()
 
 
+def test_resume_checks_saved_turn_before_changing_history(launch, tmp_path, monkeypatch):
+    server, store = launch
+    server.script = [[fakes.say("First.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    before = history_events(directory)
+    meta = fakes.meta(directory)
+    meta["turn"] += 1
+    run.agent.write_json(directory / ".state" / "meta.json", meta)
+    store.reset_mock()
+    monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Not sent."])
+    with pytest.raises(run.Stop, match="disagree"):
+        run.main()
+    assert history_events(directory) == before and fakes.meta(directory) == meta
+    store.access_token.assert_not_called()
+
+
 def test_resume_preserves_context_edits_without_restoring_secret_results(launch, tmp_path, monkeypatch, capsys):
     server, _ = launch
 
@@ -1210,6 +1227,45 @@ def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch,
         monkeypatch.setattr(sys, "argv", ["run.py", "--history", directory.name])
         assert run.main() == 0
         assert json.loads(capsys.readouterr().out) == {"turn": 2, "items": fakes.transcript(directory)}
+
+
+def test_tape_usage_cannot_supply_host_metadata_on_resume_or_nested_fork(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("First.")], [fakes.say("Resumed.")], [fakes.say("Branched.")]]
+    record = run.History.record
+
+    def extra_fields(self, records):
+        for row in records:
+            if row.get("type") == "firmhand.context":
+                row["data"]["usage"]["totals"].update(session_id="unexpected", mlld_session="unexpected",
+                                                      mlld_store=True, cost_usd=999, tool_calls=42)
+        record(self, records)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run.History, "record", extra_fields)
+        assert run.main() == 0
+    parent, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    restored = replay_screen(parent)
+    assert restored["fork_turn"] == restored["previous"]["turn"] == 1
+    assert restored["saved_len"] == len(restored["items"]) and restored["tail_count"] == 0
+    assert restored["meta"]["status"] == "running" and restored["meta"]["finish_summary"] is None
+    assert not restored["replace_pending"] and not restored["unfinished"]
+    for fields in (restored["previous"]["totals"], restored["meta"]):
+        assert not {"session_id", "mlld_session", "mlld_store", "cost_usd", "tool_calls"}.intersection(fields)
+    binary = os.environ["FIRMHAND_MLLD_BIN"]
+    child = run.fork_session(binary, parent, 1)
+    nested = run.fork_session(binary, child, 1)
+    info = json.loads((nested / "session.json").read_text())
+    assert info["history_session"] == parent.name and info["forked_from"] == child.name and info["fork_turn"] == 1
+    assert fakes.meta(nested)["status"] == "idle"
+    assert len({fakes.meta(d)["session_id"] for d in (parent, child, nested)}) == 3
+    for directory in (parent, nested):
+        assert run.main(["--resume", directory.name, "-p", "Continue."]) == 0
+        meta = fakes.meta(directory)
+        assert meta["turn"] == meta["model_calls"] == 2 and meta["tool_calls"] == 0
+        assert "mlld_session" not in meta and meta["cost_usd"] < 999
+        assert server.requests[-1]["prompt_cache_key"] == meta["session_id"]
+    assert server.requests[1]["prompt_cache_key"] == server.requests[0]["prompt_cache_key"]
 
 
 def test_fork_missing_turn_leaves_no_session(launch, tmp_path, monkeypatch):
@@ -1762,6 +1818,10 @@ run.Spike.tool_mlld = stop
     assert proc.returncode == -signal.SIGKILL
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
     assert len(server.requests) == 1
+    pending = replay_screen(directory)
+    assert pending["unfinished"] and pending["fork_turn"] == 0
+    assert pending["previous"]["turn"] == 1 and pending["meta"]["tool_calls"] == 2
+    assert pending["saved_len"] == 1 and pending["tail_count"] == len(pending["items"]) - 1
     (directory / "transcript.json").unlink()
     monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review."])
     assert run.main() == 0
@@ -1793,6 +1853,8 @@ run.Spike.tool_mlld = stop
     proc = subprocess.run(cmd, input=b"Start.\nRun them.\n", timeout=15)
     assert proc.returncode == -signal.SIGKILL
     directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    pending = replay_screen(directory)
+    assert pending["fork_turn"] == 1 and pending["recovery"]["turn"] == 2
     before = history_events(directory)
     monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Review."])
     store.load.return_value = {"active": "another"}

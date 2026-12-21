@@ -22,8 +22,19 @@ exe @items(event, replies) = [
   => []
 ]
 
+>> A tape can supply usage counters, never a cache ID, policy lineage or arbitrary host metadata.
+exe @counters(usage) = [
+  let @names = [
+    "model_calls", "input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens",
+    "reasoning_tokens", "last_context_tokens"
+  ]
+  let @totals = @names.reduce({ ...@acc, [@item]: @usage.totals[@item] ?? 0 }, {})
+  if !@usage.totals.isObject() || !@names.every(@totals[@item].isNumber()) => bail "Invalid usage counters"
+  => @totals
+]
+
 >> Native forks preserve event addresses and assistant payloads. Only count work through the selected checkpoint.
-exe @branch(query, end, name) = [
+exe @branch(query, end, name, source, totals) = [
   let @copy = @history.fork(@end, { ...@query, name: @name })
   let @marks = @copy.select({ ...@query, type: "firmhand.context" })
   let @costs = @marks.map(@item.payload.data.usage.cost)
@@ -32,10 +43,13 @@ exe @branch(query, end, name) = [
   let @snapshots = @marks.map(@item.payload.data.replace ?? []).flat()
   let @parts = @snapshots.filter(@item.role == "user").map(@item.content).flat()
   let @images = @parts.filter(@item.type == "input_image").map(@item.image_url)
-  => {
-    images: @images, tool_calls: @tools.length, cost_known: @costs.every(@item != null),
-    cost_usd: @costs.reduce(@acc + (@item ?? 0), 0)
+  let @turn = @end.payload.data.turn
+  let @info = { history_session: @query.session, forked_from: @source, fork_turn: @turn }
+  let @meta = {
+    ...@totals, turn: @turn, status: "idle", tool_calls: @tools.length,
+    cost_known: @costs.every(@item != null), cost_usd: @costs.reduce(@acc + (@item ?? 0), 0)
   }
+  => { images: @images, info: @info, meta: @meta }
 ]
 
 >> A tool_call records dispatch intent, not proof that a process finished or even started.
@@ -53,12 +67,25 @@ exe @recover(query, batch, tail, restored) = [
   ]
   let @hidden = @results.filter(@item.payload.result_withheld == "secret").map(@item.payload.tool_use_id)
   let @count = @history.select({ ...@query, type: "tool_call" }).length
-  let @recovery = {
-    usage: @batch.usage, turn: @batch.turn, tool_calls: @count, tail_count: @batch.output_count + @outputs.length
-  }
   => {
-    ...@restored, recovery: @recovery, items: [...@restored.items, ...@outputs],
-    withheld: [...@restored.withheld, ...@hidden]
+    items: [...@restored.items, ...@outputs], withheld: [...@restored.withheld, ...@hidden],
+    tool_calls: @count, tail_count: @batch.output_count + @outputs.length
+  }
+]
+
+>> A pending batch counts for usage and context, but is not forkable until the host commits its repair.
+exe @resume(snapshot, data, totals, pending, latest, unfinished) = [
+  let @tail = @snapshot.tail_count ?? 0
+  if @tail < 0 || @tail > @snapshot.items.length => bail "Invalid recovered transcript boundary"
+  let @meta = {
+    ...@totals, turn: @data.turn, status: "running", finish_summary: null, "tool_calls"?: @snapshot.tool_calls
+  }
+  let @repair = @pending ? { turn: @data.turn, usage: @data.usage } : null
+  => {
+    items: @snapshot.items, withheld: @snapshot.withheld, account_tag: @data.account_tag,
+    turn: @data.turn, previous: { turn: @data.turn, totals: @totals }, meta: @meta,
+    recovery: @repair, tail_count: @tail, saved_len: @snapshot.items.length - @tail,
+    fork_turn: @latest.payload.data.turn ?? 0, unfinished: @pending || @unfinished, replace_pending: @unfinished
   }
 ]
 
@@ -73,7 +100,7 @@ exe @context(base, end, query, through, replies) = [
   => [...@prefix, ...@parts.flat(), ...@end.payload.data.notes]
 ]
 
-exe @restore(session, turn, branchName, recovering) = [
+exe @restore(session, turn, branchName, recovering, source) = [
   let @query = { host: "firmhand", session: @session }
   let @marks = @history.select({ ...@query, type: "firmhand.context" })
   let @latest = @marks.length > 0 ? @marks.at(-1) : null
@@ -93,22 +120,23 @@ exe @restore(session, turn, branchName, recovering) = [
   let @edits = @candidates.filter(@item.payload.data.turn <= @end.payload.data.turn)
     .filter(@item.payload.data.replace != null)
   let @base = @edits.length > 0 ? @edits.at(-1) : null
+  let @rebuilt = @context(@base, @end, @query, @through, @replies)
+  let @data = @end.payload.data
+  let @result = { turn: @data.turn, items: @rebuilt }
+  if @branchName [
+    let @fork = @branch(@query, @end, @branchName, @source, @counters(@data.usage))
+    => { ...@result, branch: @fork }
+  ]
+  if !@recovering [ => @result ]
   >> An interruption can leave a new prompt or an assistant with unmatched calls after the checkpoint.
   let @tail = @history.select({ ...@query, after: @through })
   let @unfinished = @tail.some(@item.type == "message" || @item.type == "assistant_turn")
   let @hidden = for @event in @conversation.events if @event.payload.result_withheld == "secret" [
     => @event.payload.tool_use_id
   ]
-  let @branchInfo = @branchName ? @branch(@query, @end, @branchName) : null
-  let @restored = {
-    branch: @branchInfo, account_tag: @end.payload.data.account_tag,
-    turn: @end.payload.data.turn, totals: @end.payload.data.usage.totals,
-    interrupted: @unfinished, withheld: @hidden
-  }
-  let @rebuilt = @context(@base, @end, @query, @through, @replies)
-  let @combined = { ...@restored, items: @rebuilt }
-  if @pending [ => @recover(@query, @end.payload.data, @tail, @combined) ]
-  => @combined
+  let @baseState = { items: @rebuilt, withheld: @hidden }
+  let @snapshot = @pending ? @recover(@query, @data, @tail, @baseState) : @baseState
+  => @resume(@snapshot, @data, @counters(@data.usage), @pending, @latest, @unfinished)
 ]
 
 >> Scrollback follows recorded events, never the editable replacements used for the next model request.
@@ -159,8 +187,9 @@ exe @timeline(session) = [
   => @rows.filter(@item != null)
 ]
 
-const @snapshot = @restore(@input.sdk.session, @input.sdk.turn, @input.sdk.branch, @input.sdk.recover)
-if @input.sdk.timeline && @snapshot.status != "missing" [
-  => { ...@snapshot, timeline: @timeline(@input.sdk.session) }
+const @args = @input.sdk
+const @restored = @restore(@args.session, @args.turn, @args.branch, @args.recover, @args.source)
+if @args.timeline && @restored.status != "missing" [
+  => { ...@restored, timeline: @timeline(@args.session) }
 ]
-=> @snapshot
+=> @restored
