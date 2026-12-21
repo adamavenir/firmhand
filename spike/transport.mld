@@ -1,10 +1,18 @@
+import { @anthropicBody, @assembleAnthropic } from "./anthropic.mld"
 import { @chatBody, @assembleChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "./retry.mld"
 import { @body, @assemble, @failure } from "./openai.mld"
 
 secret @api = { from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"] }
 
+secret @anthropicKey = {
+  from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"], auth_header: "x-api-key"
+}
+
 exe @send(cfg, url, options) = [
+  if @cfg.provider == "anthropic" [
+    => @http.request(@url, @options) using secret:anthropicKey with { timeout: 300000 }
+  ]
   if !@cfg.keyed [ => @http.request(@url, @options) with { timeout: 300000 } ]
   => @http.request(@url, @options) using secret:api with { timeout: 300000 }
 ]
@@ -12,14 +20,25 @@ exe @send(cfg, url, options) = [
 exe @apiComplete(cfg, items) = [
   let @id = @cfg.session.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")
   let @chat = @cfg.provider == "openai-chat"
+  let @claude = @cfg.provider == "anthropic"
   let @extra = match [
+    @claude => { "anthropic-version": "2023-06-01" }
     @chat && @cfg.hostname.includes("openrouter.ai") => { "x-session-id": @id }
     !@chat && @cfg.prompt_cache_key => { session_id: @id }
     * => {}
   ]
   let @headers = { "Content-Type": "application/json", ...@extra }
-  let @options = { method: "POST", headers: @headers, body: @chat ? @chatBody(@cfg, @items) : @body(@cfg, @items) }
-  let @url = @chat ? `${@cfg.base}/chat/completions` : `${@cfg.base}/responses`
+  let @requestBody = match [
+    @claude => @anthropicBody(@cfg, @items)
+    @chat => @chatBody(@cfg, @items)
+    * => @body(@cfg, @items)
+  ]
+  let @options = { method: "POST", headers: @headers, body: @requestBody }
+  let @url = match [
+    @claude => `${@cfg.base}/v1/messages`
+    @chat => `${@cfg.base}/chat/completions`
+    * => `${@cfg.base}/responses`
+  ]
   let @start = @now.parseTime()
   let @sent = try @send(@cfg, @url, @options)
   let @end = @now.parseTime()
@@ -30,7 +49,11 @@ exe @apiComplete(cfg, items) = [
     if @error.includes("stream_options") [ => { status: "unsupported_options", http: 400 } ]
   ]
   if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
-  let @reply = @chat ? @assembleChat(@r.body) : @assemble(@r.body)
+  let @reply = match [
+    @claude => @assembleAnthropic(@r.body)
+    @chat => @assembleChat(@r.body)
+    * => @assemble(@r.body)
+  ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]

@@ -32,7 +32,7 @@ def launch(tmp_path, monkeypatch):
     root = tmp_path / "driver"
     root.mkdir()
     shutil.copy(run.HERE / "agent.mld", root)
-    for name in ("transport", "chat", "chat_options"):
+    for name in ("transport", "chat", "chat_options", "anthropic"):
         shutil.copy(run.HERE / f"{name}.mld", root)
     shutil.copy(run.HERE / "history.mld", root)
     shutil.copy(run.HERE / "sessions.mld", root)
@@ -174,6 +174,72 @@ def test_chat_effort_parity(provider_call):
         for effort in ["off", "high"]:
             actual = provider_call("effort", module="./chat_options.mld", host=host, slug=slug, effort=effort)
             assert actual == run.providers._chat_effort(effort, host, slug), (host, slug, effort)
+
+
+def test_anthropic_provider(launch, tmp_path, monkeypatch):
+    thought = fake.thinking("Consider the file", "sample-signature")
+    blocks = [thought, fake.text("Checking"), fake.tool_use("mlld", 1, source='show "hello"'),
+              fake.tool_use("mlld", 2, source='show "world"')]
+    with contextlib.closing(fake.FakeAnthropic([blocks, [fake.text("Finished.")], [fake.text("Resumed.")]])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        assert run.main() == 0
+        assert api.paths == ["/v1/messages"] * 2
+        assert all(h.get("x-api-key") == os.environ["FIXTURE_KEY"] and "authorization" not in h for h in api.headers)
+        first, second = api.requests
+        assert first["max_tokens"] == 128000 and first["thinking"]["type"] == "adaptive"
+        assert first["tools"][0]["input_schema"]["required"] == ["source", "description"]
+        messages = second["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "user", "system"]
+        assert messages[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+        assert messages[1]["content"] == blocks
+        assert [b["tool_use_id"] for b in messages[2]["content"]] == [b["id"] for b in blocks[2:]]
+        assert "hello" in messages[2]["content"][0]["content"]
+        directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+        meta = fakes.meta(directory)
+        assert meta["input_tokens"] == 2000 and meta["output_tokens"] == 80
+        assert meta["cached_tokens"] == 1700 and meta["cache_write_tokens"] == 100
+        (directory / "transcript.json").unlink()
+        monkeypatch.setattr(sys, "argv", ["run.py", "--resume", directory.name, "-p", "Continue"])
+        assert run.main() == 0
+        assert api.requests[-1]["messages"][1]["content"] == blocks
+
+
+@pytest.mark.parametrize("stop", ["cut", "max_tokens", "refusal"])
+def test_anthropic_no_unfinished_tool(launch, tmp_path, monkeypatch, stop):
+    blocks = [fake.tool_use("mlld", 1, source='show "forbidden"')]
+    entry = ("cut", blocks) if stop == "cut" else (blocks, stop)
+    execute = Mock(side_effect=AssertionError("ran a tool from an unfinished Claude response"))
+    monkeypatch.setattr(run.Spike, "tool_mlld", execute)
+    with contextlib.closing(fake.FakeAnthropic([entry])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-haiku-4-5")
+        assert run.main() == 1 and len(api.requests) == 1
+        assert "thinking" not in api.requests[0] and api.requests[0]["max_tokens"] == 64000
+        execute.assert_not_called()
+
+
+def test_anthropic_json_and_images(provider_call):
+    module = "./anthropic.mld"
+    redacted = {"type": "redacted_thinking", "data": "opaque"}
+    msg = {"content": [redacted, fake.text("Hello")], "stop_reason": "end_turn"}
+    reply = provider_call("assembleAnthropic", module=module, body=msg)
+    image = {"type": "input_image", "image_url": "data:image/png;base64,abcd"}
+    user = {"type": "message", "role": "user", "content": [image]}
+    cfg = dict(model="claude-sonnet-4-6", prompt="Hello", user="example", stream=False,
+               reasoning_effort="off", parallel_tool_calls=False)
+    body = provider_call("anthropicBody", module=module, cfg=cfg, items=[user, *reply["output"]])
+    assert body["messages"][1]["content"] == msg["content"]
+    assert body["messages"][0]["content"][0]["source"] == {"type": "base64", "media_type": "image/png", "data": "abcd"}
+    assert body["tool_choice"]["disable_parallel_tool_use"] and not body["stream"]
+    assert body["thinking"] == {"type": "disabled"} and "output_config" not in body
+
+
+def test_chat_split_reasoning_details(provider_call):
+    parts = [{"type": "reasoning.text", "index": 0, "text": text} for text in ["first", " second"]]
+    chunks = [{"choices": [{"delta": {"reasoning_details": [part]}}]} for part in parts]
+    chunks.append({"choices": [{"finish_reason": "stop", "delta": {"content": "OK"}}]})
+    stream = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    result = provider_call("assembleChat", module="./chat.mld", body=stream)
+    assert result["output"][0]["vendor"]["reasoning_details"] == [{**parts[0], "text": "first second"}]
 
 
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):

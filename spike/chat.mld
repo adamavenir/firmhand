@@ -150,7 +150,7 @@ exe @mergeDetail(list, part) = [
   let @prev = @list[@i]
   let @fields = ["text", "summary", "data", "signature"]
   let @keys = @fields.filter(@part[@item].isString())
-  let @joined = @keys.reduce({ ...@acc, [@item]: (@prev[@item] ?? "") + @part[@item] }, {})
+  let @joined = @keys.reduce({ ...@acc, [@item]: `${@prev[@item] ?? ""}${@part[@item]}` }, {})
   => [...@list.slice(0, @i), { ...@prev, ...@part, ...@joined }, ...@list.slice(@i + 1)]
 ]
 

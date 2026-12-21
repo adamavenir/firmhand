@@ -1,0 +1,176 @@
+import { @event, @failure, @deployment, @messageText } from "./openai.mld"
+import { @mlldTool } from "./tools.mld"
+
+exe @part(block) = [
+  if @block.type == "input_image" [
+    let @url = @block.image_url
+    if @url.startsWith("data:") [
+      let @parts = @url.slice(5).split(";base64,")
+      => { type: "image", source: { type: "base64", media_type: @parts[0], data: @parts[1] } }
+    ]
+    => { type: "image", source: { type: "url", url: @url } }
+  ]
+  if @block.type == "input_text" || @block.type == "output_text" [ => { type: "text", text: @block.text } ]
+  => @block
+]
+
+exe @toBlocks(it) = [
+  if @it.type == "function_call_output" [
+    => [{ type: "tool_result", tool_use_id: @it.call_id, content: @it.output }]
+  ]
+  if @it.type == "function_call" [
+    let @parsed = try @it.arguments | @parse.strict
+    let @args = @parsed.ok && @parsed.value.isObject() ? @parsed.value : {}
+    => [{ type: "tool_use", id: @it.call_id, name: @it.name, input: @args }]
+  ]
+  let @thinking = @it.vendor.anthropic
+  if @thinking.type == "thinking" && @thinking.signature [ => [@thinking] ]
+  if @thinking.type == "redacted_thinking" && @thinking.data [ => [@thinking] ]
+  if @it.content.isString() [ => [{ type: "text", text: @it.content }] ]
+  let @content = @it.content ?? []
+  => @content.map(@part(@item)).filter(@item.type != "text" || @item.text)
+]
+
+exe @append(messages, it, system) = [
+  if @it.type == "reasoning" [ => @messages ]
+  let @end = @messages.length - 1
+  let @last = @messages[@end]
+  if @system && @it.role == "developer" && @last.role == "user" [
+    => [...@messages, { role: "system", content: @messageText(@it.content) }]
+  ]
+  let @blocks = @toBlocks(@it)
+  if !@blocks [ => @messages ]
+  let @assistant = @it.role == "assistant" || @it.type == "function_call"
+  let @role = @assistant ? "assistant" : "user"
+  let @results = @it.type == "function_call_output" && @last.content[0].type == "tool_result"
+  if @last.role == @role && (@assistant || @results) [
+    let @joined = { role: @role, content: [...@last.content, ...@blocks] }
+    => [...@messages.slice(0, @end), @joined]
+  ]
+  => [...@messages, { role: @role, content: @blocks }]
+]
+
+exe @marked(msg, points, i, demote) = [
+  if @msg.role == "system" && @demote [ => { role: "user", content: @msg.content } ]
+  if !@points.includes(@i) || !@msg.content.isArray() [ => @msg ]
+  let @end = @msg.content.length - 1
+  let @last = @msg.content[@end]
+  if @last.cache_control || @last.type == "thinking" || @last.type == "redacted_thinking" [ => @msg ]
+  let @markedBlock = { ...@last, cache_control: { type: "ephemeral" } }
+  => { ...@msg, content: [...@msg.content.slice(0, @end), @markedBlock] }
+]
+
+>> Keep the automatic final breakpoint plus up to three earlier request prefixes. Never mark a signature.
+exe @cache(messages) = [
+  let @candidates = for @msg in @messages [
+    let @next = @mx.for.index + 1
+    let @index = @msg.role == "system" ? @next - 2 : @next - 1
+    => @msg.role != "assistant" && @messages[@next].role == "assistant" ? @index : null
+  ]
+  let @used = @messages.map(@item.content).flat().filter(@item.isObject() && @item.cache_control).length
+  let @points = @used >= 3 ? [] : @candidates.filter(@item != null).reverse().slice(0, 3 - @used)
+  let @wire = for @msg in @messages [
+    let @next = @mx.for.index + 1
+    => @marked(@msg, @points, @mx.for.index, @next < @messages.length && @messages[@next].role != "assistant")
+  ]
+  => @wire
+]
+
+exe @anthropicBody(cfg, items) = [
+  let @name = @cfg.model.toLowerCase().replace(/^.*?claude-/, "claude-")
+  let @old = @name.match(/^claude-(3|haiku-4-5|sonnet-4-[05]|opus-4-[015])/)
+  let @new = @name.match(/^claude-(opus|sonnet|haiku|fable)-([6-9]|\d{2,})/)
+  let @system = @new || @name.match(/^claude-(opus-5|opus-4-8|sonnet-5-5|haiku-5-5|fable-5|mythos)/)
+  let @messages = @items.reduce(@append(@acc, @item, @system), [])
+  let @tool = @mlldTool(@cfg.user)
+  let @schema = {
+    name: @tool.name, description: @tool.description, input_schema: @tool.parameters, eager_input_streaming: true
+  }
+  let @effort = @cfg.reasoning_effort ?? "medium"
+  let @style = { type: "adaptive", "display"?: @cfg.reasoning_summary ? "summarized" : null }
+  let @thinking = match [
+    @old => {}
+    @effort == "off" || @effort == "none" => { thinking: { type: "disabled" } }
+    * => { thinking: @style, output_config: { effort: @effort } }
+  ]
+  let @choice = @cfg.parallel_tool_calls ? null : { type: "auto", disable_parallel_tool_use: true }
+  => {
+    model: @deployment(@cfg.model, @cfg.accounts), system: @cfg.prompt, messages: @cache(@messages),
+    tools: [@schema], cache_control: { type: "ephemeral" }, "tool_choice"?: @choice, stream: @cfg.stream ?? true,
+    max_tokens: @cfg.max_output_tokens ? @cfg.max_output_tokens : (@old ? 64000 : 128000), ...@thinking
+  }
+]
+
+exe @readBlock(start, events) = [
+  let @block = @start.content_block
+  let @parts = @events.filter(@item.slot == @start.slot && @item.index > @start.index)
+  let @end = @parts.find(@item.type == "content_block_stop")
+  if !@end [ => null ]
+  let @deltas = @parts.filter(@item.index < @end.index && @item.type == "content_block_delta").map(@item.delta)
+  if @block.type == "tool_use" [
+    let @raw = @deltas.map(@item.partial_json ?? "").join("")
+    if !@raw [ => @block ]
+    let @parsed = try @raw | @parse.strict
+    if !@parsed.ok || !@parsed.value.isObject() [ => null ]
+    => { ...@block, input: @parsed.value }
+  ]
+  if @block.type == "thinking" [
+    let @text = `${@block.thinking ?? ""}${@deltas.map(@item.thinking ?? "").join("")}`
+    let @signature = `${@block.signature ?? ""}${@deltas.map(@item.signature ?? "").join("")}`
+    => { type: "thinking", thinking: @text, signature: @signature }
+  ]
+  if @block.type == "text" [
+    => { ...@block, text: `${@block.text ?? ""}${@deltas.map(@item.text ?? "").join("")}` }
+  ]
+  => @block
+]
+
+exe @outputItem(block) = [
+  if @block.type == "tool_use" [
+    let @args = @block.input | @pretty
+    => { type: "function_call", name: @block.name, call_id: @block.id, arguments: @args }
+  ]
+  let @text = @block.type == "text"
+  let @content = @text ? [{ type: "output_text", text: @block.text }] : []
+  => { type: "message", role: "assistant", content: @content, "vendor"?: @text ? null : { anthropic: @block } }
+]
+
+exe @message(data) = [
+  if @data.error [ => @failure(@data, null, null) ]
+  let @stop = @data.stop_reason
+  if !@stop || !@data.content.isArray() [ => { status: "interrupted" } ]
+  let @cut = @stop == "max_tokens" || @stop == "model_context_window_exceeded"
+  let @refused = @stop == "refusal"
+  if @data.content.some(@item == null || (@cut && @item.type == "tool_use")) [ => { status: "interrupted" } ]
+  let @u = @data.usage
+  let @read = @u.cache_read_input_tokens ?? 0
+  let @write = @u.cache_creation_input_tokens ?? 0
+  let @usage = {
+    input_tokens: (@u.input_tokens ?? 0) + @read + @write, output_tokens: @u.output_tokens ?? 0,
+    input_tokens_details: { cached_tokens: @read, cache_write_tokens: @write }
+  }
+  => {
+    status: @cut ? "incomplete" : "completed", model: @data.model, usage: @usage,
+    output: @refused ? [] : @data.content.map(@outputItem(@item)),
+    refusal: @refused ? (@data.stop_details ?? { type: "refusal" }) : null,
+    incomplete_details: @cut ? { reason: @stop } : null
+  }
+]
+
+exe @assembleAnthropic(body) = [
+  if @body.isObject() [ => @message(@body) ]
+  let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
+  let @frames = for @block in @blocks => @event(@block, @mx.for.index)
+  let @done = @frames.find(@item.type == "message_stop" || @item.type == "error")
+  if !@done [ => { status: "interrupted" } ]
+  if @done.type == "error" [ => @failure(@done, null, null) ]
+  let @events = @frames.filter(@item && @item.index < @done.index)
+  let @start = @events.find(@item.type == "message_start").message
+  let @delta = @events.find(@item.type == "message_delta" && @item.delta.stop_reason)
+  if !@start || !@delta [ => { status: "interrupted" } ]
+  let @content = for @frame in @events if @frame.type == "content_block_start" => @readBlock(@frame, @events)
+  let @usage = { ...@start.usage, ...@delta.usage }
+  => @message({ ...@start, ...@delta.delta, content: @content, usage: @usage })
+]
+
+export { @assembleAnthropic, @anthropicBody }

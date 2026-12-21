@@ -15,7 +15,7 @@ exe @event(block, index) = [
   if !@parsed.ok || @typeof(@parsed.value) != "object" [ => null ]
   let @name = @lines.reverse().find(@item.startsWith("event:"))
   let @kind = @parsed.value.type ? @parsed.value.type : (@name ?? "").slice(6).trim()
-  => { ...@parsed.value, index: @index, type: @kind }
+  => { ...@parsed.value, slot: @parsed.value.index, index: @index, type: @kind }
 ]
 
 >> Error bodies may echo the request. Return only categories, transport status and parsed delays.
@@ -47,7 +47,7 @@ exe @failure(body, http, advice) = [
     @http >= 500 => "request"
     @http == 408 || @http == 409 => "stream"
     @http == 429 && (@reason == "rate_limit" || @after != null) => "stream"
-    @http == null && (@reason == "rate_limit" || @code == "server_error") => "stream"
+    @http == null && (@reason == "rate_limit" || @code == "server_error" || @code == "overloaded_error") => "stream"
     @http == null && @after != null && ["server_overloaded", "policy_capacity_unavailable"].includes(@code) => "stream"
     * => null
   ]
