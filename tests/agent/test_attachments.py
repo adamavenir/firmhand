@@ -31,7 +31,7 @@ def test_tui_clipboard_drop_followup_and_fork(launch, tmp_path, monkeypatch):
     first, second = server.requests
     assert first["input"][0]["content"][1:] == [run.agent.image_part(data) for data in (clipboard, dropped)]
     assert second["input"][-1]["content"][1:] == [run.agent.image_part(named)]
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     parent, = root.iterdir()
     before = fakes.transcript(parent)
     assert before[0]["content"][1]["image_url"].startswith(run.imagefiles.PREFIX)
@@ -141,7 +141,7 @@ def test_tui_image_steering_survives_replay(launch, tmp_path):
     items = server.requests[-1]["input"]
     assert "Not started" in json.dumps(items)
     assert [it["content"][1:] for it in items[-3:]] == [[], [run.agent.image_part(data)], []]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     script = (run.AGENT_DIR / "history.mld").read_text()
     with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
         assert history.replay(script, None)["items"] == fakes.transcript(directory)

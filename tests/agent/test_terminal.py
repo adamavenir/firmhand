@@ -12,7 +12,7 @@ from firmhand.host import driver as run
 from .support import history_events, terminal_client
 
 
-def test_console_defaults_to_next_tui(launch, monkeypatch):
+def test_console_defaults_to_tui(launch, monkeypatch):
     server, store = launch
     from firmhand.host import terminal as terminal_ui
 
@@ -191,14 +191,14 @@ def test_tui_exit_without_message(launch, tmp_path):
         pass
     assert not server.requests
     store.access_token.assert_not_called()
-    assert not (tmp_path / ".firmhand-next" / "sessions").exists()
+    assert not (tmp_path / ".firmhand" / "sessions").exists()
 
 
 def test_tui_resume_from_tape(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("Previous answer.")], [fakes.say("Resumed.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").unlink()
     with terminal_client("--resume", directory.name) as (send, expect):
         send(b"Continue.\r")
@@ -213,7 +213,7 @@ def test_tui_history_separate_from_context(launch, tmp_path, monkeypatch):
     server, _ = launch
     server.script = [[fakes.say("Removed message.")], [fakes.say("Retained message.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     transcript = directory / "transcript.json"
     transcript.write_text('{"items": []}')
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Fresh start."])
@@ -247,7 +247,7 @@ def test_tui_context_preview_never_sent(launch, screen, tmp_path):
     server.script = [[fakes.say("Initial reply.")], [fakes.say("Resumed.")]]
     send(b"First.\r")
     expect(b"Initial reply.")
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     edited = [{"type": "message", "role": "user", "content": "Replacement."}]
     (directory / "transcript.json").write_text(json.dumps({"items": edited}))
     send(b"/context\r")
@@ -297,7 +297,7 @@ def test_tui_editor_preferences_and_appearance(launch, tmp_path, monkeypatch):
     from repl_driver import wait_until
     from firmhand.host import terminal as terminal_ui
 
-    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand-next"))
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand"))
     monkeypatch.setattr(terminal_ui.style, "_asked", ["dark"])
     monkeypatch.setattr(terminal_ui.tui, "mouse_capture", [True])
     with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
@@ -361,7 +361,7 @@ def test_tui_summary_display_live_and_resumed(launch, tmp_path):
         send(b"Second.\r")
         visible = expect(b"Another answer.")
         assert b"Public summary" in visible and b"opaqueExample" not in visible and b"unrelatedPayload" not in visible
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").unlink()
     (directory / "transcript.mld").write_text('bail "untrusted namesake"')
     before = history_events(directory)
@@ -375,7 +375,7 @@ def test_tui_summary_display_live_and_resumed(launch, tmp_path):
         assert "Public summary" not in output.read_text()
         send(b"/thinking off\r")
         expect(b": off")
-        settings = tmp_path / ".firmhand-next" / "config.json"
+        settings = tmp_path / ".firmhand" / "config.json"
         wait_until(lambda: json.loads(settings.read_text())["show_thinking"] == "off", timeout=3)
     with terminal_client("--resume", directory.name) as (_, expect):
         assert b"Public summary" not in expect(b"End of saved history")

@@ -24,7 +24,7 @@ def test_tui_local_commands_before_first_message(launch, tmp_path):
         send(b"/export\r")
         expect(b"before exporting")
     assert not server.requests
-    assert not list((tmp_path / ".firmhand-next" / "sessions").glob("*"))
+    assert not list((tmp_path / ".firmhand" / "sessions").glob("*"))
 
 
 def test_tui_export_and_copy_from_tape(launch, tmp_path):
@@ -46,7 +46,7 @@ def test_tui_export_and_copy_from_tape(launch, tmp_path):
         send(b"/export my session.md\r")
         expect(b"/export PATH")
         assert Path("my session.md").read_text() == text
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").unlink()
     before = history_events(directory)
     with terminal_client("--resume", directory.name, setup=setup) as (send, expect):
@@ -95,7 +95,7 @@ def test_tui_shell_sharing_and_privacy(launch, tmp_path):
     assert users[1].strip() == "First prompt."
     assert users[2].endswith("$ printf shared%s Two\nsharedTwo\n[exit 0]")
     assert users[3] == "Second prompt."
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"] == users
     assert run.session.info(directory)["title"] == "First prompt."
     (directory / "transcript.json").unlink()
@@ -224,7 +224,7 @@ def test_tui_toggle_live_and_resumed_tools(launch, tmp_path):
         assert b"secondValue" not in collapsed and b"cat second" not in collapsed
         send(b"\x0f")
         expect(b"secondValue")
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = history_events(directory)
     Path("first").unlink()
     Path("second").unlink()
@@ -263,7 +263,7 @@ run.Driver.tool_mlld = tool
         expect(b"protected.md")
         body = Path("protected.md").read_text()
         assert "show 42" in body and "[withheld: secret]" in body and "protectedValue" not in body
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     with terminal_client("--resume", directory.name) as (send, expect):
         assert b"protectedValue" not in expect(b"End of saved history")
         send(b"/tool 1\r")

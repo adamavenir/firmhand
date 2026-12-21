@@ -47,7 +47,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     assert users[0].endswith("First?\n") and users[1:] == ["Second?", "Third?"]
     results = [i["output"].splitlines()[0] for i in items if i["type"] == "function_call_output"]
     assert results == ["one", "two"]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = fakes.transcript(directory)
     assert fakes.meta(directory)["input_tokens"] == 5010
     (directory / "transcript.json").unlink()
@@ -77,14 +77,14 @@ def test_chat_refresh_budget_resets_after_answer(launch, tmp_path, monkeypatch, 
     assert len(server.requests) == 7 and store.access_token.call_count == 4
     for i in (1, 3, 5):
         assert server.requests[i] == server.requests[i + 1]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 3 and fakes.meta(directory)["input_tokens"] == 3006
 
 
 def test_chat_edits_while_waiting_apply_once(launch, tmp_path, monkeypatch, updates, capsys):
     server, _ = launch
     server.script = [[fakes.say("Forget me.")], [fakes.say("New context.")], [fakes.say("Done.")]]
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     read = run.read_prompt
 
     def edit(answer=None):
@@ -117,7 +117,7 @@ def test_chat_stops_before_next_prompt_on_account_change(launch, tmp_path, monke
     assert chat(monkeypatch, "One\nDo not send.\n") == 1
     assert "login changed" in capsys.readouterr().err
     assert len(server.requests) == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "Do not send." not in json.dumps(history_events(directory))
     assert "Do not send." not in json.dumps(fakes.transcript(directory))
 
@@ -125,7 +125,7 @@ def test_chat_stops_before_next_prompt_on_account_change(launch, tmp_path, monke
 def test_chat_eof_before_first_message(launch, tmp_path, monkeypatch):
     server, store = launch
     assert chat(monkeypatch, "  \n\n") == 0
-    assert not (tmp_path / ".firmhand-next" / "sessions").exists()
+    assert not (tmp_path / ".firmhand" / "sessions").exists()
     assert not server.requests
     store.access_token.assert_not_called()
 

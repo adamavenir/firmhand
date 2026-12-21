@@ -606,7 +606,7 @@ class Terminal(ui.PasteBuffer):
         try:
             session.save_setting(key, value)
         except (OSError, session.SettingsError):
-            self.renderer.notice(f"Could not save {command}. Check the next configuration.", "warn")
+            self.renderer.notice(f"Could not save {command}. Check config.json.", "warn")
             return
         note = f"{title}: {arg}"
         if command == "/thinking":

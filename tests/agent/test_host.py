@@ -18,7 +18,7 @@ def test_session_budget_stops_followup(launch, tmp_path, key, cap, capsys):
     server.script = [[fakes.say("First.")], [fakes.call("mlld", 1, source='show "retained-result"')],
                      [fakes.say("Later.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     path = directory / "config.json"
     cfg = json.loads(path.read_text())
     # The first reply is already priced. Allow exactly one more before hitting the session cost cap.
@@ -43,7 +43,7 @@ def test_session_budget_stops_followup(launch, tmp_path, key, cap, capsys):
 
 def test_post_turn_per_message_not_per_tool_or_driver(launch, tmp_path, monkeypatch):
     server, _ = launch
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     home.mkdir()
     hooks = {"post_turn": "cat >> events.jsonl; exit 1"}
     (home / "config.json").write_text(json.dumps({"hooks": hooks}))
@@ -89,7 +89,7 @@ def test_cancel_project_trust_before_session(launch, tmp_path):
     Path("CLAUDE.md").write_text("project instructions")
     with terminal_client(ready=b"Do you trust", exits=True) as (send, expect):
         send(b"\x1b")
-    assert not server.requests and not (tmp_path / ".firmhand-next/sessions").exists()
+    assert not server.requests and not (tmp_path / ".firmhand/sessions").exists()
 
 
 def test_check_probes_model_authorship_offline(launch, tmp_path, monkeypatch, capsys):
@@ -97,7 +97,7 @@ def test_check_probes_model_authorship_offline(launch, tmp_path, monkeypatch, ca
     assert run.main(["--check"]) == 0
     assert "mlld available" in capsys.readouterr().out
     assert not list(Path.cwd().iterdir())
-    assert not (tmp_path / ".firmhand-next/sessions").exists()
+    assert not (tmp_path / ".firmhand/sessions").exists()
     monkeypatch.setenv("FIRMHAND_MLLD_BIN", shutil.which("false"))
     with pytest.raises(run.Stop, match="mlld serve live"):
         run.main(["--check"])
@@ -116,7 +116,7 @@ def test_check_rejects_older_live_protocol(monkeypatch):
 
 def test_tui_local_project_commands_and_quit(launch, tmp_path):
     server, _ = launch
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     skill = home / "skills/demo"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: demo\ndescription: Sample project skill\n---\nBody")
@@ -153,25 +153,25 @@ def test_tui_unsupported_commands_dont_steer(launch, screen):
     assert "secret-argument" not in json.dumps(server.requests)
 
 
-def test_sessions_command_uses_next_for_list_export_and_rm(launch, tmp_path, monkeypatch, capsys):
-
+def test_sessions_command_respects_home_for_list_export_and_rm(launch, tmp_path, monkeypatch, capsys):
+    custom = tmp_path / "custom"
+    monkeypatch.setenv("FIRMHAND_HOME", str(custom))
     server, store = launch
     server.script = [[fakes.say("First response.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next/sessions").iterdir()
+    directory, = (custom / "sessions").iterdir()
     (directory / "transcript.json").unlink()
-    original = tmp_path / "original"
+    original = tmp_path / ".firmhand"
     other = original / "sessions" / directory.name
     other.mkdir(parents=True)
     (other / "marker").write_text("original")
-    monkeypatch.setenv("FIRMHAND_HOME", str(original))
     store.reset_mock()
     capsys.readouterr()
 
     def sessions(*args):
         monkeypatch.setattr(sys, "argv", ["firmhand", "sessions", *args])
         assert run.console() == 0
-        assert os.environ["FIRMHAND_HOME"] == str(original)
+        assert os.environ["FIRMHAND_HOME"] == str(custom)
         return capsys.readouterr().out
 
     assert directory.name in sessions()
@@ -184,4 +184,25 @@ def test_sessions_command_uses_next_for_list_export_and_rm(launch, tmp_path, mon
     sessions("rm", directory.name, "-y")
     assert not directory.exists() and (other / "marker").read_text() == "original"
     assert len(server.requests) == 1
+    store.access_token.assert_not_called()
+
+
+def test_shared_home_keeps_legacy_sessions_out_of_tape_commands(launch, tmp_path, capsys):
+    server, store = launch
+    folder = tmp_path / ".firmhand" / "sessions" / "20010101-000000-abcdef"
+    (folder / ".state").mkdir(parents=True)
+    (folder / "session.json").write_text(json.dumps({"id": folder.name, "cwd": os.getcwd()}))
+    (folder / ".state/meta.json").write_text(json.dumps({"turn": 1, "status": "done"}))
+    (folder / "transcript.json").write_text('{"items": []}')
+    before = sorted(folder.rglob("*"))
+    assert run.main(["--sessions"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    for args in (["--resume", folder.name, "-p", "Stop."], ["--history", folder.name], ["--fork", folder.name]):
+        with pytest.raises(run.Stop, match="no mlld history"):
+            run.main(args)
+    with pytest.raises(run.Stop, match="no mlld history"):
+        run.sessions_command(["rm", folder.name, "-y"])
+    assert sorted(folder.rglob("*")) == before
+    assert "FIRMHAND_HOME" not in os.environ
+    assert not server.requests
     store.access_token.assert_not_called()

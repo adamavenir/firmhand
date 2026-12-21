@@ -35,7 +35,7 @@ class Connection:
             cfg = session.new_config(Path.cwd(), interactive=False, overrides=overrides)
             cfg["stream"] = settings.get("stream", True)
             if not cfg.get("model") or not cfg.get("api_base"):
-                raise SetupNeeded("Set a model and api_base for this provider in the next configuration.")
+                raise SetupNeeded("Set a model and api_base for this provider in config.json.")
             if effort is not None and not resuming:
                 cfg["reasoning_effort"] = cls.effort(cfg, effort)
             target = cls(store, cfg)

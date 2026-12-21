@@ -155,7 +155,7 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[fakes.call("other", 1)], [fakes.call("other", 2)], [fakes.say("Done.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
     for key in ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens", "cache_write_tokens",
                 "model_calls", "last_context_tokens", "cost_known", "cost_usd"):

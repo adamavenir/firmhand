@@ -682,12 +682,19 @@ class Driver:
 SESSION_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}")
 
 
+def has_history(directory):
+    # The legacy clients use the same session IDs but have no mlld conversation tape.
+    return (directory / ".llm" / "tapes" / "history").is_dir()
+
+
 def session_directory(name):
     if not SESSION_ID.fullmatch(name):
         raise Stop("Unknown session ID")
-    directory = Path.home() / ".firmhand-next" / "sessions" / name
+    directory = session.sessions_dir() / name
     if directory.is_symlink() or not directory.is_dir():
         raise Stop("Unknown session ID")
+    if not has_history(directory):
+        raise Stop("This session has no mlld history.")
     return directory
 
 
@@ -763,12 +770,12 @@ def save_branch(source, temporary, data):
 
 
 def list_sessions(binary, *, everywhere=False):
-    root = Path.home() / ".firmhand-next" / "sessions"
+    root = session.sessions_dir()
     if not root.is_dir():
         return []
     candidates = []
     for directory in root.iterdir():
-        if directory.is_symlink() or not SESSION_ID.fullmatch(directory.name):
+        if directory.is_symlink() or not SESSION_ID.fullmatch(directory.name) or not has_history(directory):
             continue
         meta = directory / ".state" / "meta.json"
         with contextlib.suppress(OSError):
@@ -893,7 +900,6 @@ def main(argv=None, *, default_tui=False):
         print(json.dumps(list_sessions(binary), indent=2))
         return 0
     if args.fork is not None:
-        os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
         print(fork_session(binary, session_directory(args.fork), args.turn).name)
         return 0
     if args.history is not None:
@@ -903,9 +909,7 @@ def main(argv=None, *, default_tui=False):
             data = history.replay(script, args.turn)
             print(json.dumps({"turn": data["turn"], "items": data["items"]}, ensure_ascii=False, indent=2))
         return 0
-    # OAuth refresh tokens rotate. Both versions must use the same lock and the same atomic credential file.
     store = auth.Store()
-    os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
 
     def configured():
         return Connection.select(store, args.provider, args.model, args.effort, resuming=args.resume is not None)
@@ -1146,12 +1150,10 @@ def console():
         return command(args)
     if args and args[0] in ("sessions", "skills", "mcp"):
         from firmhand import cli
-        from .accounts import next_home
-        with next_home():
-            try:
-                return sessions_command(args[1:]) if args[0] == "sessions" else cli.main(args)
-            except (Stop, HistoryError, OSError) as exc:
-                sys.exit(str(exc))
+        try:
+            return sessions_command(args[1:]) if args[0] == "sessions" else cli.main(args)
+        except (Stop, HistoryError, OSError) as exc:
+            sys.exit(str(exc))
     # Keep other existing subcommands available on this branch.
     if args and (not args[0].startswith("-") or args[0] == "--version"):
         from firmhand.cli import main as command

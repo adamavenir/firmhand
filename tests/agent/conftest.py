@@ -39,7 +39,7 @@ def launch(tmp_path, monkeypatch, agent_mlld):
     module.write_text(policy + source)
     monkeypatch.setattr(run, "AGENT_DIR", root)
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / "original"))
+    monkeypatch.delenv("FIRMHAND_HOME", raising=False)
     monkeypatch.setenv("FIRMHAND_MLLD_BIN", agent_mlld)
     work = tmp_path / "workspace"
     work.mkdir()

@@ -25,8 +25,8 @@ uv run python -m firmhand --sessions    # same launcher as the console command
 ```
 
 To work elsewhere, run `uv run --project /path/to/firmhand firmhand` from that directory. `sh install.sh` installs
-`firmhand` with `uv tool`. The terminal stores settings and sessions under `~/.firmhand-next` and shares the
-credential store with the original installation. See the [agent guide](agent/README.md) for providers, commands,
+`firmhand` with `uv tool`. Settings, credentials and sessions live under `~/.firmhand` (override with
+`FIRMHAND_HOME`). See the [agent guide](agent/README.md) for providers, commands,
 security boundaries, resuming and forking. Commands run without the workspace box by default (`mlld_box: off`).
 
 ## How the tool works

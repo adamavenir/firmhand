@@ -1,3 +1,4 @@
+import os
 import contextlib
 import io
 import json
@@ -14,32 +15,31 @@ from firmhand.host import driver as run
 from .support import configure_api, history_events, terminal_client
 
 
-def test_next_credential_cli_uses_next_defaults(tmp_path, monkeypatch, capsys):
+def test_credential_cli_uses_one_home(tmp_path, monkeypatch, capsys):
     from firmhand.host import accounts
     monkeypatch.setenv("HOME", str(tmp_path))
-    original = tmp_path / "original"
-    original.mkdir()
-    monkeypatch.setenv("FIRMHAND_HOME", str(original))
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    monkeypatch.setenv("FIRMHAND_HOME", str(custom))
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    (original / "config.json").write_text('{"provider":"anthropic"}')
-    new = tmp_path / ".firmhand-next"
+    (custom / "config.json").write_text('{"provider":"anthropic"}')
     value = secrets.token_urlsafe()
     monkeypatch.setattr(sys, "stdin", io.StringIO(value + "\n"))
     monkeypatch.setattr(sys, "argv", ["firmhand", "login", "openai", "--default"])
     assert run.console() == 0
-    assert (original / "auth.json").stat().st_mode & 0o777 == 0o600
-    assert not (new / "auth.json").exists()
+    assert (custom / "auth.json").stat().st_mode & 0o777 == 0o600
+    assert not (tmp_path / ".firmhand").exists()
     assert accounts.command(["status"]) == 0
     out, err = capsys.readouterr()
     assert "Provider of new sessions: openai-responses" in out
-    assert value not in out + err + (new / "config.json").read_text()
+    assert value not in out + err + (custom / "config.json").read_text()
     store = run.auth.Store()
-    with accounts.next_home():
-        link = run.Connection.select(store)
-        assert not link.plan and link.access == value
+    link = run.Connection.select(store)
+    assert not link.plan and link.access == value
     assert accounts.command(["logout", "openai"]) == 0
     assert not store.api_keys()
-    assert (original / "config.json").read_text() == '{"provider":"anthropic"}'
+    assert json.loads((custom / "config.json").read_text())["provider"] == "openai-responses"
+    assert os.environ["FIRMHAND_HOME"] == str(custom)
 
 
 def test_cancel_first_run_does_not_start_session(launch, tmp_path, monkeypatch):
@@ -54,7 +54,7 @@ def test_cancel_first_run_does_not_start_session(launch, tmp_path, monkeypatch):
     tui.select.assert_called_once()
     store.access_token.assert_not_called()
     assert not server.requests
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     assert not (home / "config.json").exists() and not (home / "sessions").exists()
     broken = home / "config.json"
     broken.write_text("{")
@@ -71,7 +71,7 @@ def test_tui_setup_masked_key_and_logout(launch, tmp_path, monkeypatch):
 from pathlib import Path
 store.api_keys.return_value = {}
 store.has_login.return_value = False
-store.root = Path.home() / 'original'
+store.root = Path.home() / '.firmhand'
 def save(name, value):
     assert name == 'ANTHROPIC_API_KEY'
     store.api_keys.return_value = {name: value} if value else {}
@@ -93,7 +93,7 @@ store.set_api_key.side_effect = save
         expect(b"before sending another message")
         send(b"\x03")
         expect(b"Cleared")
-    settings = tmp_path / ".firmhand-next" / "config.json"
+    settings = tmp_path / ".firmhand" / "config.json"
     assert json.loads(settings.read_text())["provider"] == "anthropic"
     assert value not in settings.read_bytes() and not server.requests
     assert not (settings.parent / "sessions").exists()
@@ -114,7 +114,7 @@ def test_tui_login_cancel_and_in_turn(launch, screen, tmp_path):
     expect(b"Manage credentials between prompts")
     expect(b"Both finished.")
     assert Path("second").exists() and len(server.requests) == 2
-    assert not (tmp_path / ".firmhand-next" / "config.json").exists()
+    assert not (tmp_path / ".firmhand" / "config.json").exists()
     assert "/login" not in json.dumps(server.requests[-1]["input"])
 
 
@@ -151,7 +151,7 @@ store.access_token.side_effect = access
         send(b"Continue.\r")
         expect(b"New identity.")
     assert len(server.requests) == 2 and "Old identity." in json.dumps(server.requests[1]["input"])
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "/accounts" not in json.dumps(history_events(directory))
 
 
@@ -193,14 +193,14 @@ run.auth.logout = revoke
         send(b"/status\r")
         expect(b"Sign-in required")
     assert len(server.requests) == 1
-    assert not (tmp_path / ".firmhand-next" / "auth.json").exists()
+    assert not (tmp_path / ".firmhand" / "auth.json").exists()
 
 
 def test_tui_copilot_setup_requires_consent(launch, monkeypatch, tmp_path):
     from firmhand.host import accounts
     server, store = launch
-    store.root = tmp_path / "original"
-    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand-next"))
+    store.root = tmp_path / ".firmhand"
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand"))
     bridge = Mock()
     bridge.return_value.request.return_value = {"authenticated": True}
     monkeypatch.setattr(accounts.copilot, "Bridge", bridge)
@@ -236,14 +236,14 @@ def test_tui_local_setup_and_saved_profile(launch, tmp_path):
             expect(b"Loopback answer.")
         assert len(local.requests) == 1 and local.requests[0]["model"] == "local-only"
     assert not server.requests
-    settings = json.loads((tmp_path / ".firmhand-next" / "config.json").read_text())
+    settings = json.loads((tmp_path / ".firmhand" / "config.json").read_text())
     assert settings["auth"] == "none" and settings["api_base"] == local.url
 
 
 def test_tui_service_preset_and_cancel(launch, monkeypatch, tmp_path):
     from firmhand.host import accounts
     server, store = launch
-    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand-next"))
+    monkeypatch.setenv("FIRMHAND_HOME", str(tmp_path / ".firmhand"))
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     store.api_keys.return_value = {}
     login = accounts.Dialog(store)
@@ -286,7 +286,7 @@ def test_tui_model_and_effort_switch(launch, tmp_path):
     assert len({r["prompt_cache_key"] for r in server.requests}) == 1
     assert "Alpha reply" in json.dumps(third["input"]) and "Beta reply" in json.dumps(third["input"])
     assert "/effort" not in json.dumps(third["input"]) and "/model" not in json.dumps(third["input"])
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 3
 
 

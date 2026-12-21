@@ -26,7 +26,7 @@ def test_resume_from_tape_with_refresh(launch, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("First.")], [], [fakes.say("Second.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert directory.name in capsys.readouterr().err
     before = fakes.transcript(directory)
     (directory / "transcript.json").unlink()
@@ -64,7 +64,7 @@ def test_resume_rejects_wrong_workspace_and_damaged_tape(launch, tmp_path, monke
     server, store = launch
     server.script = [[fakes.say("Done.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = fakes.transcript(directory)
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue."])
     store.reset_mock()
@@ -85,7 +85,7 @@ def test_resume_checks_saved_turn_before_changing_history(launch, tmp_path, monk
     server, store = launch
     server.script = [[fakes.say("First.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = history_events(directory)
     meta = fakes.meta(directory)
     meta["turn"] += 1
@@ -108,7 +108,7 @@ def test_resume_preserves_context_edits_without_restoring_secret_results(launch,
     monkeypatch.setattr(run.Driver, "tool_mlld", tool)
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("First.")], [fakes.say("Second.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     context = fakes.transcript(directory)
     context[0]["content"][0]["text"] = "Edited."
     (directory / "transcript.json").write_text(json.dumps({"items": context}))
@@ -135,7 +135,7 @@ def test_resume_does_not_reintroduce_failed_followup(launch, tmp_path, monkeypat
 
     monkeypatch.setattr(fakes, "send_sse", send)
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     argv = ["firmhand", "--resume", directory.name, "-p"]
     monkeypatch.setattr(sys, "argv", argv + ["Unsent follow-up."])
     assert run.main() == 1
@@ -153,7 +153,7 @@ def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
     server.script = [[fakes.say("Private answer.")]]
     assert run.main() == 0
     capsys.readouterr()
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     directory, = root.iterdir()
     (directory / "transcript.json").unlink()
     (root / "20000101-100000-123456").symlink_to(directory, target_is_directory=True)
@@ -195,7 +195,7 @@ def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch,
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Original path.")], [fakes.say("New path.")]]
     assert run.main() == 0
     capsys.readouterr()
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     parent, = root.iterdir()
     before = fakes.transcript(parent)
     image.write_bytes(b"workspace changed since turn 1")
@@ -247,7 +247,7 @@ def test_tape_usage_cannot_supply_host_metadata_on_resume_or_nested_fork(launch,
     with monkeypatch.context() as patch:
         patch.setattr(run.History, "record", extra_fields)
         assert run.main() == 0
-    parent, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    parent, = (tmp_path / ".firmhand" / "sessions").iterdir()
     restored = replay_screen(parent)
     assert restored["fork_turn"] == restored["previous"]["turn"] == 1
     assert restored["saved_len"] == len(restored["items"]) and restored["tail_count"] == 0
@@ -275,7 +275,7 @@ def test_fork_missing_turn_leaves_no_session(launch, tmp_path, monkeypatch):
     server, _ = launch
     server.script = [[fakes.say("Done.")]]
     assert run.main() == 0
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     directory, = root.iterdir()
     monkeypatch.setattr(sys, "argv", ["firmhand", "--fork", directory.name, "--turn", "2"])
     with pytest.raises(run.HistoryError, match="No matching"):

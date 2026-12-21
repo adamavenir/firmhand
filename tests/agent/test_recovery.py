@@ -22,7 +22,7 @@ def test_empty_retries_preserve_history_and_reset_after_tool(launch, tmp_path, m
     for offset in (0, 3):
         first, second, third = server.requests[offset:offset + 3]
         assert first == second == third
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
     assert meta["model_calls"] == 6 and meta["output_tokens"] == 300
     items = fakes.transcript(directory)
@@ -40,7 +40,7 @@ def test_three_empty_replies_stop_and_keep_new_user_message(launch, tmp_path):
     assert len(server.requests) == 3
     assert server.requests[1]["input"] == server.requests[0]["input"] + [extra]
     assert server.requests[2] == server.requests[1]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.transcript(directory) == server.requests[1]["input"]
     assert "3 consecutive responses" in fakes.meta(directory)["finish_summary"]
 
@@ -58,7 +58,7 @@ def test_http_latency_measured_locally(launch, tmp_path, monkeypatch):
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[fakes.say("Ready.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     latency = fakes.meta(directory)["model_latency_s"]
     assert 0.1 <= latency < 9999
     rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
@@ -100,7 +100,7 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
     assert run.main() == 1
     execute.assert_not_called()
     assert len(server.requests) == {"unknown": 5, "error": 6}.get(kind, 1)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert expected in fakes.meta(directory)["finish_summary"]
     out, err = capsys.readouterr()
     assert marker not in out + err
@@ -145,7 +145,7 @@ def test_rejected_edit_restores_completed_tool_batch(launch, tmp_path, monkeypat
     assert fixed[0] == first[0] and "orphan" not in json.dumps(fixed)
     assert calls == [1] and json.dumps(fixed).count("tool ran once") == 1
     assert "last accepted transcript was restored" in json.dumps(fixed)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["model_calls"] == 2 and fakes.meta(directory)["input_tokens"] == 2002
     assert not fakes.meta(directory)["transcript_edit_pending"]
     assert replay_screen(directory)["items"] == fakes.transcript(directory)
@@ -175,7 +175,7 @@ def test_rejected_image_retry_preserves_text_and_tape(launch, tmp_path, monkeypa
         assert "last accepted transcript was restored" in json.dumps(fixed)
     else:
         assert fixed[0]["content"][1]["text"] == run.providers.IMAGE_REMOVED
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert replay_screen(directory)["items"] == fakes.transcript(directory)
     assert "input_image" not in json.dumps(fakes.transcript(directory))
 
@@ -193,7 +193,7 @@ def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, mo
 
     monkeypatch.setattr(run.Driver, "tool_mlld", edit)
     assert run.main() == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert len(server.requests) == 1
     assert "secret marker" not in json.dumps(history_events(directory))
     (directory / "transcript.json").unlink()
@@ -233,7 +233,7 @@ def test_clipboard_rejection_does_not_poison_live_followups(launch, tmp_path, mo
     for request in (retry, next_turn):
         assert "image_url" not in json.dumps(request["input"])
         assert run.providers.IMAGE_REMOVED in json.dumps(request["input"])
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert replay_screen(directory)["items"] == fakes.transcript(directory)
     assert fakes.meta(directory)["model_calls"] == 2
 
@@ -247,7 +247,7 @@ def test_edit_repair_is_bounded_and_specific(launch, tmp_path, monkeypatch, stat
     server, _ = launch
     server.script = [[fakes.say("Original.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").write_text("[]")
     original = fakes.send_sse
 
@@ -272,7 +272,7 @@ def test_edit_repair_between_prompts_survives_refresh(launch, tmp_path, monkeypa
 
     def edit(answer=None):
         if answer == "Keep this reply.":
-            directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+            directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
             (directory / "transcript.json").write_text('[{"role":"user","content":"invalid edit"}]')
         return read(answer)
 
@@ -292,7 +292,7 @@ def test_edit_repair_between_prompts_survives_refresh(launch, tmp_path, monkeypa
         context = json.dumps(request["input"])
         assert "invalid edit" not in context
         assert context.count("Keep this reply.") == context.count("Keep this question.") == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert replay_screen(directory)["items"] == fakes.transcript(directory)
     assert fakes.meta(directory)["model_calls"] == 3
 
@@ -352,7 +352,7 @@ def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
     execute.assert_called_once()
     assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
     assert received[2] - received[1] >= (0.17 if failure == "network" else 0.34)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
     assert meta["model_calls"] == meta["turn"] == 2 and meta["input_tokens"] == 2002
     assert meta["tool_calls"] == 1
@@ -365,7 +365,7 @@ def test_transient_retry_limits(launch, tmp_path, monkeypatch, case, expected):
     server, store = launch
     if case == "cap":
         shorten_budget(2)
-    config = tmp_path / ".firmhand-next" / "config.json"
+    config = tmp_path / ".firmhand" / "config.json"
     config.parent.mkdir()
     settings = {"request_max_retries": 1} if case == "refresh" else {"retry_budget_s": 0.25}
     config.write_text(json.dumps(settings))
@@ -404,7 +404,7 @@ def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
     assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
     assert store.access_token.call_count == 2
     store.access_token.assert_called_with(force_refresh=True)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
     assert meta["turn"] == meta["model_calls"] == 2
     assert meta["input_tokens"] == 2002 and meta["tool_calls"] == 1
@@ -428,7 +428,7 @@ def test_refresh_is_bounded(launch, tmp_path, monkeypatch, change):
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[], [], [], [], [fakes.say("Not reached")]]
     assert run.main() == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     message = fakes.meta(directory)["finish_summary"]
     if change == "blanks":
         assert len(server.requests) == 4 and "3 consecutive responses" in message
@@ -448,7 +448,7 @@ def test_refresh_error_does_not_persist_auth_details(launch, tmp_path, monkeypat
     monkeypatch.setattr(fakes, "send_sse", lambda handler, events: fakes.send_json(handler, 401, {}))
     assert run.main() == 1
     assert len(server.requests) == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "firmhand login" in fakes.meta(directory)["finish_summary"]
     out, err = capsys.readouterr()
     assert marker not in out + err

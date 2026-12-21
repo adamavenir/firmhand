@@ -55,7 +55,7 @@ export { @rules }
         patch.setattr(run.agent, "SessionHost", run.agent.Agent)
         patch.setattr(run.Project, "execute", run.agent.Agent._run_mlld)
         assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["mlld_store"]
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue."])
     assert run.main() == 0
@@ -76,7 +76,7 @@ def test_branch_across_runs_preserves_workspace_policy_parent(launch, tmp_path, 
                      [fakes.say("After tool.")],
                      [fakes.call("mlld", 2, source="const @n = 2\nshow @n")], [fakes.say("Branched.")]]
     assert run.main() == 0
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     parent, = root.iterdir()
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", parent.name, "-p", "Next."])
     assert run.main() == 0
@@ -102,7 +102,7 @@ def test_account_change_requires_explicit_resume_and_forks_use_selected_turn(lau
     store.load.return_value = {"active": first}
     server.script = [[fakes.say(text)] for text in ("Initial.", "Switched.", "Same account.", "Original branch.")]
     assert run.main() == 0
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     directory, = root.iterdir()
     before = fakes.transcript(directory), fakes.meta(directory), history_events(directory)
     store.load.return_value = {"active": second}
@@ -152,7 +152,7 @@ def test_legacy_session_requires_account_confirmation_once(launch, tmp_path, mon
     with monkeypatch.context() as patch:
         patch.setattr(run.History, "record", legacy)
         assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     args = ["firmhand", "--resume", directory.name, "-p", "Continue."]
     monkeypatch.setattr(sys, "argv", args)
     with pytest.raises(run.Stop, match="unknown"):
@@ -168,7 +168,7 @@ def test_account_override_does_not_allow_login_change_during_access(launch, tmp_
     server, store = launch
     server.script = [[fakes.say("First.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     store.load.return_value = {"active": "next"}
     # Simulate a credential for another account while the selected account still appears unchanged.
     store.access_token.side_effect = lambda: secrets.token_urlsafe()

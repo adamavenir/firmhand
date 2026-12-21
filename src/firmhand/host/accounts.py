@@ -1,4 +1,4 @@
-"""Sign-in runs outside the model driver. Only provider settings live in the next home."""
+"""Sign-in runs outside the model driver."""
 from __future__ import annotations
 
 import argparse
@@ -6,25 +6,10 @@ import contextlib
 import os
 import re
 import sys
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from firmhand import cli, connections, session
 from firmhand.runtime import auth, copilot, providers
-
-
-@contextlib.contextmanager
-def next_home():
-    # CLI commands are single-threaded. Keep CLI browser/SDK login in the shared credential home.
-    before = os.environ.get("FIRMHAND_HOME")
-    os.environ["FIRMHAND_HOME"] = str(Path.home() / ".firmhand-next")
-    try:
-        yield
-    finally:
-        if before is None:
-            os.environ.pop("FIRMHAND_HOME", None)
-        else:
-            os.environ["FIRMHAND_HOME"] = before
 
 
 def preset(service, places=None, model=None):
@@ -48,8 +33,7 @@ def command(argv):
             parser.error("--key-env takes a variable name, not a key.")
         if args.command == "logout":
             return cli.cmd_logout(args)
-        with next_home():
-            settings = session.read_settings()
+        settings = session.read_settings()
         if args.command == "status":
             return cli.cmd_status(args, settings=settings)
         target = cli.key_target(args)
@@ -64,8 +48,7 @@ def command(argv):
                 print(f"Saved {label} key in {store.path}. {name} in the environment takes precedence.")
                 if provider and (args.default or (first and not settings.get("gateway")
                                                   and not settings.get("api_base"))):
-                    with next_home():
-                        session.set_default_provider(*preset(args.service, places, model))
+                    session.set_default_provider(*preset(args.service, places, model))
                     print(f"New sessions use {label}.")
                 elif provider:
                     print(f"To make it the default, run firmhand login {args.service} --default.")
@@ -76,12 +59,11 @@ def command(argv):
         args.default = False
         rc = cli.cmd_login(args)
         if change and not rc:
-            with next_home():
-                session.set_default_provider(*preset(args.service))
+            session.set_default_provider(*preset(args.service))
             print("Updated the default for new sessions.")
         return rc
     except (OSError, ValueError, auth.AuthError, session.SettingsError):
-        print("Could not read or update credentials or next settings.", file=sys.stderr)
+        print("Could not read or update credentials or settings.", file=sys.stderr)
         return 1
 
 
@@ -134,7 +116,7 @@ class Dialog:
                    ("new", "Add a ChatGPT account", "Register another account"),
                    ("saved", "Saved accounts and connections", "Use a previous sign-in")]
         service = self.pick("Set up Firmhand", choices,
-                            "Sets the default for next. Sign-ins and saved keys are shared with Firmhand.")
+                            "Sets the default connection for new sessions.")
         if service == "saved":
             return self.accounts()
         if service == "other":
@@ -277,7 +259,7 @@ class Dialog:
             self.say("No saved connections. Use /login to add one.")
             return False
         choice = self.pick("Accounts and connections", choices,
-                           "Choose the default for next. The active ChatGPT sign-in is shared with Firmhand.")
+                           "Choose the default connection for new sessions.")
         if not choice:
             return False
         kind, selected = choice

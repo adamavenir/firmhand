@@ -26,7 +26,7 @@ def test_api_key_responses(launch, tmp_path, monkeypatch, stream):
     assert body["max_output_tokens"] == 1024 and body["stream"] == stream
     key = os.environ["FIXTURE_KEY"]
     assert any(k.lower() == "authorization" and v == "Bearer " + key for k, v in server.headers[0].items())
-    assert all(key.encode() not in p.read_bytes() for p in (tmp_path / ".firmhand-next").rglob("*") if p.is_file())
+    assert all(key.encode() not in p.read_bytes() for p in (tmp_path / ".firmhand").rglob("*") if p.is_file())
     store.access_token.assert_not_called()
 
 
@@ -37,7 +37,7 @@ def test_cli_switch_preserves_context_and_accounting(launch, tmp_path, monkeypat
     with contextlib.closing(fake.FakeAnthropic([blocks, [fake.text("Finished.")]])) as api:
         configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
         assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = fakes.meta(directory)
     args = ["--resume", directory.name, "--provider", "openai-responses", "-p", "Continue"]
     server.script = [[fakes.say("Switched")], [fakes.say("Still switched")]]
@@ -66,7 +66,7 @@ def test_cli_switch_preserves_context_and_accounting(launch, tmp_path, monkeypat
 def test_resume_effort_uses_checkpoint_model(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("Initial")], [fakes.say("Changed")]]
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     home.mkdir()
     efforts = {run.session.DEFAULT_MODEL: "low medium", "other": "none high"}
     (home / "models.json").write_text(json.dumps({"efforts": {"api.openai.com": efforts}}))
@@ -83,7 +83,7 @@ def test_model_transition_and_invalid_effort(launch, tmp_path, provider_call):
     server, _ = launch
     with pytest.raises(run.Stop, match="effort"):
         run.main(["--model", "test-model", "--effort", "impossible", "-p", "No"])
-    assert not server.requests and not (tmp_path / ".firmhand-next" / "sessions").exists()
+    assert not server.requests and not (tmp_path / ".firmhand" / "sessions").exists()
     previous = {"model": "one", "effort": "high", "api_base": "not-a-route"}
     for request, expected in [({"effort": "low"}, ("one", "low", False)), ({"model": "two"}, ("two", None, True))]:
         plan = provider_call("transition", module="./settings.mld", previous=previous, requested=request,
@@ -109,7 +109,7 @@ def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch)
     configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
     server.script = [[fakes.say("First")], [fakes.say("Again")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     path = directory / "config.json"
     saved = json.loads(path.read_text())
     saved.update(api_base=server.url + "/unexpected", api_key_env="UNSET", auth="chatgpt")
@@ -140,7 +140,7 @@ def test_chat_provider(launch, tmp_path, monkeypatch):
         assert messages[2]["tool_calls"][0]["extra_content"] == extra["extra_content"]
         assert [m["tool_call_id"] for m in messages[3:5]] == ["call_0_0", "call_0_1"]
         assert "7" in messages[3]["content"] and "8" in messages[4]["content"]
-        directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+        directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
         meta = fakes.meta(directory)
         assert meta["cached_tokens"] == 1600 and meta["reasoning_tokens"] == 10
         (directory / "transcript.json").unlink()
@@ -151,7 +151,7 @@ def test_chat_provider(launch, tmp_path, monkeypatch):
 
 def test_chat_gateway_fallback_without_key(launch, tmp_path, monkeypatch):
     with contextlib.closing(fake.FakeChat([("error", 400, {"error": "stream_options"}), {"content": "OK"}])) as api:
-        home = tmp_path / ".firmhand-next"
+        home = tmp_path / ".firmhand"
         home.mkdir()
         cfg = dict(provider=run.providers.CHAT, api_base=api.url, auth="none", model="local", max_output_tokens=100)
         (home / "config.json").write_text(json.dumps(cfg))
@@ -224,7 +224,7 @@ def test_anthropic_provider(launch, tmp_path, monkeypatch):
         assert messages[1]["content"] == blocks
         assert [b["tool_use_id"] for b in messages[2]["content"]] == [b["id"] for b in blocks[2:]]
         assert "hello" in messages[2]["content"][0]["content"]
-        directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+        directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
         meta = fakes.meta(directory)
         assert meta["input_tokens"] == 2000 and meta["output_tokens"] == 80
         assert meta["cached_tokens"] == 1700 and meta["cache_write_tokens"] == 100
@@ -275,7 +275,7 @@ def test_chat_split_reasoning_details(provider_call):
 def setup_sdk(tmp_path, monkeypatch, **options):
     from firmhand.runtime import copilot
 
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     home.mkdir()
     cfg = dict(provider="copilot", model="gpt-5", **options)
     (home / "config.json").write_text(json.dumps(cfg))
@@ -309,7 +309,7 @@ def test_copilot_provider(launch, tmp_path, monkeypatch):
     assert calls[0]["expected_login"] == "fixture-user"
     assert [t["name"] for t in calls[0]["tools"]] == ["mlld"]
     assert calls[1]["items"][2]["tool_call_id"] == "one" and "echo" in calls[1]["items"][2]["content"]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
     assert meta["copilot_window"] == {"model": "gpt-5", "limit": 12345} and meta["input_tokens"] == 100
     assert "fixture-user" not in json.dumps(history_events(directory, conversation=True))
@@ -348,7 +348,7 @@ def test_copilot_account_and_recovery(launch, tmp_path, monkeypatch, case):
     assert run.main() == (0 if case == "retry" else 1)
     assert len(calls) == (2 if case == "retry" else 1) and calls[0] == calls[-1]
     assert runner.call_count == (1 if case == "switch" else 0)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert all(b"untrusted detail" not in p.read_bytes() for p in directory.rglob("*") if p.is_file())
     if case == "switch":
         assert "account changed" in fakes.meta(directory)["finish_summary"]

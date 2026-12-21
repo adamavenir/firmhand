@@ -32,7 +32,7 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
     server.script = [[fakes.say("First"), fakes.call("mlld", 1, source="show 1")], [],
                      [fakes.call("mlld", 2, source="show 2")], [fakes.say("Last")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert not (tmp_path / "workspace" / ".llm" / "tapes" / "history").exists()
     assert "earlier result" not in json.dumps(server.requests[-1]["input"])
     assert "earlier result" not in json.dumps(fakes.transcript(directory))
@@ -112,7 +112,7 @@ def test_invalid_checkpoint_rolls_back_assistant(launch, tmp_path, monkeypatch, 
     monkeypatch.setattr(run.History, "request", reject)
     assert run.main() == 1
     execute.assert_not_called()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert not any(e["type"] == "assistant_turn" for e in history_events(directory))
     assert "tape:record" in fakes.meta(directory)["finish_summary"]
 
@@ -133,7 +133,7 @@ def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
     assert run.main() == 1
     assert len(server.requests) == 1
     execute.assert_not_called()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["finish_summary"] == "Cannot write history"
     assert history_events(directory)[-1]["type"] == "session_end"
 
@@ -163,7 +163,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     monkeypatch.setattr(run.Driver, "tool_mlld", tool)
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert functions == ["userRecord", "checkpoint", "callRecord", "resultRecord", "checkpoint", "checkpoint"]
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
@@ -201,7 +201,7 @@ def test_live_edit_cannot_restore_withheld_output(launch, tmp_path, monkeypatch,
     monkeypatch.setattr(run.Driver, "tool_mlld", tool)
     server.script = [[fakes.call("mlld", i, source="show 1")] for i in (1, 2)] + [[fakes.say("Done.")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert len(merges) == 1 and merges[0]["tail"][-1]["output"] == "second result"
     for context in (updates[1]["replace"], server.requests[-1]["input"], fakes.transcript(directory),
                     replay_screen(directory)["items"]):
@@ -248,7 +248,7 @@ def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
                      [fakes.call("mlld", 3, source="show 2")], [fakes.say("Done.")]]
     assert run.main() == 0
     capsys.readouterr()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").unlink()
     store.reset_mock()
     store.has_login.return_value = False
@@ -279,7 +279,7 @@ def test_history_rejects_corrupt_tape_and_ignores_unfinished_turn(launch, tmp_pa
     monkeypatch.setattr(run.History, "checkpoint", interrupted)
     assert run.main() == 1
     capsys.readouterr()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     monkeypatch.setattr(sys, "argv", ["firmhand", "--history", directory.name])
     assert run.main() == 0
     output = json.loads(capsys.readouterr().out)

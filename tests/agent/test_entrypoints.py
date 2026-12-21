@@ -29,7 +29,7 @@ def test_console_and_module_share_driver(tmp_path):
 def test_resume_from_other_entrypoint(tmp_path, agent_mlld):
     (tmp_path / "agent").mkdir()
     (tmp_path / "agent/agent.mld").write_text('bail "untrusted workspace"')
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     home.mkdir()
     env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], FIRMHAND_MLLD_BIN=agent_mlld)
     script = [[fakes.call("mlld", 1, source='show "tool result"')], [fakes.say("Initial.")], [fakes.say("Resumed.")]]

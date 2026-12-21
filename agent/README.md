@@ -34,7 +34,7 @@ turn that saved each edit. Browsing and quitting does not append a turn, rerun t
 The session ID is printed on exit. Input recall is in memory only.
 
 When starting a new chat in a folder with project instructions or skills, the TUI asks once whether to include
-those files. The decision is saved under `projects` in the next configuration. Without an explicit yes, headless
+those files. The decision is saved under `projects` in `config.json`. Without an explicit yes, headless
 runs omit these files and warn on stderr. This setting controls context, not permission to execute scripts.
 
 These TUI commands are local. They never add a prompt or steer a running batch:
@@ -52,7 +52,7 @@ These TUI commands are local. They never add a prompt or steer a running batch:
   history**, including messages removed from working context, image snapshots, scripts and their visible results.
   Protected results remain withheld. Review the file before sharing it.
 
-Display and input settings take effect immediately and persist in `~/.firmhand-next/config.json`:
+Display and input settings take effect immediately and persist in `~/.firmhand/config.json`:
 
 - `/theme` opens the palette picker. `/theme light` and `/theme dark` set a palette. `/theme auto` refreshes
   the background colour and follows terminal appearance reports where supported.
@@ -151,25 +151,28 @@ that stopped before its first reply or batch record has no turn to recover.
 
 ## Providers
 
-Run `uv run firmhand` to set up a missing login. No original Firmhand installation is needed. Between prompts:
+Run `uv run firmhand` to set up a missing login. Between prompts:
 
 - `/login` offers ChatGPT browser sign-in (including another account), API keys, a local Chat Completions server,
-  and the official Copilot SDK. Pick a service to set the default for next. Enter keys only in the masked field.
+  and the official Copilot SDK. Pick a service to set the default. Enter keys only in the masked field.
 - `/accounts` selects a saved ChatGPT account or connection. Changing the default does not authorize sending
   existing conversation history to another account: confirm that transfer separately before the next prompt.
 - `/logout` asks which credential to remove and requires confirmation. Environment variables are not removed.
 
-The original and next installations **share sign-ins, saved keys and the active ChatGPT account**. Switching
-ChatGPT accounts or signing out affects both. The OAuth refresh lock and credential store must stay together
-because refresh tokens rotate. **Do not copy auth.json.** Provider defaults, UI preferences and sessions live
-separately under `~/.firmhand-next`. The default is ChatGPT with no automatic API-key fallback.
+Firmhand uses `~/.firmhand` for settings, sign-ins, saved keys, project trust and sessions. `FIRMHAND_HOME`
+overrides that whole directory. All clients using the same home share the active account and refresh lock.
+**Do not copy auth.json**: refresh tokens rotate. The default is ChatGPT with no automatic API-key fallback.
+
+Only sessions with mlld history tapes can be resumed by this launcher. Older Python sessions are left alone.
+Nothing is automatically copied from `~/.firmhand-next`. To inspect a previous tape offline, run
+`FIRMHAND_HOME="$HOME/.firmhand-next" firmhand --history SESSION`.
 
 From the CLI, `uv run firmhand login`, `uv run firmhand login openai --default`, `uv run firmhand status` and
-`uv run firmhand logout openai` manage the same credentials. `--default` updates only next's configuration.
+`uv run firmhand logout openai` manage the same credentials. `--default` sets the provider for new sessions.
 Use `login --help` for supported presets. Vertex AI's Google Cloud authentication is not supported by the mlld
 transport. `--check`, `--chat` and `-p` never open interactive setup.
 
-To configure a connection manually in `~/.firmhand-next/config.json`, choose **one** of these examples and set a
+To configure a connection manually in `~/.firmhand/config.json`, choose **one** of these examples and set a
 `model` available to that account:
 
 ```json
@@ -263,7 +266,7 @@ The tape is local and unsigned by default; treat it as private, untrusted data. 
 This tape is independent of workspace policy checks. A history write failure stops the run.
 
 To recover the working context as of a completed turn, use the session directory name from
-`~/.firmhand-next/sessions/` (omit `--turn` for the last completed turn):
+`~/.firmhand/sessions/` (omit `--turn` for the last completed turn):
 
 ```sh
 uv run firmhand --history SESSION --turn 1 > recovered.json
@@ -300,9 +303,9 @@ image snapshot requires replacing the entire context.
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
 The launcher prints the session ID on stderr. `firmhand sessions` and `firmhand --sessions` (JSON) read the same
-local metadata in `~/.firmhand-next/sessions` without a login or conversation text, newest first. Use
+local metadata in `~/.firmhand/sessions` without a login or conversation text, newest first. Use
 `firmhand sessions --all` to include other folders, `firmhand sessions export ID` for the full tape history, or
-`firmhand sessions rm ID` to delete a next session. Run `--resume SESSION -p "..."` from the original directory to
+`firmhand sessions rm ID` to delete an mlld session. Run `--resume SESSION -p "..."` from the original directory to
 continue the latest completed turn. Resume verifies the tape, restores context (even without `transcript.json`),
 accepts edits to the working copy, and keeps the same cache ID, cumulative usage and turn numbering. It does not
 rerun tools or restore files. Keep the session metadata and image snapshots alongside the tape.

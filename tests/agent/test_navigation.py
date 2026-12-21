@@ -32,13 +32,13 @@ def test_tui_new_and_switch_sessions(launch, tmp_path):
     assert first["prompt_cache_key"] == resumed["prompt_cache_key"] != second["prompt_cache_key"]
     assert "First subject." not in json.dumps(second["input"])
     assert "Berry response." not in json.dumps(resumed["input"])
-    assert sorted(fakes.meta(d)["turn"] for d in (tmp_path / ".firmhand-next" / "sessions").iterdir()) == [1, 2]
+    assert sorted(fakes.meta(d)["turn"] for d in (tmp_path / ".firmhand" / "sessions").iterdir()) == [1, 2]
 
 
 def test_tui_fork_turn(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say(answer)] for answer in ("First response.", "Second response.", "Branch response.")]
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     with terminal_client() as (send, expect):
         send(b"/fork\r")
         expect(b"No completed turn")
@@ -67,7 +67,7 @@ def test_tui_picker_cancel_and_fork_latest(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("Saved answer.")]]
     assert run.main() == 0
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     parent, = root.iterdir()
     with terminal_client() as (send, expect):
         send(b"/sessions\r")
@@ -106,7 +106,7 @@ def test_tui_switch_drops_account_override(launch, tmp_path):
     server.script = [[fakes.say("Original account.")]]
     store.load.return_value = {"active": "different"}
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     setup = """
 import time
 main = run.main
@@ -142,7 +142,7 @@ def test_session_title_from_first_prompt(launch, tmp_path, monkeypatch):
     first = "Explain the function that reads the settings and initializes the service for our environment"
     monkeypatch.setattr(sys, "argv", ["firmhand", "-p", first + "\nSecond line."])
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     title = json.loads((directory / "session.json").read_text())["title"]
     assert title == first.rsplit(" ", 2)[0] + "…" and len(title) <= 80
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Follow up."])
@@ -155,7 +155,7 @@ def test_session_title_from_first_prompt(launch, tmp_path, monkeypatch):
 def test_tui_rename_is_local_and_fork_is_independent(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("Ready to review.")], [fakes.say("Review complete.")]]
-    root = tmp_path / ".firmhand-next" / "sessions"
+    root = tmp_path / ".firmhand" / "sessions"
     with terminal_client() as (send, expect):
         send(b"/rename Not yet\r")
         expect(b"Send a message before naming")

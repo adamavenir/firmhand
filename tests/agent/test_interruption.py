@@ -34,7 +34,7 @@ def test_abrupt_chat_exit_recovers_completed_prompts(launch, tmp_path, monkeypat
         finally:
             proc.kill()
             proc.wait(timeout=5)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = fakes.transcript(directory)
     (directory / "transcript.json").unlink()
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Fourth?"])
@@ -57,7 +57,7 @@ def test_interrupt_preserves_partial_batch_without_retry(launch, tmp_path, monke
     monkeypatch.setattr(run.Driver, "tool_mlld", tool)
     assert chat(monkeypatch, "Do all three.\nDo not send.\n") == 130
     assert "scripts may have made changes" in capsys.readouterr().err
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert started == [1, 2] and len(server.requests) == 1
     assert fakes.meta(directory)["status"] == "interrupted"
     before = fakes.transcript(directory)
@@ -107,7 +107,7 @@ def test_sigint_during_live_tool(launch, tmp_path, monkeypatch):
         finally:
             if proc.poll() is None:
                 proc.kill()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 2 and len(server.requests) == 2
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Review."])
     assert run.main() == 0
@@ -133,7 +133,7 @@ def test_interrupt_while_recording_result_keeps_it(launch, tmp_path, monkeypatch
     previous = signal.getsignal(signal.SIGINT)
     assert run.main() == 130
     assert signal.getsignal(signal.SIGINT) == previous
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     monkeypatch.setattr(sys, "argv", ["firmhand", "--resume", directory.name, "-p", "Continue."])
     assert run.main() == 0
     tool.assert_called_once()
@@ -162,7 +162,7 @@ def test_terminal_waits_for_new_prompt_after_interruption(launch, tmp_path, monk
     assert "Interrupted" in json.dumps(server.requests[1])
     assert server.requests[1]["input"][-1]["content"][0]["text"] == "Review."
     tool.assert_called_once()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 3
     monkeypatch.setattr(sys, "argv", ["firmhand", "--history", directory.name])
     assert run.main() == 0
@@ -173,7 +173,7 @@ def test_terminal_interrupt_does_not_reuse_account_override(launch, tmp_path, mo
     server, store = launch
     server.script = [[fakes.say("Start.")], [fakes.call("mlld", 1, source="show 1")]]
     assert run.main() == 0
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     store.load.return_value = {"active": "second"}
 
     def interrupt(*args):
@@ -207,7 +207,7 @@ run.Driver.tool_mlld = stop
 """)
     proc = subprocess.run(cmd, input=b"Run the batch.\n", timeout=15)
     assert proc.returncode == -signal.SIGKILL
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert len(server.requests) == 1
     pending = replay_screen(directory)
     assert pending["unfinished"] and pending["fork_turn"] == 0
@@ -243,7 +243,7 @@ run.Driver.tool_mlld = stop
 """)
     proc = subprocess.run(cmd, input=b"Start.\nRun them.\n", timeout=15)
     assert proc.returncode == -signal.SIGKILL
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     pending = replay_screen(directory)
     assert pending["fork_turn"] == 1 and pending["recovery"]["turn"] == 2
     before = history_events(directory)
@@ -302,7 +302,7 @@ def test_live_steer_finishes_current_script_and_skips_rest(launch, tmp_path, mon
     assert [i["content"][0]["text"] for i in context[-2:] if i["role"] == "user"] == [
         "Stop after this one.", "Explain instead."
     ]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["tool_calls"] == 1
     events = history_events(directory, conversation=True)
     assert [e["type"] for e in events] == ["message", "assistant_turn", "tool_call", "tool_result",
@@ -333,7 +333,7 @@ def test_steering_at_last_tool_after_edit_resets_request_budget(launch, tmp_path
     context = server.requests[-1]["input"]
     assert [i["content"][0]["text"] for i in context if i.get("role") == "user"] == ["One.", "Two."]
     assert sum(i.get("output") == "Saved." for i in context) == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["model_calls"] == 2
 
 
@@ -352,7 +352,7 @@ def test_steering_before_dispatch_checks_login_before_recording(launch, tmp_path
     assert "login changed" in capsys.readouterr().err
     execute.assert_not_called()
     assert len(server.requests) == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "Do not send." not in json.dumps(history_events(directory))
     assert "Do not send." not in json.dumps(fakes.transcript(directory))
 

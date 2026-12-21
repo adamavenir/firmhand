@@ -13,7 +13,7 @@ from firmhand.host import driver as run
 
 
 def configure_api(tmp_path, monkeypatch, provider, url, **options):
-    home = tmp_path / ".firmhand-next"
+    home = tmp_path / ".firmhand"
     home.mkdir(exist_ok=True)
     config = dict(provider=provider, api_base=url, auth="api_key", api_key_env="FIXTURE_KEY", **options)
     (home / "config.json").write_text(json.dumps(config))

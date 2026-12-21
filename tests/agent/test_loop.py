@@ -52,9 +52,9 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     assert [item["call_id"] for item in outputs] == ["call_mlld_1", "call_mlld_2"]
     assert outputs[0]["output"].startswith("4\n[exit 0")
     assert outputs[1]["output"].startswith("false\n[exit 0")
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 2
-    assert not (tmp_path / "original" / "sessions").exists()
+    assert not (tmp_path / ".firmhand-next" / "sessions").exists()
 
 
 def test_mlld_carries_history_across_turns(launch, updates, tmp_path, monkeypatch):
@@ -75,7 +75,7 @@ def test_mlld_carries_history_across_turns(launch, updates, tmp_path, monkeypatc
         assert result["call_id"] == f"call_mlld_{turn}"
         assert fakes.developer_texts([status])[0].startswith(f"[harness] turn {turn} ")
         assert update == {"turn": turn, "append": [status]}
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     saved = fakes.transcript(directory)
     assert [item.get("id") for item in saved if item["type"] == "reasoning"] == ["rs0", "rs1", "rs2"]
     before_final = [{k: v for k, v in item.items() if k != "id"} for item in saved[:-3]]
@@ -110,7 +110,7 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
         "call_mlld_2", "call_mlld_3",
     ]
     assert sum("loaded your edited transcript" in text for text in fakes.developer_texts(history)) == 1
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.transcript(directory)[0]["content"][0]["image_url"].startswith(run.imagefiles.PREFIX)
     assert fakes.meta(directory)["input_tokens"] == 4006
 
@@ -133,7 +133,7 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     assert run.main() == 1
     assert signal.getsignal(signal.SIGINT) == previous
     assert execute.call_count == (1 if fault == "duplicate" else 0)
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "Unexpected" in fakes.meta(directory)["finish_summary"]
     assert len(server.requests) == 1
 
@@ -162,7 +162,7 @@ def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatc
         "mlld: timeout_s must be between 1 and 86400 seconds, got 86401; the script was not run",
         "mlld: timeout_s must be between 1 and 86400 seconds, got 0; the script was not run",
     ]
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["tool_calls"] == len(calls)
 
 
@@ -203,7 +203,7 @@ def test_refused_reply_never_runs_its_tools(launch, tmp_path):
     assert run.main() == 1
     assert len(server.requests) == 1
     assert not (tmp_path / "workspace" / "forbidden").exists()
-    directory, = (tmp_path / ".firmhand-next" / "sessions").iterdir()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert [item.get("role") for item in fakes.transcript(directory)] == ["user"]
     assert fakes.meta(directory)["input_tokens"] == 1000
 
