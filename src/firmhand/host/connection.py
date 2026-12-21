@@ -5,13 +5,13 @@ import contextlib
 import json
 import os
 import re
-import shutil
-import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from firmhand import session
 from firmhand.runtime import agent, copilot, providers
+
+from . import copy_project
 
 
 class Stop(Exception):
@@ -196,12 +196,7 @@ class Connection:
             return
         # mlld requires a literal host in a secret declaration. Only substitute a validated DNS name;
         # no secret, user data or arbitrary URL enters the module source.
-        with tempfile.TemporaryDirectory(prefix="firmhand-provider-") as tmp:
-            path = Path(tmp)
-            for source in [*root.glob("*.mld"), *root.glob("providers/*.mld"), root / "mlld-config.json"]:
-                target = path / source.relative_to(root)
-                target.parent.mkdir(exist_ok=True)
-                shutil.copyfile(source, target)
+        with copy_project(root) as path:
             module = path / "providers/transport.mld"
             script = module.read_text().replace("provider.invalid", self.hostname)
             if self.local:

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import fakes
-from firmhand.host import AGENT_DIR
+from firmhand.host import AGENT_DIR, driver as run
 
 
 def test_checkout_resources():
@@ -45,3 +45,39 @@ def test_resume_from_other_entrypoint(tmp_path, agent_mlld):
         assert "Resumed." in subprocess.check_output(command, cwd=tmp_path, env=env, text=True, timeout=30)
         assert len(server.requests) == 3
         assert "tool result" in json.dumps(server.requests[-1]["input"])
+
+
+def test_agent_self_edit_waits_for_next_launch(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    original = fakes.send_sse
+    seen = []
+    pure = run.History.pure
+
+    def record(self, *args, **kwargs):
+        seen.append(run.project())
+        return pure(self, *args, **kwargs)
+
+    def edit(self, args, number):
+        # The pending tool result must still reach finishTurn(), even after changing its interface.
+        (run.AGENT_DIR / "transcript.mld").write_text('bail "new transcript implementation"')
+        (run.AGENT_DIR / "agent.mld").write_text('bail "new driver implementation"')
+        return "result before refresh"
+
+    def refresh(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 401, {})
+        original(handler, events)
+
+    monkeypatch.setattr(run.History, "pure", record)
+    monkeypatch.setattr(run.Driver, "tool_mlld", edit)
+    monkeypatch.setattr(fakes, "send_sse", refresh)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Completed.")]]
+    assert run.main() == 0
+    assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
+    assert "result before refresh" in json.dumps(server.requests[-1]["input"])
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 2
+    snapshot, = set(seen)
+    assert snapshot != run.AGENT_DIR and not snapshot.exists()
+    assert run.main() == 1
+    assert len(server.requests) == 3

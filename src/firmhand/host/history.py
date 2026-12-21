@@ -6,7 +6,7 @@ import os
 
 from firmhand.runtime import mlldlive
 
-from . import AGENT_DIR
+from . import project
 
 
 class HistoryError(Exception):
@@ -53,7 +53,7 @@ class History:
 
     def pure(self, module, function, **args):
         # Never resolve executable code relative to the session directory.
-        response = self.request("call", module=str(AGENT_DIR / module), function=function, args=args, noEffects=True)
+        response = self.request("call", module=str(project() / module), function=function, args=args, noEffects=True)
         return response.get("value")
 
     def write(self, function, **args):
@@ -146,7 +146,7 @@ class History:
             raise HistoryError("Missing or invalid session tape")
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         # Pin imports to the installation, not a namesake file beside the tape.
-        script = script.replace('"./transcript.mld"', json.dumps(str(AGENT_DIR / "transcript.mld")))
+        script = script.replace('"./transcript.mld"', json.dumps(str(project() / "transcript.mld")))
         result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
                               payload={"session": self.session, "turn": turn, "branch": branch,
                                        "recover": recover, "timeline": timeline, "source": self.directory.name},

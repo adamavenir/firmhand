@@ -20,7 +20,7 @@ from firmhand import hooks, session
 from firmhand.attachments import Message
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
-from . import AGENT_DIR
+from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
 from .history import History, HistoryError
 from .workspace import Project
@@ -124,7 +124,7 @@ class Driver:
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.host.h) as self.history:
-            script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
+            script = (project() / "history.mld").read_text(encoding="utf-8")
             restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
             transfer = restored.get("account_tag") != self.account_tag(self.history)
             if not self.allow_account_change and transfer:
@@ -676,7 +676,7 @@ class Driver:
             env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"]}
             if self.link.access:
                 env["FIRMHAND_NEXT_ACCESS"] = self.link.access
-            with self.link.driver(AGENT_DIR) as root:
+            with self.link.driver(project()) as root:
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(root), env, os.devnull)) as live:
                     result = self.drive(live, None)
             return "done", self.answer(result, self.link.provider)
@@ -694,7 +694,7 @@ class Driver:
                 if current.get("active") != self.account or active.get("access_token") != access:
                     raise Stop("ChatGPT login changed during the session; stopped before sending.")
                 env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": access}
-                with contextlib.closing(mlldlive.LiveMlld(argv, str(AGENT_DIR), env, os.devnull)) as live:
+                with contextlib.closing(mlldlive.LiveMlld(argv, str(project()), env, os.devnull)) as live:
                     result = self.drive(live, checkpoint)
                 if result["status"] != "refresh":
                     return "done", self.answer(result)
@@ -750,7 +750,7 @@ def fork_session(binary, source, turn):
         raise Stop("Fork from the original working directory.")
     name = "branch-" + uuid.uuid4().hex
     temporary = source / ".llm" / "tapes" / name
-    script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
+    script = (project() / "history.mld").read_text(encoding="utf-8")
     parent = agent.SessionHost(source)
     with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
         try:
@@ -810,7 +810,7 @@ def list_sessions(binary, *, everywhere=False):
         return []
     ids = [name for _, name in sorted(candidates, reverse=True)]
     with contextlib.closing(History(binary, root)) as reader:
-        script = (AGENT_DIR / "sessions.mld").read_text(encoding="utf-8")
+        script = (project() / "sessions.mld").read_text(encoding="utf-8")
         result = reader.request("process", script=script, filePath=str(root / "sessions.mld"),
                                 payload={"ids": ids, "cwd": None if everywhere else str(Path.cwd())}, tape=False)
         return json.loads(result["output"])
@@ -922,6 +922,11 @@ def main(argv=None, *, default_tui=False):
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary:
         raise Stop("mlld is not installed")
+    with pinned_project(AGENT_DIR):
+        return run_command(args, binary)
+
+
+def run_command(args, binary):
     if args.sessions:
         print(json.dumps(list_sessions(binary), indent=2))
         return 0
@@ -931,7 +936,7 @@ def main(argv=None, *, default_tui=False):
     if args.history is not None:
         directory = session_directory(args.history)
         with conversation(binary, directory) as history:
-            script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
+            script = (project() / "history.mld").read_text(encoding="utf-8")
             data = history.replay(script, args.turn)
             print(json.dumps({"turn": data["turn"], "items": data["items"]}, ensure_ascii=False, indent=2))
         return 0
@@ -1135,7 +1140,7 @@ def export_rows(binary, directory):
     # Interrupts can close the live writer before the next prompt. Use a separate read-only replay.
     try:
         with conversation(binary, directory) as reader:
-            script = (AGENT_DIR / "history.mld").read_text(encoding="utf-8")
+            script = (project() / "history.mld").read_text(encoding="utf-8")
             return reader.replay(script, None, recover=True, timeline=True)["timeline"]
     except (HistoryError, Stop) as exc:
         raise ValueError("Cannot read session history") from exc
@@ -1188,7 +1193,10 @@ def console():
     if args and args[0] in ("sessions", "skills", "mcp"):
         from firmhand import cli
         try:
-            return sessions_command(args[1:]) if args[0] == "sessions" else cli.main(args)
+            if args[0] == "sessions":
+                with pinned_project(AGENT_DIR):
+                    return sessions_command(args[1:])
+            return cli.main(args)
         except (Stop, HistoryError, OSError) as exc:
             sys.exit(str(exc))
     # Keep other existing subcommands available on this branch.
