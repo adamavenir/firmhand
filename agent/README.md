@@ -220,7 +220,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `providers/transport.mld` handles HTTP requests with host-scoped key injection. `providers/chat.mld` and
   `providers/chat_options.mld` handle   Chat Completions, tool-call fragments, reasoning controls and vendor
   signatures. `providers/anthropic.mld` handles Messages,   signed thinking, tool blocks and prompt caching.
-  `providers/copilot.mld` speaks to the official SDK via the host bridge.
+  `providers/copilot.mld` builds the history events for the official SDK, joins reply chunks, deduplicates tool
+  requests and translates finish reasons and usage. The host checks the account and organization policy, owns the
+  disposable SDK session and withholds filtered output and private event fields before returning the chunks.
 - `providers/openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls.
   mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.

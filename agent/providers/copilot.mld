@@ -2,22 +2,97 @@ import { @chatMessages, @chatOutput } from "./chat.mld"
 import { @failure } from "./openai.mld"
 import { @mlldTool } from "../tools.mld"
 
->> The SDK imports the supplied history into a disposable session. Its pending tool calls are data only.
+>> The SDK must never resolve a path or download a URL from an editable transcript.
+exe @attachment(url) = [
+  if !@url.isString() || !@url.startsWith("data:") [ => null ]
+  let @split = @url.indexOf(";base64,")
+  if @split < 5 [ => null ]
+  => { type: "blob", mimeType: @url.slice(5, @split), data: @url.slice(@split + 8), displayName: "image" }
+]
+
+exe @toolRequest(call) = [
+  let @raw = @call.function.arguments ?? ""
+  if !@raw.isString() [ => null ]
+  let @source = @raw.length ? @raw : "{}"
+  let @parsed = try @source | @parse.strict
+  if !@parsed.ok [ => null ]
+  => { toolCallId: @call.id, name: @call.function.name, arguments: @parsed.value }
+]
+
+exe @events(message, index) = [
+  let @content = @message.content ?? ""
+  if @message.role == "user" [
+    let @parts = @content.isArray() ? @content : []
+    if @parts.some(@item.type != "text" && @item.type != "image_url") [ => null ]
+    let @images = @parts.filter(@item.type == "image_url").map(@attachment(@item.image_url.url))
+    if @images.includes(null) [ => null ]
+    let @text = @content.isArray() ? @parts.filter(@item.type == "text").map(@item.text ?? "").join("") : @content
+    => [{ type: "user.message", data: { content: @text, attachments: @images } }]
+  ]
+  if @message.role == "tool" [
+    let @data = { toolCallId: @message.tool_call_id, success: true, result: { content: @content } }
+    => [{ type: "tool.execution_complete", data: @data }]
+  ]
+  if @message.role != "assistant" [ => null ]
+  let @calls = for @call in (@message.tool_calls ?? []) => @toolRequest(@call)
+  if @calls.includes(null) [ => null ]
+  let @data = { messageId: `firmhand-${@index}`, content: @content, toolRequests: @calls }
+  let @starts = for @call in @calls [
+    let @tool = { toolCallId: @call.toolCallId, toolName: @call.name, arguments: @call.arguments }
+    => { type: "tool.execution_start", data: @tool }
+  ]
+  => [{ type: "assistant.message", data: @data }, ...@starts]
+]
+
+>> Use the message index, not the event index: one assistant message can start several tools.
 exe @sdkBody(cfg, items) = [
   let @messages = @chatMessages(@items, { send: true })
+  let @groups = for @message in @messages => @events(@message, @mx.for.index)
+  if @groups.includes(null) [ => null ]
   => {
-    model: @cfg.model, prompt: @cfg.prompt, items: @messages,
+    model: @cfg.model, prompt: @cfg.prompt, events: @groups.flat(),
     tools: [@mlldTool(@cfg.user)], effort: @cfg.effort
   }
 ]
 
 exe @sdkReply(result) = [
   if @result.http [ => @failure({}, @result.http, null) ]
-  if @result.refusal [ => { ...@result, output: [] } ]
-  if !@result.output.isObject() || (@result.status == "incomplete" && @result.output.tool_calls) [
+  let @u = @result.usage
+  let @usage = {
+    input_tokens: @u.inputTokens ?? 0, output_tokens: @u.outputTokens ?? 0,
+    input_tokens_details: { cached_tokens: @u.cacheReadTokens ?? 0, cache_write_tokens: @u.cacheWriteTokens ?? 0 }
+  }
+  let @base = { model: @result.model, usage: @usage, status: "completed" }
+  if @u.contentFilterTriggered || @u.finishReason == "content_filter" [
+    => { ...@base, output: [], refusal: { type: "content_filter" } }
+  ]
+  let @messages = @result.messages
+  if !@messages.isArray() || !@messages.length [ => @failure({}, 400, null) ]
+  if @messages.some(!@item.isObject() || (@item.content != null && !@item.content.isString())) [
     => { status: "interrupted" }
   ]
-  => { ...@result, output: @chatOutput(@result.output) }
+  if @messages.some(@item.toolRequests != null && !@item.toolRequests.isArray()) [ => { status: "interrupted" } ]
+  >> A session can go idle before the final chunk arrives. Never dispatch calls from a partial message.
+  let @last = @messages.at(-1)
+  let @count = @last.chunkCount ?? 1
+  if @count > @messages.length || (@last.chunkIndex ?? 0) + 1 < @count [ => { status: "interrupted" } ]
+  let @requests = @messages.map(@item.toolRequests ?? []).flat()
+  let @cut = @u.finishReason == "length" || @u.finishReason == "max_tokens"
+  if @cut && @requests.length [ => { status: "interrupted" } ]
+  if @requests.some(!@item.toolCallId.isString() || !@item.toolCallId.length || !@item.name.isString()) [
+    => { status: "interrupted" }
+  ]
+  >> The SDK can repeat a request across chunks. Dispatch only the first occurrence, in arrival order.
+  let @ids = @requests.map(@item.toolCallId).unique()
+  let @calls = for @id in @ids [
+    let @call = @requests.find(@item.toolCallId == @id)
+    let @args = (@call.arguments ?? {}) | @pretty
+    => { id: @id, type: "function", function: { name: @call.name, arguments: @args } }
+  ]
+  let @text = @messages.map(@item.content ?? "").join("")
+  let @output = @chatOutput({ content: @text, tool_calls: @calls })
+  if !@cut [ => { ...@base, output: @output } ]
+  => { ...@base, output: @output, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }
 ]
 
 export { @sdkBody, @sdkReply }

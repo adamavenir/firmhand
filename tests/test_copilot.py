@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace as NS
+from unittest.mock import Mock
 
 import pytest
 
@@ -200,11 +201,12 @@ class Wire:
 @pytest.mark.parametrize("error_at", ["send", "policy"])
 @pytest.mark.parametrize("terminal_error", [None, "max_tool_turns", "service"])
 @pytest.mark.parametrize("supports_reasoning", [None, False, True])
+@pytest.mark.parametrize("native", [False, True])
 def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, supports_reasoning,
-                                                               terminal_error, error_at):
+                                                               terminal_error, error_at, native):
     monkeypatch.setitem(sys.modules, "copilot.tools", NS(Tool=Wire))
     async def run():
-        imported, created, cleanup = [], [], []
+        imported, created, cleanup, emitted = [], [], [], []
         policy_calls = 0
         def finish(where):
             if terminal_error is not None and error_at == where:
@@ -215,9 +217,10 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
         async def send(data):
             assert data.messages == [] and data.max_tool_turns == 1
             callback[0]({"type": "assistant.turn_start"})
-            callback[0]({"type": "assistant.message", "data": {"content": "", "toolRequests": [
-                {"toolCallId": "c", "name": "bash", "arguments": {"command": "pwd"}}]}})
-            callback[0]({"type": "assistant.usage", "data": {"inputTokens": 2, "outputTokens": 1}})
+            callback[0]({"type": "assistant.reasoning_delta", "data": {"deltaContent": "private"}})
+            callback[0]({"type": "assistant.message", "data": {"content": "", "extra": "private", "toolRequests": [
+                {"toolCallId": "c", "name": "bash", "arguments": {"command": "pwd"}, "extra": "private"}]}})
+            callback[0]({"type": "assistant.usage", "data": {"inputTokens": 2, "outputTokens": 1, "extra": "private"}})
             finish("send")
         async def abort():
             cleanup.append("abort")
@@ -245,15 +248,27 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
                    "items": [{"role": "user", "content": "hello"}],
                    "tools": [{"name": "bash", "description": "unchanged description",
                               "parameters": {"type": "object"}}]}
+        if native:
+            request.pop("items")
+            request["events"] = [{"type": "user.message", "data": {"content": "hello", "attachments": []}}]
+            monkeypatch.setattr(copilot_bridge, "history", Mock(side_effect=AssertionError("Python converted history")))
         async def invoke():
             return await copilot_bridge.call(NS(create_session=create, delete_session=delete, list_models=models),
-                NS(SessionHistoryImportConversationRequest=Wire, SendMessagesRequest=Wire), request, lambda msg: None)
+                NS(SessionHistoryImportConversationRequest=Wire, SendMessagesRequest=Wire), request, emitted.append)
         if terminal_error == "service":
             with pytest.raises(copilot.CopilotError):
                 await invoke()
         else:
             result = await invoke()
-            assert result["output"]["tool_calls"][0]["id"] == "c"
+            if native:
+                assert result["messages"][0]["toolRequests"][0]["toolCallId"] == "c"
+                assert result["usage"] == {"inputTokens": 2, "outputTokens": 1}
+                assert "private" not in json.dumps(result)
+            else:
+                assert result["output"]["tool_calls"][0]["id"] == "c"
+        if native:
+            assert imported == [{"events": request["events"]}]
+            assert emitted and all(msg == {"event": "progress"} for msg in emitted)
         params = created[0]
         assert params.get("inference") == ({"reasoning_effort": "low"} if supports_reasoning else None)
         assert params["system_message"] == {"mode": "replace", "content": request["prompt"]}
@@ -416,6 +431,8 @@ def test_refusal_does_not_execute_tool_calls():
             {"toolCallId": "c", "name": "bash", "arguments": {"command": "pwd"}}]}})
         result = turn.result("test")
         assert result["refusal"] == {"type": "content_filter"} and result["output"] == {}
+        native = turn.result("test", native=True)
+        assert native["messages"] == [] and native["usage"]["contentFilterTriggered"]
     asyncio.run(run())
 
 

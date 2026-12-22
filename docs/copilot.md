@@ -81,12 +81,14 @@ Firmhand remains responsible for bash execution, the transcript, and advancing t
 SDK built-in tool discovery, repository hooks/instructions, memory, skills, infinite sessions, and autonomous
 continuations are disabled. Managed-policy fetching remains enabled. This first version refuses connections with
 organization/device-managed settings or unresolved policy rather than bypassing required approvals or sandboxing.
-Streaming text, reasoning summaries,
-usage, cancellation, and inline images are supported. Images must use inline data URLs, not remote URLs or paths.
+Images must use inline data URLs, not remote URLs or paths.
 
-The adapter preserves visible conversation and tool history, not provider-private opaque reasoning state. Copilot
-history uses the same editable message shape as Firmhand's Chat Completions provider. The SDK's request serializer
-still belongs to the official runtime; this is not a promise of byte-identical requests across different backends.
+The terminal and headless mlld agent convert the editable Responses transcript into SDK history events. The bridge
+reports progress while waiting, then returns message chunks and usage after the policy checks. mlld joins the text
+and de-duplicates tool requests by ID. The legacy Python clients use Chat Completions messages and can receive
+streaming text and reasoning summaries. Both paths preserve visible conversation and tool history, not provider-private
+opaque reasoning state. The SDK's request serializer still belongs to the official runtime; this is not a promise of
+byte-identical requests across different backends.
 
 Custom `api_base`, gateways, alternative `auth` modes, `request_extra`, and `max_output_tokens` are not supported.
 BYOK/proxy environment overrides are removed from the adapter process rather than silently changing the connection.

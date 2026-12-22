@@ -75,6 +75,9 @@ exe @sdkResponse() = match ask "Copilot response" [
 
 exe @copilot(cfg, items) = [
   let @request = @sdkBody(@cfg, @items)
+  >> Invalid edited history follows the same repair path as a rejected SDK import, without opening a session.
+  if @request == null [ => @sdkReply({ http: 400 }) ]
+
   let @startTime = @now.parseTime()
   @bridge.set({ sdk_request: @request })
   let @received = @sdkResponse()

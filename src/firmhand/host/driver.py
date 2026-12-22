@@ -527,7 +527,7 @@ class Driver:
             if any(x is not None for x in (pending, receipt, committed, sdk_body, repair)):
                 raise Stop("Unexpected state write from agent.mld")
             if path == "sdk_request" and active is None and self.link and self.link.sdk:
-                if set(value) != {"model", "prompt", "items", "tools", "effort"}:
+                if set(value) != {"model", "prompt", "events", "tools", "effort"}:
                     raise Stop("Unexpected SDK request from agent.mld")
                 sdk_body = value
                 return

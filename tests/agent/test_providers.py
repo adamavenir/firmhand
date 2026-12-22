@@ -9,6 +9,7 @@ import pytest
 
 import fakes
 import fake_providers as fake
+from firmhand import copilot_bridge
 from firmhand.host import driver as run
 from .support import configure_api, history_events, replay_screen
 
@@ -165,7 +166,7 @@ def test_provider_refusals_share_usage_only_plan(provider_call):
     marker = "discarded-provider-data"
     chat = {"choices": [{"message": {"content": marker}, "finish_reason": "content_filter"}]}
     anthropic = {"content": [fake.text(marker)], "stop_reason": "refusal", "stop_details": {"category": marker}}
-    sdk = {"status": "completed", "output": {"content": marker}, "refusal": {"type": "content_filter"}}
+    sdk = {"messages": [{"content": marker}], "usage": {"finishReason": "content_filter"}}
     replies = [
         provider_call("assembleChat", module="./providers/chat.mld", body=chat),
         provider_call("assembleAnthropic", module="./providers/anthropic.mld", body=anthropic),
@@ -304,6 +305,75 @@ def setup_sdk(tmp_path, monkeypatch, **options):
     return bridge
 
 
+def test_copilot_native_history_matches_sdk_import(provider_call):
+    cfg = {"user": "test", "prompt": "original", "model": "gpt-5", "effort": "low"}
+
+    def body(items):
+        return provider_call("sdkBody", module="./providers/copilot.mld", cfg=cfg, items=items)
+
+    url = "data:image/png;base64,aW1hZ2U="
+    user = {"role": "user", "content": [{"type": "input_text", "text": "look"},
+                                       {"type": "input_image", "image_url": url},
+                                       {"type": "input_text", "text": " here"}]}
+    args = [{"source": "show 1"}, {"source": 'show "🐳"', "timeout_s": 5}]
+    calls = [fakes.call("mlld", i, **arg) for i, arg in enumerate(args)]
+    items = [user, fakes.say("Working"), *calls,
+             *[{"type": "function_call_output", "call_id": c["call_id"], "output": "edited"} for c in calls],
+             {"role": "developer", "content": "[harness] unchanged"}, fakes.say("Done")]
+    messages = [{"role": "user", "content": [{"type": "text", "text": "look here"},
+                                            {"type": "image_url", "image_url": {"url": url}}]},
+                {"role": "assistant", "content": "Working", "tool_calls": [
+                    {"id": c["call_id"], "function": {"name": "mlld", "arguments": c["arguments"]}} for c in calls]},
+                *[{"role": "tool", "tool_call_id": c["call_id"], "content": "edited"} for c in calls],
+                {"role": "user", "content": "[harness] unchanged"}, {"role": "assistant", "content": "Done"}]
+    assert body(items)["events"] == copilot_bridge.history(messages)
+    assert body([dict(calls[0], arguments="{bad json")]) is None
+    for invalid in ("file:///image.png", "https://example.org/photo", "data:image/png,plain"):
+        assert body([{"role": "user", "content": [{"type": "input_image", "image_url": invalid}]}]) is None
+
+
+def test_copilot_chunk_boundaries_and_finish_reasons(provider_call):
+    def reply(messages, finish="stop"):
+        result = {"model": "test", "usage": {"finishReason": finish}, "messages": messages}
+        return provider_call("sdkReply", module="./providers/copilot.mld", result=result)
+
+    a = {"toolCallId": "a", "name": "mlld", "arguments": {"source": "show 1"}}
+    b = dict(a, toolCallId="b")
+    first = {"chunkIndex": 0, "chunkCount": 2, "content": "First ", "toolRequests": [b, a]}
+    last = {"chunkIndex": 1, "chunkCount": 2, "content": "second", "toolRequests": [dict(b, arguments={})]}
+    message, *calls = reply([first, last])["output"]
+    assert message["content"][0]["text"] == "First second"
+    assert [call["call_id"] for call in calls] == ["b", "a"]
+    assert all(json.loads(call["arguments"]) == a["arguments"] for call in calls)
+    assert reply([first]) == reply([last]) == {"status": "interrupted"}
+    assert reply([{"toolRequests": [{"name": "mlld"}]}]) == {"status": "interrupted"}
+    for reason in ("max_tokens", "length"):
+        assert reply([first, last], reason) == {"status": "interrupted"}
+        cut = reply([{"content": "partial"}], reason)
+        assert cut["status"] == "incomplete" and cut["incomplete_details"] == {"reason": "max_output_tokens"}
+
+
+def test_copilot_rejects_invalid_edit_before_import(launch, tmp_path, monkeypatch):
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    imports = []
+
+    def sdk(operation, body=None):
+        if operation == "status":
+            return {"authenticated": True, "login": "fixture-user"}
+        imports.append(body["events"])
+        return {"model": "gpt-5", "messages": [{"content": "Done."}], "usage": {}}
+
+    bridge.request.side_effect = sdk
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    photo = {"type": "input_image", "image_url": "https://example.org/photo"}
+    (directory / "transcript.json").write_text(json.dumps([{"role": "user", "content": [photo]}]))
+    assert run.main(["--resume", directory.name, "-p", "Continue."]) == 0
+    assert len(imports) == 2 and "example.org" not in json.dumps(imports)
+    assert "last accepted transcript was restored" in json.dumps(imports[1])
+    assert fakes.meta(directory)["model_calls"] == 2
+
+
 def test_copilot_provider(launch, tmp_path, monkeypatch):
     server, store = launch
     bridge = setup_sdk(tmp_path, monkeypatch)
@@ -315,23 +385,30 @@ def test_copilot_provider(launch, tmp_path, monkeypatch):
             return {"authenticated": True, "login": "fixture-user"}
         assert operation == "call"
         calls.append(body)
-        msg = {"role": "assistant", "content": "Done."}
+        messages = [{"content": "Done."}]
         if len(calls) == 1:
-            fn = {"name": "mlld", "arguments": json.dumps({"source": 'show "echo"'})}
-            msg = {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "function": fn}]}
-        return {"model": "gpt-5", "status": "completed", "output": msg, "_provider_context_window": 12345,
-                "usage": {"input_tokens": 50, "output_tokens": 10}}
+            tool = {"toolCallId": "one", "name": "mlld", "arguments": {"source": 'show "echo"'}}
+            messages = [{"content": "Check", "toolRequests": [tool], "chunkIndex": 0, "chunkCount": 2},
+                        {"content": "ing.", "toolRequests": [tool], "chunkIndex": 1, "chunkCount": 2}]
+        return {"model": "gpt-5", "messages": messages, "_provider_context_window": 12345,
+                "usage": {"inputTokens": 50, "outputTokens": 10, "cacheReadTokens": 5, "cacheWriteTokens": 2}}
 
     bridge.request.side_effect = sdk
     assert run.main() == 0
     assert not server.requests and len(calls) == 2
-    assert calls[0]["items"][0]["content"].endswith("Compute a number.\n")
+    assert calls[0]["events"][0]["data"]["content"].endswith("Compute a number.\n")
     assert calls[0]["expected_login"] == "fixture-user"
     assert [t["name"] for t in calls[0]["tools"]] == ["mlld"]
-    assert calls[1]["items"][2]["tool_call_id"] == "one" and "echo" in calls[1]["items"][2]["content"]
+    events = calls[1]["events"]
+    assert [e["type"] for e in events] == ["user.message", "assistant.message", "tool.execution_start",
+                                          "tool.execution_complete", "user.message"]
+    assert events[1]["data"]["content"] == "Checking."
+    assert events[2]["data"]["arguments"] == {"source": 'show "echo"'}
+    assert events[3]["data"]["toolCallId"] == "one" and "echo" in events[3]["data"]["result"]["content"]
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
     assert meta["copilot_window"] == {"model": "gpt-5", "limit": 12345} and meta["input_tokens"] == 100
+    assert meta["tool_calls"] == 1 and meta["cached_tokens"] == 10 and meta["cache_write_tokens"] == 4
     assert "fixture-user" not in json.dumps(history_events(directory, conversation=True))
     assert replay_screen(directory)["items"] == fakes.transcript(directory)
     store.access_token.assert_not_called()
@@ -354,13 +431,10 @@ def test_copilot_account_and_recovery(launch, tmp_path, monkeypatch, case):
         if case == "retry" and len(calls) == 1:
             raise copilot.CopilotError("untrusted detail", 503)
         if case == "retry":
-            return {"status": "completed", "output": {"content": "OK"}, "model": "gpt-5", "usage": {}}
+            return {"messages": [{"content": "OK"}], "model": "gpt-5", "usage": {}}
         login = "second"
-        fn = {"name": "mlld", "arguments": json.dumps({"source": 'show "test"'})}
-        reply = {"status": "completed", "usage": {}, "output": {"tool_calls": [{"id": "id", "function": fn}]}}
-        if case == "refusal":
-            reply["refusal"] = {"type": "content_filter"}
-        return reply
+        tool = {"toolCallId": "id", "name": "mlld", "arguments": {"source": 'show "test"'}}
+        return {"usage": {"contentFilterTriggered": case == "refusal"}, "messages": [{"toolRequests": [tool]}]}
 
     bridge.request.side_effect = sdk
     runner = Mock(return_value="result")
