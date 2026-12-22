@@ -99,6 +99,7 @@ def test_direct_retry_budget(launch, agent_mlld, tmp_path, monkeypatch, budget, 
     else:
         assert reply["http"] == 503
 
+
 def test_direct_conversation(launch, agent_mlld, tmp_path):
     server, _ = launch
     server.script = [[], [fakes.say("First answer")], [fakes.say("Second answer")]]
