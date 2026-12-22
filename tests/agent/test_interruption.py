@@ -51,6 +51,7 @@ def test_interrupt_preserves_partial_batch_without_retry(launch, tmp_path, monke
     def tool(self, args, number):
         started.append(number)
         if number == 1:
+            self.tool_status = "ok"
             return "First finished."
         raise KeyboardInterrupt
 
