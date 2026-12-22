@@ -344,9 +344,13 @@ def test_mlld_outcomes_pair_transcript_and_record(launch, tmp_path, monkeypatch)
             ({"error": "bad arguments"}, None, None, "bad arguments"),
             ({"skip": "redirected"}, None, None, "Not started: the user redirected this batch."),
         ]:
-            item, failed = history.result({"call_id": "id", **call}, status, text, marks)
+            item, event = history.result({"call_id": "id", **call}, status, text, marks)
             assert item == {"type": "function_call_output", "call_id": "id", "output": expected}
-            assert failed is (status != "ok")
+            failed = status != "ok"
+            if "skip" in call:
+                assert event == {"kind": "skipped", "reason": call["skip"]}
+            else:
+                assert event == {"kind": "outcome", "id": "id", "output": expected, "failed": failed}
             record, = writes.pop()
             assert record["labels"] == [".custom", ".untrusted", ".influenced"]
             assert record["error" if failed else "value"] == item["output"]
@@ -370,8 +374,8 @@ def test_reused_protected_id_never_sends_text_to_outcome_planner(launch, tmp_pat
             ({}, "ok", {}),
             ({"error": "private marker"}, None, {}),
         ]:
-            item, failed = history.result({"call_id": "id", **call}, status, "private marker", security)
-            assert item["output"] == "[withheld: secret]" and failed is (status != "ok")
+            item, event = history.result({"call_id": "id", **call}, status, "private marker", security)
+            assert item["output"] == "[withheld: secret]" and event["failed"] is (status != "ok")
 
 
 def test_mlld_tool_output_parity(launch, tmp_path, monkeypatch):

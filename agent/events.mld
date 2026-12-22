@@ -1,0 +1,32 @@
+import { @summaries } from "./transcript.mld"
+
+>> Replay has one assistant row; live final answers belong to the input boundary, not commentary.
+exe @assistantEvents(output, kind, text) = [
+  let @steps = for @note in @summaries(@output) => { kind: "summary", text: @note }
+  if @text == null [ => @steps ]
+  => [...@steps, { kind: @kind, text: @text }]
+]
+
+exe @replayAssistant(output) = [
+  let @messages = @output.filter(@item.type == "message" && @item.role == "assistant")
+  let @parts = @messages.map(@item.content).flat()
+  let @texts = for @part in @parts if @part.isString() || @part.type == "output_text" || @part.type == "text" [
+    => @part.isString() ? @part : @part.text
+  ]
+  => @assistantEvents(@output, "assistant", @texts.length ? @texts.join("") : null)
+]
+
+exe @scriptEvent(id, args, withheld, live) = [
+  >> Rejected calls have no validated script. Never fall back to the assistant's raw arguments.
+  if !@withheld && !@args.source.isString() [ => null ]
+  let @name = @withheld || (@live && @args.description == "") ? null : @args.description
+  let @source = @withheld ? "[source withheld]" : @args.source
+  => { kind: "script", id: @id, title: @name ?? "Run mlld script", source: @source }
+]
+
+exe @resultEvent(id, failed, text, skip) = [
+  if @skip != null [ => { kind: "skipped", reason: @skip } ]
+  => { kind: "outcome", id: @id, failed: @failed, output: @text ?? "[result unavailable]" }
+]
+
+export { @assistantEvents, @replayAssistant, @scriptEvent, @resultEvent }

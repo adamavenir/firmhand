@@ -1,3 +1,4 @@
+import { @resultEvent } from "./events.mld"
 import { @resultRecord } from "./recording.mld"
 
 >> The host bounds each window by the configured character budget. Python counts Unicode code points,
@@ -51,7 +52,8 @@ exe @outcome(id, skip, error, status, output, security, withheld) = [
   let @extra = @flags.filter(!@labels.includes(@item))
   let @item = { type: "function_call_output", call_id: @id, output: @text }
   let @records = @resultRecord(@id, [...@labels, ...@extra], @failed, @text)
-  => { item: @item, failed: @failed, records: @records }
+  let @event = @resultEvent(@id, @failed, @text, @skip)
+  => { item: @item, failed: @failed, records: @records, event: @event }
 ]
 
 export { @result, @outcome }

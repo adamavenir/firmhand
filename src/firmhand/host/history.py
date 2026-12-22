@@ -103,7 +103,7 @@ class History:
                 or not isinstance(plan["records"][0], dict) or plan["records"][0].get("toolUseId") != key):
             raise HistoryError("Invalid tool outcome")
         self.record(plan["records"])
-        return item, plan["failed"]
+        return item, plan["event"]
 
     def redact(self, items):
         # An external edit can restore the original text of a previously withheld call.
@@ -179,7 +179,7 @@ class History:
             raise HistoryError("Missing or invalid session tape")
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         # Pin imports to the installation, not a namesake file beside the tape.
-        for module in ("transcript.mld", "titles.mld", "usage.mld"):
+        for module in ("transcript.mld", "titles.mld", "usage.mld", "events.mld"):
             script = script.replace(f'"./{module}"', json.dumps(str(project() / module)))
         result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
                               payload={"session": self.session, "turn": turn, "branch": branch,

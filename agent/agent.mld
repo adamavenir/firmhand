@@ -1,3 +1,4 @@
+import { @scriptEvent } from "./events.mld"
 import { @bootstrap } from "./bootstrap.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest } from "./providers/openai.mld"
@@ -39,7 +40,8 @@ exe @dispatch(turn, calls, timeout) = [
     let @action = @skip != null ? { skip: @skip } : @prepareTool(@call, @timeout)
     let @intent = { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action }
     let @records = @skip == null ? @callRecord(@intent) : []
-    @bridge.set({ dispatch: { ...@intent, records: @records } })
+    let @display = @scriptEvent(@call.call_id, @action.args, false, true)
+    @bridge.set({ dispatch: { ...@intent, records: @records, "display"?: @display } })
     let @next = @receipt()
     if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
     continue { receipt: @next, items: [...@previous.items, @next.item] }

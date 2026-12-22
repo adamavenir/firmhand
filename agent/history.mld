@@ -1,4 +1,5 @@
-import { @summaries, @userItem } from "./transcript.mld"
+import { @replayAssistant, @scriptEvent, @resultEvent } from "./events.mld"
+import { @userItem } from "./transcript.mld"
 import { @branchTitle } from "./titles.mld"
 import { @rounded } from "./usage.mld"
 >> Rebuild a committed working context. Never execute recorded tools or trust edits as host events.
@@ -165,31 +166,14 @@ exe @display(event, replies, next) = [
     }
   ]
   if @event.type == "assistant_turn" [
-    let @output = @items(@event, @replies, null)
-    let @messages = @output.filter(@item.type == "message" && @item.role == "assistant")
-    let @parts = @messages.map(@item.content).flat()
-    let @texts = for @part in @parts if @part.isString() || @part.type == "output_text" || @part.type == "text" [
-      => @part.isString() ? @part : @part.text
-    ]
-    let @steps = for @text in @summaries(@output) => { kind: "summary", text: @text }
-    let @answer = @texts.length ? [{ kind: "assistant", text: @texts.join("") }] : []
-    => [...@steps, ...@answer]
+    => @replayAssistant(@items(@event, @replies, null))
   ]
   if @event.type == "tool_call" [
-    if @entry.args_withheld [
-      => { kind: "script", id: @entry.tool_use_id, title: "Run mlld script", source: "[source withheld]" }
-    ]
-    >> Rejected calls have no validated script. Never use the assistant's raw arguments as a fallback.
-    if !@entry.args.source.isString() [ => null ]
-    let @title = @entry.args.description ?? "Run mlld script"
-    => { kind: "script", id: @entry.tool_use_id, title: @title, source: @entry.args.source }
+    => @scriptEvent(@entry.tool_use_id, @entry.args, @entry.args_withheld, false)
   ]
   if @event.type == "tool_result" || @event.type == "tool_failed" [
     let @result = @items(@event, [], null)
-    => {
-      kind: "outcome", id: @entry.tool_use_id, failed: @event.type == "tool_failed",
-      output: @result[0].output ?? "[result unavailable]"
-    }
+    => @resultEvent(@entry.tool_use_id, @event.type == "tool_failed", @result[0].output, null)
   ]
   if @event.type == "firmhand.context" [
     >> Recovery can also replace the working prefix. Only an adopted edit generates this harness note.

@@ -343,11 +343,11 @@ class Driver:
             self.host.meta["tool_calls"] += 1
         if "args" in call:
             args = call["args"]
-            title = args.get("description") or "Run mlld script"
+            event = call["display"]
             if self.host.observer:
-                self.host.observe("script", id=self.tool_id, title=title, source=args["source"])
+                self.host.observe(**event)
             else:
-                print(title, file=sys.stderr)
+                print(event["title"], file=sys.stderr)
             try:
                 self.executing = True
                 if self.interrupted:
@@ -359,11 +359,8 @@ class Driver:
                 self.tool_status = "interrupted"
             finally:
                 self.executing = False
-        item, failed = self.history.result(call, self.tool_status, output, self.tool_security)
-        if "skip" in call:
-            self.host.observe("skipped", reason=call["skip"])
-        elif self.host.observer:
-            self.host.observe("outcome", id=self.tool_id, failed=failed, output=item["output"])
+        item, event = self.history.result(call, self.tool_status, output, self.tool_security)
+        self.host.observe(**event)
         return item
 
     def begin(self, batch):
@@ -385,10 +382,8 @@ class Driver:
         if self.diagnostic:
             self.host.observe("diagnostic", **batch["events"])
         self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
-        for text in batch.get("summaries", []):
-            self.host.observe("summary", text=text)
-        if batch["disposition"] == "commentary":
-            self.host.observe("commentary", text=entry["text"])
+        for event in batch["display"]:
+            self.host.observe(**event)
         reply = batch["reply"]
         self.host.items.extend(reply["output"])
         if reply["status"] == "incomplete":
