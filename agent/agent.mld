@@ -1,3 +1,4 @@
+import { @bootstrap } from "./bootstrap.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
@@ -97,7 +98,7 @@ exe @auxiliary(reply) = [
   => { status: "done", answer: @text }
 ]
 
-const @start = @input.sdk
+const @start = @bootstrap(@input.sdk, @input.cli)
 const @cfg = @settings(@start.options, @start.prices, @start.host)
 const @result = loop(endless) [
   >> Turn and usage are session-wide. The turn limit and login retry belong to one user prompt.
@@ -128,6 +129,7 @@ const @result = loop(endless) [
     done { status: "refresh", checkpoint: @saved }
   ]
   let @failed = @reply.status != "completed" && @reply.status != "incomplete"
+  if @failed && @start.standalone => done @reply
   let @fix = @failed && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
   if @fix && @fix.turn == @turn && @fix.changed == true [
     continue { ...@prior, items: @fix.items }
@@ -143,6 +145,16 @@ const @result = loop(endless) [
   let @response = @responsePlan(@reply, @cfg, @prior.totals, @balance, @start.request, @prior.blanks)
   let @selection = { model: @cfg.model, effort: @cfg.effort }
   let @batch = { ...@response.batch, turn: @turn, selection: @selection }
+  >> Never execute a workspace script or ask for a checkpoint without the isolated host.
+  if @start.standalone [
+    let @status = match [
+      @batch.disposition == "final" => "done"
+      @batch.disposition == "refused" => "refused"
+      @batch.pending => "requires_workspace"
+      * => "incomplete"
+    ]
+    done { status: @status, answer: @batch.entry.text, usage: @batch.usage, balance: @batch.balance }
+  ]
   @bridge.set({ batch: @batch })
   if @batch.disposition == "refused" => done { status: "refused" }
   let @results = @dispatch(@turn, @response.calls, @start.host.timeout)

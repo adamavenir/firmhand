@@ -389,3 +389,15 @@ channel. Native `@http` returns a buffered response; replacing the Python stream
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
+## Direct single-request mode
+
+With mlld alone, run `mlld agent/agent.mld --task "Explain recursion" --config /absolute/path/to/direct.json`.
+Supply a trusted JSON file with `{"auth":"api_key"}` for OpenAI Responses (`OPENAI_API_KEY`, official endpoint
+only), or `{"auth":"none","api_base":"https://example.org/v1"}` for an unkeyed Responses server. The interpreter's
+private-host policy still applies. This does not load Firmhand accounts, project instructions or session files.
+
+The same loop returns JSON with `status`, `answer`, `usage` and `balance` for a completed reply. Check `status`:
+`requires_workspace` means a tool was requested but **not** executed. Use `firmhand -p` for workspace execution,
+retries, editable context and durable sessions. Standalone execution must not inherit model script access to
+provider credentials or rely on script-recorded history until [mlld #719](https://github.com/mlld-lang/mlld/pull/719)
+provides the isolation and recording guarantees needed here.

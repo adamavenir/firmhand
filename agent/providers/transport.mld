@@ -3,6 +3,8 @@ import { @chatBody, @assembleChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
 import { @body, @assemble, @failure } from "./openai.mld"
 
+secret @directKey = { from: "env:OPENAI_API_KEY", as: "OPENAI_API_KEY", for: ["api.openai.com"] }
+
 secret @api = { from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"] }
 
 secret @anthropicKey = {
@@ -13,6 +15,7 @@ exe @send(cfg, url, options) = [
   if @cfg.provider == "anthropic" [
     => @http.request(@url, @options) using secret:anthropicKey with { timeout: 300000 }
   ]
+  if @cfg.directKey [ => @http.request(@url, @options) using secret:directKey with { timeout: 300000 } ]
   if !@cfg.keyed [ => @http.request(@url, @options) with { timeout: 300000 } ]
   => @http.request(@url, @options) using secret:api with { timeout: 300000 }
 ]
