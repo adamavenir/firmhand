@@ -19,7 +19,7 @@ exe @receipt() = match ask "Workspace receipt" [
   "Ready" => @bridge.receipt
 ]
 
-exe @dispatch(turn, calls) = [
+exe @dispatch(turn, calls, timeout) = [
   if !@calls.length [ => [] ]
   let @first = @receipt()
   let @results = loop(endless) [
@@ -34,7 +34,7 @@ exe @dispatch(turn, calls) = [
       @gate.redirected => "redirected"
       * => null
     ]
-    let @action = @skip != null ? { skip: @skip } : @prepareTool(@call)
+    let @action = @skip != null ? { skip: @skip } : @prepareTool(@call, @timeout)
     @bridge.set({ dispatch: { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action } })
     let @next = @receipt()
     if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
@@ -132,7 +132,7 @@ const @result = loop(endless) [
   let @batch = { ...@response.batch, turn: @turn, selection: @selection }
   @bridge.set({ batch: @batch })
   if @batch.disposition == "refused" => done { status: "refused" }
-  let @results = @dispatch(@turn, @response.calls)
+  let @results = @dispatch(@turn, @response.calls, @start.host.timeout)
   let @empty = @batch.disposition == "empty"
   let @more = @batch.more
   if @empty && !@more => done { status: "empty" }

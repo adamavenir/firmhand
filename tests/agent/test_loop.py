@@ -312,3 +312,23 @@ def test_documentation_discovery(launch):
     result, = (item for item in server.requests[1]["input"] if item["type"] == "function_call_output")
     assert "mlld howto" in result["output"]
     assert "[exit 0," in result["output"]
+
+
+@pytest.mark.parametrize("timeout,reason", [(99999, "timeout_s must be between"), (12, "blocked by hook: refused")])
+def test_pre_dispatch_failure_is_not_recorded_as_success(launch, tmp_path, monkeypatch, timeout, reason):
+    server, _ = launch
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps({"bash_timeout_s": timeout}))
+    server.script = [[fakes.call("mlld", 1, source="show 42")], [fakes.say("Done")]]
+    hook = Mock(return_value="refused")
+    monkeypatch.setattr(run.hooks, "attach", lambda h, *_: setattr(h, "pre_bash_hook", hook))
+    dispatch = Mock(side_effect=AssertionError("script ran"))
+    monkeypatch.setattr(run.Driver, "dispatch", dispatch)
+    assert run.main() == 0
+    dispatch.assert_not_called()
+    assert hook.call_count == (timeout == 12)
+    directory, = (home / "sessions").iterdir()
+    failed, = [e for e in history_events(directory) if e["type"] == "tool_failed"]
+    assert reason in failed["payload"]["error"]
+    assert any(i.get("output") == failed["payload"]["error"] for i in server.requests[1]["input"])

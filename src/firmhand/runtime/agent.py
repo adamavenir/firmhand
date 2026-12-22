@@ -947,20 +947,27 @@ class SessionHost:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
 
     def execute_script(self, args: dict[str, Any], k: int, dispatch: Callable,
-                       render: Callable | None = None) -> str:
+                       render: Callable | None = None, *, seconds: int | None = None,
+                       blocked: Callable | None = None) -> str:
         gate = self.tools_gate
         while gate is not None and not gate.wait(0.2):   # no script before the snapshot it could be undone to
             self._check_cancel()
         cmd = str(args.get("source") or "")
-        raw_timeout = args.get("timeout_s") if args.get("timeout_s") is not None else (
-            self.cfg.get("bash_timeout_s") or 120)
-        try:
-            timeout = int(float(raw_timeout))
-        except (TypeError, ValueError):
-            return (f"{TOOL}: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; "
-                    "the script was not run")
-        if timeout < 1 or timeout > 86400:
-            return f"{TOOL}: timeout_s must be between 1 and 86400 seconds, got {timeout}; the script was not run"
+        if seconds is not None:
+            if type(seconds) is not int or not 1 <= seconds <= 86400:
+                raise ValueError("Invalid workspace timeout")
+            timeout = seconds
+        else:
+            raw_timeout = args.get("timeout_s") if args.get("timeout_s") is not None else (
+                self.cfg.get("bash_timeout_s") or 120)
+            try:
+                timeout = int(float(raw_timeout))
+            except (TypeError, ValueError):
+                return (f"{TOOL}: timeout_s must be a number of seconds, got {json.dumps(raw_timeout)[:200]}; "
+                        "the script was not run")
+            if timeout < 1 or timeout > 86400:
+                return (f"{TOOL}: timeout_s must be between 1 and 86400 seconds, got {timeout}; "
+                        "the script was not run")
         cwd = self.cfg.get("workdir") or "/app"
         Path(cwd).mkdir(parents=True, exist_ok=True)
         outfile = self.out_path(k)
@@ -969,9 +976,9 @@ class SessionHost:
         env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
         env["FIRMHAND_SESSION"] = str(self.h)
         if self.pre_bash_hook:
-            blocked = self.pre_bash_hook(cmd)
-            if blocked:
-                return f"{TOOL}: blocked by hook: {blocked}"
+            reason = self.pre_bash_hook(cmd)
+            if reason:
+                return blocked(reason) if blocked else f"{TOOL}: blocked by hook: {reason}"
         t1 = now()
         live = self._live_server(cwd, env)
         with open(outfile, "wb") as f:

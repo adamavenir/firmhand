@@ -44,7 +44,7 @@ exe @timeoutError(value) = [
   => null
 ]
 
-exe @prepareTool(call) = [
+exe @prepareTool(call, fallback) = [
   let @name = @call.name ?? "None"
   let @raw = @call.arguments
   let @invalid = { error: `${@name}: arguments are not valid JSON` }
@@ -59,9 +59,10 @@ exe @prepareTool(call) = [
     let @received = @raw.slice(0, 500)
     => { error: `mlld: missing or invalid argument(s) source; nothing was run. Received: ${@received}` }
   ]
-  let @error = @timeoutError(@args.timeout_s)
+  let @value = @args.timeout_s ?? (@fallback ? @fallback : 120)
+  let @error = @timeoutError(@value)
   if @error [ => { error: @error } ]
-  => { args: @args }
+  => { args: @args, timeout: @value - (@value % 1) }
 ]
 
 export { @mlldTool, @prepareTool }

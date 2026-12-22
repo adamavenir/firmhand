@@ -243,7 +243,12 @@ class Driver:
         self.host.cfg["provider"] = providers.RESPONSES
 
     def tool_mlld(self, args, number):
-        return self.host.execute_script(args, number, self.dispatch, self.render_result)
+        return self.host.execute_script(args, number, self.dispatch, self.render_result,
+                                        seconds=self.tool_timeout, blocked=self.blocked)
+
+    def blocked(self, reason):
+        self.tool_status = "blocked"
+        return reason
 
     def render_result(self, text, limit, path, rc, duration, timeout, security):
         return self.history.tool_output(self.tool_id, text, limit, path, rc, duration, timeout, security)
@@ -318,7 +323,7 @@ class Driver:
                 self.executing = True
                 if self.interrupted:
                     raise KeyboardInterrupt
-                self.tool_status = "ok"
+                self.tool_timeout = call["timeout"]
                 output = self.tool_mlld(args, call["number"])
             except KeyboardInterrupt:
                 self.interrupted = True
@@ -417,6 +422,7 @@ class Driver:
                        "long_above": agent.LONG_CONTEXT_ABOVE},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user, "prompt": self.host.prompt,
                      "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
+                     "timeout": self.host.cfg.get("bash_timeout_s"),
                      "connection": self.link.inputs() if self.link else {}},
         }
 
