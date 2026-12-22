@@ -103,6 +103,15 @@ exe @auxiliary(reply) = [
   => { status: "done", answer: @text }
 ]
 
+>> The host restarts with its saved transcript and a new environment, never with a credential in SDK state.
+exe @renew(prior) = [
+  let @saved = {
+    turn: @prior.turn ?? 0, totals: @prior.totals, blanks: @prior.blanks,
+    retries: @prior.retries, turns: @prior.turns ?? 0, refreshed: true
+  }
+  => { status: "refresh", checkpoint: @saved }
+]
+
 const @start = @bootstrap(@input.sdk, @input.cli)
 const @cfg = @settings(@start.options, @start.prices, @start.host)
 const @result = loop(endless) [
@@ -114,6 +123,12 @@ const @result = loop(endless) [
   let @balance = @prior.balance ?? @start.balance
   if @cfg.max_turns && @spent >= @cfg.max_turns => done { status: "stopped_max_turns" }
   if @cfg.max_cost_usd && @balance.cost_usd >= @cfg.max_cost_usd => done { status: "stopped_max_cost" }
+  >> A persistent chat or slow tool can outlive the access token acquired when this process started.
+  let @canRenew = !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
+  if @canRenew && @start.refresh_at != null [
+    let @clock = @now.parseTime()
+    if @clock.seconds >= @start.refresh_at => done @renew(@prior)
+  ]
   let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
   let @options = { ...@cfg, no_options: @prior.no_options }
   let @reply = match [
@@ -125,14 +140,7 @@ const @result = loop(endless) [
   if @reply.status == "unsupported_options" && !@prior.no_options [
     continue { ...@prior, no_options: true }
   ]
-  >> A credential lives only in the driver environment. Resume the rejected request in a fresh process once.
-  if !@cfg.provider && @reply.http == 401 && !@prior.refreshed [
-    let @saved = {
-      turn: @turn - 1, totals: @prior.totals, blanks: @prior.blanks,
-      retries: @prior.retries, turns: @spent, refreshed: true
-    }
-    done { status: "refresh", checkpoint: @saved }
-  ]
+  if @canRenew && (@reply.http == 401 || @reply.status == "login_rejected") => done @renew(@prior)
   let @failed = @reply.status != "completed" && @reply.status != "incomplete"
   if @failed && @start.standalone => done @reply
   let @fix = @failed && @reply.repair ? @tryRepair(@turn, @reply.repair) : null

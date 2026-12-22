@@ -498,7 +498,7 @@ class Driver:
         attach_images(ack, [message])
         return ack, {"text": message.text}
 
-    def drive(self, live, checkpoint):
+    def drive(self, live, checkpoint, *, refresh_at=None):
         deadline = time.monotonic() + 3600
 
         def check_timeout(done, _):
@@ -630,6 +630,8 @@ class Driver:
         balance = {key: self.host.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
         payload = {**self.settings_inputs(), "previous": self.previous, "items": self.transcript(),
                    "checkpoint": checkpoint, "balance": balance, "request": self.host._req}
+        if refresh_at is not None:
+            payload["refresh_at"] = refresh_at
         if self.auxiliary is not None:
             payload["text"] = self.auxiliary
         check_timeout(None, None)
@@ -656,7 +658,7 @@ class Driver:
             raise Stop("The conversation no longer fits the context window.")
         if result["status"] == "rate_limit":
             raise Stop(f"{provider} rate limit reached. Try again later.")
-        if result.get("http") == 401 and provider == "ChatGPT":
+        if provider == "ChatGPT" and (result.get("http") == 401 or result["status"] == "login_rejected"):
             raise Stop("ChatGPT rejected the login. Run `firmhand login`.")
         # Provider modules reduce untrusted errors to a fixed vocabulary before crossing the bridge.
         code = result.get("code")
@@ -741,8 +743,11 @@ class Driver:
     def check_login(self):
         if self.link:
             return self.link.check()
-        if self.store.load().get("active") != self.account or not self.store.has_login():
+        snapshot = self.store.load()
+        if snapshot.get("active") != self.account or not self.store.has_login():
             raise Stop("ChatGPT login changed during the session; stopped before sending.")
+
+        return snapshot.get("accounts", {}).get(self.account, {})
 
     def run_driver(self):
         # Never add the credential to os.environ, the workspace process or the RPC.
@@ -758,14 +763,15 @@ class Driver:
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(root), env, os.devnull)) as live:
                     result = self.drive(live, None)
             return "done", self.answer(result, self.link.provider, allow_empty=self.auxiliary is not None)
-        checkpoint = None
+        checkpoint = access = None
         try:
             while True:
-                self.check_login()
-                if checkpoint is None:
-                    access = self.store.access_token()
-                else:
+                current = self.check_login()
+                # Reuse a replacement already issued to another session rather than rotating it again.
+                if checkpoint is not None and current.get("access_token") == access:
                     access = self.store.access_token(force_refresh=True)
+                else:
+                    access = self.store.access_token()
                 # Check both fields in one snapshot, even if the active account changed twice during refresh.
                 current = self.store.load()
                 active = current.get("accounts", {}).get(self.account, {})
@@ -773,7 +779,9 @@ class Driver:
                     raise Stop("ChatGPT login changed during the session; stopped before sending.")
                 env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": access}
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(project()), env, os.devnull)) as live:
-                    result = self.drive(live, checkpoint)
+                    expiry = active.get("expires_at")
+                    deadline = float(expiry) - auth.REFRESH_MARGIN_S if expiry else None
+                    result = self.drive(live, checkpoint, refresh_at=deadline)
                 if result["status"] != "refresh":
                     return "done", self.answer(result, allow_empty=self.auxiliary is not None)
                 checkpoint = result["checkpoint"]

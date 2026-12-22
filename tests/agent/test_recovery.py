@@ -408,7 +408,8 @@ def test_transient_retry_limits(launch, tmp_path, monkeypatch, case, expected):
     assert "HTTP 503" in meta["finish_summary"] and meta["model_calls"] == meta["turn"] == 0
 
 
-def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
+@pytest.mark.parametrize("status, code", [(401, "expired"), (400, "token_expired")])
+def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch, status, code):
     server, store = launch
     original = fakes.send_sse
     execute = Mock(return_value="tool result")
@@ -416,7 +417,7 @@ def test_refresh_retries_only_rejected_request(launch, tmp_path, monkeypatch):
 
     def send(handler, events):
         if len(server.requests) == 2:
-            return fakes.send_json(handler, 401, {"error": {"code": "expired"}})
+            return fakes.send_json(handler, status, {"error": {"code": code}})
         original(handler, events)
 
     monkeypatch.setattr(fakes, "send_sse", send)
@@ -489,3 +490,51 @@ def test_long_tool_chain_has_no_implicit_request_cap(launch, tmp_path, monkeypat
     assert len(server.requests) == fakes.meta(directory)["model_calls"] == 22
     assert tool.call_count == 21
     assert fakes.meta(directory)["finish_summary"] == "Finished."
+
+
+def test_refresh_before_request_reaches_expiry_margin(launch):
+    server, store = launch
+    issue = store.access_token.side_effect
+
+    def expiring(**kwargs):
+        value = issue(**kwargs)
+        if not kwargs:
+            account = store.load.return_value["accounts"]["original"]
+            account["expires_at"] = time.time() + run.auth.REFRESH_MARGIN_S - 1
+        return value
+
+    store.access_token.side_effect = expiring
+    server.script = [[fakes.say("OK")]]
+    assert run.main() == 0
+    assert len(server.requests) == 1 and store.access_token.call_count == 2
+    store.access_token.assert_called_with(force_refresh=True)
+
+
+@pytest.mark.parametrize("code, attempts", [("invalid_request_error", 1), ("invalid_token", 2)])
+def test_bad_request_refresh_is_specific_and_bounded(launch, monkeypatch, code, attempts):
+    server, store = launch
+
+    def reject(handler, events):
+        error = {"code": code, "message": "request quoted token_expired"}
+        return fakes.send_json(handler, 400, {"error": error})
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    assert run.main() == 1
+    assert len(server.requests) == store.access_token.call_count == attempts
+
+
+def test_refresh_reuses_concurrent_login_rotation(launch, monkeypatch):
+    server, store = launch
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) == 1:
+            store.access_token.side_effect()
+            return fakes.send_json(handler, 401, {})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    server.script = [[], [fakes.say("OK")]]
+    assert run.main() == 0
+    assert store.access_token.call_count == 2
+    store.access_token.assert_called_with()

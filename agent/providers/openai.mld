@@ -52,6 +52,15 @@ exe @rejection(http, code, error) = [
   => { edit: @edit ? true : false, images: @image ? true : false, http: @http }
 ]
 
+>> Only an explicit credential error from the pinned subscription endpoint can turn a 400 into a login retry.
+>> Don't treat a validation message quoting the user's input as an authentication failure.
+exe @expired(body) = [
+  let @error = @body.isObject() ? (@body.error ?? @body) : @body
+  let @code = @error.isString() ? @error : (@error.code ?? @error.type)
+  let @codes = ["expired_token", "token_expired", "access_token_expired", "invalid_token"]
+  => @codes.includes(@code)
+]
+
 exe @failure(body, http, advice) = [
   let @error = @body.isObject() ? (@body.error ?? @body) : @body
   let @fields = @error.isObject() ? @error : {}
@@ -237,6 +246,7 @@ exe @complete(cfg, items) = [
   let @end = @now.parseTime()
   if !@sent.ok [ => @transportFailure(@sent.error) ]
   let @r = @sent.value
+  if @r.status == 400 && @expired(@r.body) [ => { status: "login_rejected", http: 400 } ]
   if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @reply = @assemble(@r.body, @cfg.diagnostic)

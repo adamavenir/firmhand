@@ -353,8 +353,10 @@ HTTP status and recognized protocol codes, never arbitrary error bodies.
 
 A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
-On HTTP 401, mlld can request one credential refresh per prompt. The host checks for an account change,
-refreshes the login and starts a fresh driver with the saved transcript, token totals and retry counters.
+Before a ChatGPT request enters the five-minute expiry margin, or on HTTP 401 or an explicit invalid/expired
+access token code on HTTP 400, mlld can request one credential refresh per prompt. Other 400s do not rotate
+credentials. The host checks for an account change, reuses an already rotated login or refreshes it, and starts
+a fresh driver with the saved transcript, token totals and retry counters.
 This does not rerun completed tools. There is no automatic compaction.
 
 When a provider rejects a pending transcript edit, mlld can retry with the unedited context, keeping completed
