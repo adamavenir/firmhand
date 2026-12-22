@@ -2,22 +2,26 @@ import { @catalog } from "./catalog.mld"
 import { @resolveModel } from "./settings.mld"
 import { @submission } from "./recording.mld"
 
+import { @HOME } from @input
+
 >> Direct invocation is opt-in: no discovery of account state or implicit change in billing.
 exe @direct(args) = [
-  if !@args.task.isString() || !@args.task.trim().length || !@args.config.isString() [
-    bail "Supply --task TEXT and --config PATH for a standalone request"
-  ]
-  let @file = @args.config
-  if !@file.endsWith(".json") || @file.includes("://") [ bail "Expected a local JSON configuration" ]
+  if !@args.task.isString() || !@args.task.trim().length [ bail "Supply --task TEXT" ]
+  let @file = @args.config ?? `${@HOME}/.firmhand/direct.json`
+  if !@file.isString() || !@file.endsWith(".json") || @file.includes("://") [ bail "Expected a local JSON config" ]
+  if !@fileExists(@file) [ bail "Supply --config PATH or create ~/.firmhand/direct.json" ]
   let @config = <@file>
   let @provider = @config.provider ?? "openai-responses"
-  if @provider != "openai-responses" [ bail "Standalone requests require openai-responses" ]
+  let @supported = ["openai-responses", "openai-chat", "anthropic"]
+  if !@supported.includes(@provider) [ bail "Unsupported standalone provider" ]
   let @keyed = @config.auth == "api_key"
-  let @official = @catalog.defaults.api_base
+  let @claude = @provider == "anthropic"
+  let @official = @claude ? "https://api.anthropic.com" : @catalog.defaults.api_base
+  let @variable = @claude ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"
   let @url = @config.api_base ?? @official
   let @base = @url.replace(/[\x2f]+$/, "")
-  if @keyed && (@base != @official || (@config.api_key_env ?? "OPENAI_API_KEY") != "OPENAI_API_KEY") [
-    bail "Standalone API keys require the official endpoint and OPENAI_API_KEY"
+  if @keyed && (@base != @official || (@config.api_key_env ?? @variable) != @variable) [
+    bail "Standalone API keys require the official endpoint and provider key variable"
   ]
   if !@keyed && (@config.auth != "none" || !@config.api_base) [
     bail "Set auth to api_key or explicitly configure an unauthenticated endpoint"
@@ -25,16 +29,20 @@ exe @direct(args) = [
   if !@base.match(/^https:\x2f\x2f[a-zA-Z0-9.-]+(:[0-9]+)?(\x2f[^?#\s]*)?$/) &&
      !@base.match(/^http:\x2f\x2f(localhost|127\.0\.0\.1)(:[0-9]+)?(\x2f[^?#\s]*)?$/) [ bail "Invalid API endpoint" ]
   let @hostname = @base.split("/").at(2).split(":").at(0).toLowerCase()
-  let @model = @config.model ?? @catalog.models[@provider]
+  let @model = @args.model ?? @config.model ?? @catalog.models[@provider]
+  if !@model.isString() || !@model.length || @model.match(/\s/) [ bail "Supply a model ID without spaces" ]
   let @values = { ...@catalog.defaults, ...@config, model: @model }
   let @options = @values.model_options ?? {}
   let @selection = @resolveModel({
     model: @model, provider: @provider, host: @hostname, cache: {}, defaults: @values,
-    enabled: @options.mx.keys.length > 0, selected: @options[@model] ?? {}, effort: @values.reasoning_effort
+    requested: @args.effort, enabled: @options.mx.keys.length > 0, selected: @options[@model] ?? {},
+    effort: @values.reasoning_effort
   })
+  if @selection.error [ bail @selection.error ]
   let @resolved = { ...@values, ...@selection.parameters }
   let @connection = {
     provider: @provider, base: @base, hostname: @hostname, directKey: @keyed, stream: @resolved.stream,
+    send_reasoning: @resolved.send_reasoning,
     max_output_tokens: @resolved.max_output_tokens, request_extra: @resolved.request_extra
   }
   let @promptText = <./prompt.md>

@@ -5,6 +5,10 @@ import { @body, @assemble, @failure } from "./openai.mld"
 
 secret @directKey = { from: "env:OPENAI_API_KEY", as: "OPENAI_API_KEY", for: ["api.openai.com"] }
 
+secret @directClaude = {
+  from: "env:ANTHROPIC_API_KEY", as: "ANTHROPIC_API_KEY", for: ["api.anthropic.com"], auth_header: "x-api-key"
+}
+
 secret @api = { from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"] }
 
 secret @anthropicKey = {
@@ -12,7 +16,10 @@ secret @anthropicKey = {
 }
 
 exe @send(cfg, url, options) = [
-  if @cfg.provider == "anthropic" [
+  if @cfg.provider == "anthropic" && @cfg.directKey [
+    => @http.request(@url, @options) using secret:directClaude with { timeout: 300000 }
+  ]
+  if @cfg.provider == "anthropic" && @cfg.keyed [
     => @http.request(@url, @options) using secret:anthropicKey with { timeout: 300000 }
   ]
   if @cfg.directKey [ => @http.request(@url, @options) using secret:directKey with { timeout: 300000 } ]

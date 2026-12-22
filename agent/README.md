@@ -395,9 +395,16 @@ Titles and suggestions use an isolated, tool-free invocation of the native provi
 ## Direct single-request mode
 
 With mlld alone, run `mlld agent/agent.mld --task "Explain recursion" --config /absolute/path/to/direct.json`.
-Supply a trusted JSON file with `{"auth":"api_key"}` for OpenAI Responses (`OPENAI_API_KEY`, official endpoint
-only), or `{"auth":"none","api_base":"https://example.org/v1"}` for an unkeyed Responses server. The interpreter's
-private-host policy still applies. This does not load Firmhand accounts, project instructions or session files.
+Supply a trusted JSON file with `--config`, or create `~/.firmhand/direct.json`. This is deliberately separate
+from subscription settings: direct mode does not read account state or switch to API billing implicitly.
+
+- `{"auth":"api_key"}` uses OpenAI Responses. Add `"provider":"openai-chat"` and a `"model"` for Chat Completions.
+  Both use `OPENAI_API_KEY` and the official OpenAI endpoint only.
+- `{"auth":"api_key","provider":"anthropic"}` uses Messages with `ANTHROPIC_API_KEY` at the official endpoint.
+- `{"auth":"none","api_base":"https://example.org/v1"}` uses an unkeyed endpoint. Set `provider` as above to
+  select its wire format. The interpreter's private-host policy still applies.
+
+`--model` and `--effort` override the file. Direct mode does not load project instructions or session files.
 
 The same loop returns JSON with `status`, `answer`, `usage` and `balance` for a completed reply. Check `status`:
 `requires_workspace` means a tool was requested but **not** executed. Use `firmhand -p` for workspace execution,

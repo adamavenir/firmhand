@@ -1,7 +1,11 @@
 """Run the shipped loop as a file, with neither a live SDK process nor a Python driver."""
+import contextlib
 import json
 import subprocess
 
+import pytest
+
+import fake_providers as fake
 import fakes
 from firmhand.host import driver as run
 
@@ -31,3 +35,33 @@ def test_direct_bootstrap(launch, agent_mlld, tmp_path):
     assert "{transcript_path}" not in body["instructions"] and "transcript.json" in body["instructions"]
     assert json.loads(direct("none").stdout)["status"] == "requires_workspace"
     assert len(server.requests) == 2
+
+def invoke(agent_mlld, home, *options):
+    command = [agent_mlld, str(run.AGENT_DIR / "agent.mld"), "--task", "First question", *options]
+    return subprocess.run(command, capture_output=True, text=True, timeout=30, env={"HOME": str(home)})
+
+
+@pytest.mark.parametrize("provider, path, answer", [
+    ("openai-chat", "/chat/completions", "Chat"), ("anthropic", "/v1/messages", "Messages"),
+])
+def test_direct_provider_selection(launch, agent_mlld, tmp_path, provider, path, answer):
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    config = home / "direct.json"
+    server = (fake.FakeChat([{"content": answer}]) if provider == "openai-chat"
+              else fake.FakeAnthropic([[fake.text(answer)]]))
+    with contextlib.closing(server) as api:
+        module = run.AGENT_DIR / "providers/transport.mld"
+        policy = 'policy @directFixture = { * { http: { private_hosts: ["' + api.url[7:] + '"] } } }\n'
+        module.write_text(policy + module.read_text())
+        options = dict(provider=provider, api_base=api.url, model="custom")
+        config.write_text(json.dumps(dict(options, auth="api_key")))
+        refused = invoke(agent_mlld, tmp_path)
+        assert refused.returncode != 0 and "official endpoint" in refused.stderr and not api.requests
+        config.write_text(json.dumps(dict(options, auth="none")))
+        result = invoke(agent_mlld, tmp_path, "--model", "override", "--effort", "high")
+        assert result.returncode == 0, result.stderr.splitlines()[-1]
+        reply = json.loads(result.stdout)
+        assert reply["status"] == "done" and reply["answer"] == answer, reply
+        assert api.paths == [path] and api.requests[0]["model"] == "override"
+        assert not {"authorization", "x-api-key"}.intersection(api.headers[0])
