@@ -104,6 +104,35 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert sum("Check files" in row for row in rows) == 1
 
 
+def test_live_edit_animates_and_holds_scrollback(launch, monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        client = Terminal(list, provider="ChatGPT")
+        client.window = 10_000
+        usage = dict(turn=1, input_tokens=7800, output_tokens=1, last_context_tokens=7800)
+        client.event("usage", usage)
+        edit = dict(when="mid-turn", before=60, after=20, tokens_before=7800, tokens_after_est=1560)
+        rendered = []
+        monkeypatch.setattr(client.renderer, "context_edit", lambda data: rendered.append("edit"))
+        monkeypatch.setattr(client, "_message", lambda text: rendered.append(text))
+        client.event("transcript_edit", edit)
+        assert client.editor.slam is not None and client.level == pytest.approx(0.156)
+        client.event("commentary", {"text": "next"})
+        assert not rendered
+        client._wait_stage(cut=True)
+        assert rendered == ["edit", "next"]
+        client.event("usage", dict(usage, last_context_tokens=2000))
+        assert client.level == 0.2
+        client.event("transcript_edit", dict(edit, tokens_after_est=2010))
+        client.event("transcript_edit", dict(edit, viewed=[dict(kb=300, w=640, h=480)], tokens_after_est=5000))
+        client.event("transcript_edit", {"turn": 2})
+        assert client.level == 0.5 and client.stage_closed.is_set()
+
+
 def test_tui_failed_first_request_waits_for_new_input(launch, tmp_path, monkeypatch):
     server, _ = launch
     original = fakes.send_sse

@@ -23,7 +23,7 @@ from rich.console import Console, Group
 from rich.table import Table
 from rich.text import Text
 
-from firmhand import __version__, attachments, brand, connections, inputs, mcp, session, style, tui, ui
+from firmhand import __version__, attachments, brand, connections, inputs, mcp, meter, session, style, tui, ui
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
@@ -453,6 +453,9 @@ class Terminal(ui.PasteBuffer):
         self.provider = provider
         self.model, self.usage = "", ""
         self.level = self.window = None
+        self.held = []
+        self.stage_closed = threading.Event()
+        self.stage_closed.set()
         self.cfg = config if config is not None else session.new_config(Path.cwd(), interactive=False)
         if not resuming:
             self.configure(self.cfg["model"], self.cfg.get("reasoning_effort"), self.cfg.get("context_window"))
@@ -902,6 +905,7 @@ class Terminal(ui.PasteBuffer):
         return self
 
     def __exit__(self, *exc):
+        self._wait_stage(cut=True)
         loop = self.app.loop
         if loop and self.app.is_running:
             # The input thread can already be leaving the alternate screen after Ctrl-D.
@@ -1019,6 +1023,7 @@ class Terminal(ui.PasteBuffer):
         self.viewing = True
 
     def prompt(self, answer=None):
+        self._wait_stage(cut=not answer)
         if answer:
             self._message(answer)
         if self.busy:
@@ -1085,6 +1090,7 @@ class Terminal(ui.PasteBuffer):
         return messages
 
     def interrupted(self):
+        self._wait_stage(cut=True)
         self.viewing = False
         if self.steering():
             self.console.print("Pending messages discarded. Send a new message to continue.", style="warn")
@@ -1096,7 +1102,40 @@ class Terminal(ui.PasteBuffer):
         self.renderer.close_turn(Text(clean(error), style="err"))
         self.busy = False
 
+    def _wait_stage(self, *, cut):
+        if not self.stage_closed.is_set():
+            if cut:
+                self.editor.slam = None
+            self.stage_closed.wait(meter.TOTAL / meter.FPS + 1)
+
+    def _release_stage(self):
+        # The animation ticker runs on its own thread. Flush the edit before any later tool or reply.
+        with self.scrollback.lock:
+            held, self.held = self.held, []
+            try:
+                for kind, data in held:
+                    self._render_event(kind, data)
+            finally:
+                self.stage_closed.set()
+
     def event(self, kind, data):
+        with self.scrollback.lock:
+            if kind == "transcript_edit" and self.window and data.get("tokens_after_est") is not None:
+                before = self.level
+                self.level = min(1.0, data["tokens_after_est"] / self.window)
+                if (not self.held and not data.get("viewed") and before is not None
+                        and abs(self.level - before) > 0.005):
+                    self.held.append((kind, data))
+                    self.stage_closed.clear()
+                    self.editor.play_slam(before, self.level, ui.edit_note(data),
+                                          by_model=data.get("when") != "between turns", on_done=self._release_stage)
+                    return
+            if self.held and kind not in ("working", "session", "usage"):
+                self.held.append((kind, data))
+                return
+            self._render_event(kind, data)
+
+    def _render_event(self, kind, data):
         if kind == "working":
             self.working = data
             self.stats.update(data.get("stats", {}))
@@ -1133,8 +1172,10 @@ class Terminal(ui.PasteBuffer):
         elif kind == "notice":
             self.renderer.notice(clean(data["text"]), "warn")
         elif kind == "transcript_edit":
-            turn = f" · turn {data['turn']}" if "turn" in data else ""
-            self.renderer.notice("Working context updated" + turn)
+            if "turn" in data:  # Tape replay has a marker, not live token estimates.
+                self.renderer.notice(f"Working context updated · turn {data['turn']}")
+            else:
+                self.renderer(kind, data)
         else:
             return
         self.app.invalidate()
