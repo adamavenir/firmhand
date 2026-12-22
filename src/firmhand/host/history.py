@@ -8,6 +8,9 @@ from firmhand.runtime import mlldlive
 
 from . import project
 
+# Both verification and replay read the entire tape, even when the current context is small.
+REPLAY_TIMEOUT_S = 300
+
 
 class HistoryError(Exception):
     pass
@@ -22,9 +25,13 @@ class History:
         self.tape = None
         self.withheld = set()
 
-    def request(self, method, **params):
+    def request(self, method, *, timeout_s=30, **params):
         try:
-            frame = self.live.request(method, **params).wait(30)
+            frame = self.live.request(method, **params).wait(timeout_s)
+        except TimeoutError:
+            raise HistoryError(f"Session history request timed out after {timeout_s}s ({method})") from None
+        except ConnectionError:
+            raise HistoryError(f"Lost connection to mlld while accessing session history ({method})") from None
         except OSError:
             raise HistoryError(f"Session history unavailable ({method})") from None
         if "error" in frame:
@@ -173,15 +180,16 @@ class History:
                    account=account_tag, pending=pending, rollback=None if rollback is None else self.redact(rollback))
 
     def replay(self, script, turn, *, branch=None, title=None, recover=False, timeline=False):
-        checked = self.request("tape:verify", name="history", host="firmhand", session=self.session,
-                               basePath=str(self.directory))
+        checked = self.request("tape:verify", timeout_s=REPLAY_TIMEOUT_S, name="history", host="firmhand",
+                               session=self.session, basePath=str(self.directory))
         if not checked.get("verified") or not checked.get("files"):
             raise HistoryError("Missing or invalid session tape")
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         # Pin imports to the installation, not a namesake file beside the tape.
         for module in ("transcript.mld", "titles.mld", "usage.mld", "events.mld"):
             script = script.replace(f'"./{module}"', json.dumps(str(project() / module)))
-        result = self.request("process", script=script, filePath=str(self.directory / "history.mld"),
+        result = self.request("process", timeout_s=REPLAY_TIMEOUT_S, script=script,
+                              filePath=str(self.directory / "history.mld"),
                               payload={"session": self.session, "turn": turn, "branch": branch,
                                        "recover": recover, "timeline": timeline,
                                        "source": {"id": self.directory.name, "title": title}},

@@ -12,6 +12,36 @@ from firmhand.host import driver as run
 from .support import history_events, replay_screen
 
 
+def test_history_replay_allows_long_reads_but_keeps_routine_timeout(tmp_path):
+    history = run.History("mlld", tmp_path)
+    verify, replay, call = Mock(), Mock(), Mock()
+    verify.wait.return_value = {"result": {"verified": True, "files": ["history"]}}
+    replay.wait.return_value = {"result": {"output": '{"turn": 307}'}}
+    call.wait.return_value = {"result": {}}
+    history.live.request = Mock(side_effect=[verify, replay, call])
+
+    assert history.replay("", None, recover=True, timeline=True) == {"turn": 307}
+    history.request("call")
+    verify.wait.assert_called_once_with(300)
+    replay.wait.assert_called_once_with(300)
+    call.wait.assert_called_once_with(30)
+    assert all("timeout_s" not in request.kwargs for request in history.live.request.call_args_list)
+
+
+@pytest.mark.parametrize("error, message", [
+    (TimeoutError, "Session history request timed out after 300s (process)"),
+    (ConnectionError, "Lost connection to mlld while accessing session history (process)"),
+    (OSError, "Session history unavailable (process)"),
+])
+def test_history_request_reports_failure_without_rpc_details(tmp_path, error, message):
+    history = run.History("mlld", tmp_path)
+    history.live.request = Mock()
+    history.live.request.return_value.wait.side_effect = error("private details")
+    with pytest.raises(run.HistoryError) as exc:
+        history.request("process", timeout_s=300)
+    assert str(exc.value) == message
+
+
 def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monkeypatch):
     server, _ = launch
     original = fakes.send_sse
