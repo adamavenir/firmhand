@@ -48,4 +48,4 @@ exe @account(previous, tokens, cfg, reply, balance, request) = [
   => { usage: { tokens: @tokens, totals: @totals, cost: @cost }, balance: @next, journal: @journal }
 ]
 
-export { @account }
+export { @account, @rounded }

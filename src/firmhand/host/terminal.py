@@ -839,18 +839,15 @@ class Terminal(ui.PasteBuffer):
             self.console.print("Switch sessions between prompts.", style="dim")
             return
         if command == "/rename":
-            title = session.clip_title(clean(" ".join(args)).strip())
+            title = clean(" ".join(args)).strip()
             if not self.directory:
                 self.console.print("Send a message before naming this chat.", style="dim")
             elif not title:
                 self.console.print("Use /rename TITLE.", style="dim")
             else:
-                try:
-                    session.set_title(self.directory, title)
-                except (OSError, ValueError):
-                    self.console.print("Could not save the session title.", style="warn")
-                else:
-                    self.console.print("Renamed: " + title, style="dim")
+                self.waiting = False
+                self.loading = True
+                self.messages.put((command, title))
             return
         if command == "/fork":
             if not self.turn:
@@ -1049,7 +1046,12 @@ class Terminal(ui.PasteBuffer):
                 if not self.picker:
                     self.console.print("No saved sessions in this workspace.", style="dim")
             else:
-                message = self._export(entry[1]) if entry[0] == "/export" else self.change_target(*entry)
+                if entry[0] == "/export":
+                    message = self._export(entry[1])
+                elif entry[0] == "/rename":
+                    message = self.rename(entry[1])
+                else:
+                    message = self.change_target(*entry)
                 self.console.print(clean(message), style="dim")
                 if self.closed.is_set():
                     return None

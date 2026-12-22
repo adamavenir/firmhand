@@ -247,9 +247,12 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   buffer and when the tape still needs a replacement after the provider accepts an edit. The host keeps the buffer
   local, passes only flags to the transition planner, and blocks fallback transfers between accounts. It also validates
   the file, masks withheld results before the merge, inspects image headers and freezes image paths on disk.
+- `titles.mld` names a session from its original first prompt, before shared context is added. It clips local
+  renames and branch titles by Unicode code point, reserving room for a single branch suffix.
 - `history.mld` prepares the state for resuming or branching a session. It restores usage counters, separates
   any unsaved tool batch from the editable prefix, and tells the terminal the last completed turn it can fork.
-  A branch gets its own metadata and references the original tape key, even when branching from another branch.
+  A branch gets its own title and counters through the chosen turn, with cost rounded after summing. It references
+  the original tape key, even when branching from another branch.
   Python checks the workspace, lock, account and saved turn before applying a resume or writing a repair.
 - `recording.mld` constructs user, assistant, tool and checkpoint records for `history.mld` to replay.
   The history adapter withholds protected values before calling the packaged module with `noEffects` in the

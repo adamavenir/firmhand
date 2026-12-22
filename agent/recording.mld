@@ -1,5 +1,6 @@
 >> Pure constructors for the conversation tape read by history.mld. Only the host can append these records.
 import { @userItem } from "./transcript.mld"
+import { @promptTitle } from "./titles.mld"
 const @tool = "harness:firmhand/mlld"
 
 >> The native user record is text-only. Append its snapshot references in the same atomic write.
@@ -10,7 +11,7 @@ exe @userRecord(text, images) = [
 ]
 
 >> Shared shell context precedes the actual prompt. The first user entry alone gets the project context.
-exe @submission(messages, prefix) = [
+exe @submission(messages, prefix, initial) = [
   let @groups = for @message in @messages [
     let @shared = for @text in @message.before => { text: @text, images: [] }
     => [...@shared, @message]
@@ -21,7 +22,8 @@ exe @submission(messages, prefix) = [
   ]
   let @items = for @entry in @entries => @userItem(@entry.text, @entry.images)
   let @records = for @entry in @entries => @userRecord(@entry.text, @entry.images)
-  => { items: @items, records: @records.flat() }
+  let @title = @initial ? @promptTitle(@messages[0].text) : null
+  => { items: @items, records: @records.flat(), "title"?: @title }
 ]
 
 exe @callRecord(call) = [

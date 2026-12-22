@@ -623,7 +623,9 @@ class Driver:
             images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
                       for data in message.images]
             entries.append({"text": message.text, "before": message.context_before, "images": images})
-        items = self.history.submit(entries, prefix)
+        items, title = self.history.submit(entries, prefix, initial=initial and not self.restart)
+        if title is not None:
+            session.set_title(self.host.h, title)
         self.host.items.extend(items)
         replace = self.edit_transition("submit", additions=items, followup=followup)
         if not initial or len(items) > 1:
@@ -764,7 +766,8 @@ def fork_session(binary, source, turn):
     parent = agent.SessionHost(source)
     with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
         try:
-            data = tape.replay(script, turn, branch=name)
+            title = agent.read_json(source / "session.json", {}).get("title")
+            data = tape.replay(script, turn, branch=name, title=title)
             return save_branch(source, temporary, data)
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
@@ -777,10 +780,6 @@ def save_branch(source, temporary, data):
         info = agent.read_json(target / "session.json", {})
         branch = data["branch"]
         info.update(branch["info"])
-        title = agent.read_json(source / "session.json", {}).get("title")
-        if isinstance(title, str) and title:
-            suffix = " (branch)"
-            info["title"] = session.clip_title(title.removesuffix(suffix), 80 - len(suffix)) + suffix
         agent.write_json(target / "session.json", info)
         for filename in ("config.json", "prompt.md"):
             shutil.copyfile(source / filename, target / filename)
@@ -796,7 +795,6 @@ def save_branch(source, temporary, data):
                     child.meta[field] = meta[field]
             session.fork_mlld(child.meta, source, target)
             child.meta.update(branch["meta"])
-            child.meta["cost_usd"] = round(child.meta["cost_usd"], 6)
             child.items = data["items"]
             child.save_transcript()
             child.save_meta()
@@ -804,6 +802,18 @@ def save_branch(source, temporary, data):
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
+
+
+def rename_session(binary, directory, text):
+    try:
+        with contextlib.closing(History(binary, project())) as planner:
+            title = planner.pure("titles.mld", "renameTitle", text=text)
+        if not isinstance(title, str) or not title:
+            raise ValueError("Missing title")
+        session.set_title(directory, title)
+    except (HistoryError, OSError, ValueError):
+        return "Could not save the session title."
+    return "Renamed: " + title
 
 
 def list_sessions(binary, *, everywhere=False):
@@ -1058,6 +1068,7 @@ def run_session(args, link, binary, screen):
 
     if screen:
         screen.export_rows = lambda: export_rows(binary, directory)
+        screen.rename = lambda text: rename_session(binary, directory, text)
         screen.change_target = change_target
         screen.set_target(link.label, link.cfg)
     if args.resume is not None:
@@ -1078,10 +1089,7 @@ def run_session(args, link, binary, screen):
         if not screen:
             project_ready(cwd, False, link.store)
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary), fit_reasoning=False)
-        # Use the original prompt before adding project context or applying any future transcript edits.
         text = message.text
-        first = " ".join(text.splitlines()[0].split()) if text else ""
-        session.set_title(directory, session.clip_title("".join(c for c in first if c.isprintable())))
         context = session.context_block(cwd, project=session.trust(cwd) is True)
         task = context + text + "\n"
         (directory / "task.md").write_text(task, encoding="utf-8")

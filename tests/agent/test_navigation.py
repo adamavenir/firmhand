@@ -136,6 +136,18 @@ run.main = blocked
     assert len(server.requests) == 1
 
 
+def test_title_clipping_and_prompt_normalization(provider_call):
+    lines = ["", "Short", "雪" * 81, "🌊" * 80, "🌊" * 81, "a" * 40 + " " + "b" * 60,
+             "🌊" * 41 + " " + "b" * 60, "x" * 74 + ",;:- " + "y" * 10, "Title (branch)"]
+    for line in lines:
+        assert provider_call("renameTitle", module="./titles.mld", text=line) == run.session.clip_title(line)
+        expected = run.session.clip_title(line.removesuffix(" (branch)"), 71) + " (branch)" if line else None
+        assert provider_call("branchTitle", module="./titles.mld", title=line) == expected
+    for end in ("\n", "\r", "\v", "\x1e", "\x85", "\u2028", "\u2029"):
+        text = "\t  Name\u00a0\x1fthis\u200b\x07  chat  " + end + "Not part of the name"
+        assert provider_call("promptTitle", module="./titles.mld", text=text) == "Name this chat"
+
+
 def test_session_title_from_first_prompt(launch, tmp_path, monkeypatch):
     server, _ = launch
     server.script = [[fakes.say("First answer.")], [fakes.say("Second answer.")]]
@@ -150,6 +162,30 @@ def test_session_title_from_first_prompt(launch, tmp_path, monkeypatch):
     assert json.loads((directory / "session.json").read_text())["title"] == title
     assert "Second line." in json.dumps(server.requests[-1])
     assert len(server.requests) == 2
+
+
+def test_rename_stays_local_between_prompts(launch, tmp_path, agent_mlld):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host import terminal
+
+    server, _ = launch
+    directory = tmp_path / "session"
+    directory.mkdir()
+    (directory / "session.json").write_text("{}")
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          terminal.Terminal(list) as screen):
+        screen.session(directory)
+        screen.rename = lambda text: run.rename_session(agent_mlld, directory, text)
+        keys.send_text("/rename Project   review\r")
+        wait_until(lambda: not screen.messages.empty(), timeout=3)
+        screen.messages.put(None)
+        assert screen.prompt() is None
+        assert not screen.loading
+    assert json.loads((directory / "session.json").read_text()) == {"title": "Project review"}
+    assert not server.requests
 
 
 def test_tui_rename_is_local_and_fork_is_independent(launch, tmp_path):

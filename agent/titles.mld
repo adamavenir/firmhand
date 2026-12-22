@@ -1,0 +1,31 @@
+>> Count code points, not UTF-16 units. Only inspect enough of a long line to find the cut.
+exe @clip(line, limit) = [
+  if @line.length <= @limit [ => @line ]
+  let @window = @line.slice(0, 2 * @limit + 1)
+  let @chars = @window.match(/[\s\S]/gu)
+  if @chars.length <= @limit [ => @line ]
+  let @cut = @chars.slice(0, @limit - 1)
+  let @space = @cut.reverse().indexOf(" ")
+  let @at = @cut.length - @space - 1
+  let @end = @space >= 0 && @at > @limit / 2 ? @at : @cut.length
+  let @base = @cut.slice(0, @end).join("").replace(/[ ,;:-]+$/, "")
+  => `${@base}…`
+]
+
+exe @promptTitle(text) = [
+  >> Match splitlines and split before stripping non-printable characters. Shared context is not a title.
+  let @first = @text.match(/^[^\n\x0b\x0c\r\x1c-\x1e\x85\u2028\u2029]*/u)[0]
+  let @line = @first.replaceAll(/[\t\x1f\p{Z}]+/gu, " ").replaceAll(/^ | $/g, "").replaceAll(/\p{C}/gu, "")
+  => @clip(@line, 80)
+]
+
+exe @renameTitle(text) = @clip(@text, 80)
+
+exe @branchTitle(title) = [
+  if !@title.isString() || !@title [ => null ]
+  let @suffix = " (branch)"
+  let @base = @title.endsWith(@suffix) ? @title.slice(0, 0 - @suffix.length) : @title
+  => `${@clip(@base, 80 - @suffix.length)}${@suffix}`
+]
+
+export { @promptTitle, @renameTitle, @branchTitle }

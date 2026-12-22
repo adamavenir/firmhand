@@ -1,4 +1,6 @@
 import { @summaries, @userItem } from "./transcript.mld"
+import { @branchTitle } from "./titles.mld"
+import { @rounded } from "./usage.mld"
 >> Rebuild a committed working context. Never execute recorded tools or trust edits as host events.
 tape @history = { name: "history" }
 
@@ -52,10 +54,13 @@ exe @branch(query, end, name, source, totals) = [
   let @attached = @copy.select({ ...@query, type: "firmhand.images" }).map(@item.payload.data.parts).flat()
   let @urls = [...@parts, ...@attached].filter(@item.type == "input_image").map(@item.image_url)
   let @turn = @end.payload.data.turn
-  let @info = { history_session: @query.session, forked_from: @source, fork_turn: @turn }
+  let @info = {
+    history_session: @query.session, forked_from: @source.id, fork_turn: @turn, "title"?: @branchTitle(@source.title)
+  }
+  let @totalCost = @costs.reduce(@acc + (@item ?? 0), 0)
   let @meta = {
     ...@totals, turn: @turn, status: "idle", tool_calls: @tools.length,
-    cost_known: @costs.every(@item != null), cost_usd: @costs.reduce(@acc + (@item ?? 0), 0)
+    cost_known: @costs.every(@item != null), cost_usd: @rounded(@totalCost, 1000000)
   }
   => { images: @urls, info: @info, meta: @meta }
 ]

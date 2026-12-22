@@ -271,6 +271,39 @@ def test_tape_usage_cannot_supply_host_metadata_on_resume_or_nested_fork(launch,
     assert server.requests[1]["prompt_cache_key"] == server.requests[0]["prompt_cache_key"]
 
 
+def test_branch_title_and_cost_come_from_pinned_modules(launch, tmp_path, monkeypatch, agent_mlld):
+    server, _ = launch
+    server.script = [[fakes.say("Ready.")], [fakes.say("Done.")]]
+    record = run.History.record
+
+    def fractional_cost(self, records):
+        for row in records:
+            if row.get("type") == "firmhand.context":
+                row["data"]["usage"]["cost"] = 0.0000004
+        record(self, records)
+
+    monkeypatch.setattr(run.History, "record", fractional_cost)
+    assert run.main() == 0
+    parent, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    for module in ("titles.mld", "usage.mld"):
+        (parent / module).write_text('bail "not trusted"')
+    assert run.main(["--resume", parent.name, "-p", "Continue."]) == 0
+    before = history_events(parent)
+    name = "🌊" * 90
+    assert run.rename_session(agent_mlld, parent, name) == "Renamed: " + name[:79] + "…"
+    child = run.fork_session(agent_mlld, parent, 2)
+    nested = run.fork_session(agent_mlld, child, 2)
+    for directory in (child, nested):
+        assert run.session.info(directory)["title"] == name[:70] + "… (branch)"
+        assert fakes.meta(directory)["cost_usd"] == 0.000001
+    assert run.session.info(parent)["title"] == name[:79] + "…"
+    run.session.set_title(parent, "")
+    untitled = run.fork_session(agent_mlld, parent, 1)
+    assert "title" not in json.loads((untitled / "session.json").read_text())
+    assert fakes.meta(untitled)["cost_usd"] == 0
+    assert history_events(parent) == before and len(server.requests) == 2
+
+
 def test_fork_missing_turn_leaves_no_session(launch, tmp_path, monkeypatch):
     server, _ = launch
     server.script = [[fakes.say("Done.")]]
