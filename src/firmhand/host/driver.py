@@ -72,6 +72,7 @@ class Driver:
         self.allow_account_change = allow_account_change
         self.next_prompt = None
         self.resume_prompt = None
+        self.resume_screen = None
         self.steering = read_steering
         self.followup = followup
         self.initial = initial
@@ -150,7 +151,18 @@ class Driver:
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.host.h) as self.history:
             script = (project() / "history.mld").read_text(encoding="utf-8")
-            restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt))
+            progress = self.resume_screen
+            if progress:
+                def check_cancelled(done, deadline):
+                    if progress.cancelled():
+                        raise EndChat
+
+                self.history.on_wait = check_cancelled
+                progress.verifying(meta.get("turn"))
+            restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt),
+                                           on_verified=progress.verified if progress else None)
+            if progress:
+                progress.reconstructed()
             transfer = restored.get("account_tag") != self.account_tag(self.history)
             if not self.allow_account_change and transfer:
                 reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
@@ -178,6 +190,7 @@ class Driver:
                 # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
                 self.show_session(restored["turn"])
                 self.show_context(restored["items"], meta, restored["tail_count"])
+                self.history.on_wait = None
                 self.followup = self.resume_prompt(restored)
                 if self.followup is None:
                     raise EndChat
@@ -1185,6 +1198,7 @@ def run_session(args, link, binary, screen):
                        pins=link.overrides(binary), allow_account_change=authorized)
         initial = None
         if screen and args.resume and message is None:
+            worker.resume_screen = screen.resume
             worker.resume_prompt = lambda restored: submission(screen.resume_prompt(restored))
         if args.chat:
             worker.next_prompt = prompt
@@ -1199,6 +1213,10 @@ def run_session(args, link, binary, screen):
                 break
             error = worker.host.meta["finish_summary"]
         except (Stop, HistoryError, agent.SessionBusy) as exc:
+            if screen and screen.resume:
+                if screen.resume.cancelled():
+                    return 0
+                raise Stop(f"Could not resume {directory.name} ({screen.resume.stage}): {exc}") from None
             # Don't enter a session that failed its initial workspace or account checks.
             if not screen or not screen.busy:
                 raise
@@ -1209,6 +1227,8 @@ def run_session(args, link, binary, screen):
             message, = changed.args
             continue
         except KeyboardInterrupt:
+            if screen and screen.resume:
+                return 130
             worker.notice("Interrupted. Check workspace files before continuing; scripts may have made changes.")
             # Never interpret the next line of a pipe as a decision to continue after an interrupt.
             if not (args.chat and sys.stdin.isatty() and worker.host.meta["turn"]):

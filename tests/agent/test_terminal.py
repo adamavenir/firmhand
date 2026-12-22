@@ -339,6 +339,147 @@ def test_tui_exit_without_message(launch, tmp_path):
     assert not (tmp_path / ".firmhand" / "sessions").exists()
 
 
+def test_resume_screen_hides_composer_and_reveals_history_at_once(launch, tmp_path, monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host.terminal import Terminal
+
+    class Output(DummyOutput):
+        columns = 96
+
+        def get_size(self):
+            return Size(rows=24, columns=self.columns)
+
+    out = Output()
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=out),
+          Terminal(list, resuming=True) as client):
+        def frame():
+            screen = client.app.renderer.last_rendered_screen
+            if screen is None:
+                return ""
+            return "\n".join("".join(screen.data_buffer[y][x].char for x in range(out.columns)) for y in range(24))
+
+        def expect(text):
+            wait_until(lambda: text in frame(), timeout=3, what=text)
+            return frame()
+
+        folder = tmp_path / ".llm/tapes/history"
+        folder.mkdir(parents=True)
+        (folder / "first.tape.jsonl").write_bytes(b"x" * 1024)
+        client.session(tmp_path)
+        progress = client.resume
+        progress.verifying(307)
+        rows = expect("Verifying session history")
+        assert "Resuming session " + tmp_path.name in rows and "307 turns · 1 KB of history" in rows
+        assert "Ask anything" not in rows and "? for shortcuts" not in rows
+        assert not client.app.renderer.last_rendered_screen.show_cursor
+        assert client.editor.input_window not in client.app.layout.visible_windows
+        keys.send_text("/new\rignore me\r\x1b[200~pasted\x1b[201~\r\x06")
+        out.columns = 48
+        progress.started -= 11
+        progress.verified()
+        rows = expect("Reconstructing conversation")
+        assert "Session history verified" in rows and "11s" in rows and "Large sessions" in rows
+        progress.reconstructed()
+        expect("Conversation reconstructed")
+        assert not client.switch and not client.queued and not client.editor.buffer.text and not client.editor.finding
+
+        original = client._message
+
+        def render(text):
+            if text == "Next reply":
+                assert "Old reply" not in expect("1 / 2")
+            original(text)
+
+        monkeypatch.setattr(client, "_message", render)
+        timeline = [{"kind": "assistant", "text": text} for text in ("Old reply", "Next reply")]
+        client.messages.put(None)
+        client.resume_prompt({"timeline": timeline, "meta": {"turn": 307}, "fork_turn": 307, "unfinished": True})
+        rows = expect("End of saved history")
+        assert "Old reply" in rows and "Unfinished turn" in rows and "Ask anything" in rows
+        assert "Resuming session" not in rows and "Esc to cancel" not in rows
+        monkeypatch.setattr(client, "_message", original)
+        keys.send_text("Continue.\r")
+        wait_until(lambda: not client.messages.empty(), timeout=3)
+        assert client.prompt() == run.Message("Continue.")
+
+
+@pytest.mark.parametrize("key, method", [("\x1b", "process"), ("\x04", "tape:verify")])
+def test_resume_cancellation_interrupts_history_wait(launch, tmp_path, monkeypatch, key, method):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+
+    server, _ = launch
+    server.script = [[fakes.say("Saved reply.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    before = history_events(directory)
+    monkeypatch.setattr(sys, "argv", ["firmhand", "--tui", "--resume", directory.name, "Not sent."])
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    wait = run.mlldlive.Request.wait
+    cancelled = []
+
+    def interrupt(request, timeout_s, event=None, on_wait=None):
+        if request.method == method and on_wait:
+            keys.send_text(key)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                try:
+                    on_wait(request.done, deadline)
+                except run.EndChat:
+                    cancelled.append(method)
+                    raise
+                time.sleep(0.01)
+            pytest.fail("resume did not stop")
+        return wait(request, timeout_s, event, on_wait)
+
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        monkeypatch.setattr(run.mlldlive.Request, "wait", interrupt)
+        assert run.main() == 0
+    assert cancelled == [method]
+    assert history_events(directory) == before and len(server.requests) == 1
+
+
+def test_resume_checks_session_before_revealing_prompt(launch, tmp_path, monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    server, _ = launch
+    server.script = [[fakes.say("Saved reply.")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    before = history_events(directory)
+    monkeypatch.setattr(sys, "argv", ["firmhand", "--tui", "--resume", directory.name])
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    prompt = Terminal.prompt
+    replies = []
+
+    def leave(client):
+        assert client.resume is None
+        replies.extend(client.replies)
+        keys.send_text("\x04")
+        return prompt(client)
+
+    monkeypatch.setattr(Terminal, "prompt", leave)
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        with monkeypatch.context() as change:
+            change.setattr(run.History, "replay", Mock(side_effect=run.HistoryError("Cannot read history")))
+            with pytest.raises(run.Stop, match=f"{directory.name} .*Verifying session history.*Cannot read history"):
+                run.main()
+        assert not replies
+        assert run.main() == 0
+    assert replies == ["Saved reply."]
+    assert history_events(directory) == before and len(server.requests) == 1
+
+
 def test_tui_resume_from_tape(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("Previous answer.")], [fakes.say("Resumed.")]]
@@ -346,6 +487,7 @@ def test_tui_resume_from_tape(launch, tmp_path):
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").unlink()
     with terminal_client("--resume", directory.name) as (send, expect):
+        expect(b"End of saved history")
         send(b"Continue.\r")
         assert b"resumed at turn" not in expect(b"Resumed.")
     assert len(server.requests) == 2

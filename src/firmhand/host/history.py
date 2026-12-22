@@ -24,10 +24,11 @@ class History:
                                       {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}, os.devnull)
         self.tape = None
         self.withheld = set()
+        self.on_wait = None
 
     def request(self, method, *, timeout_s=30, **params):
         try:
-            frame = self.live.request(method, **params).wait(timeout_s)
+            frame = self.live.request(method, **params).wait(timeout_s, on_wait=self.on_wait)
         except TimeoutError:
             raise HistoryError(f"Session history request timed out after {timeout_s}s ({method})") from None
         except ConnectionError:
@@ -179,11 +180,13 @@ class History:
         self.write("checkpoint", batch=batch, model=model, notes=notes, replacement=replacement,
                    account=account_tag, pending=pending, rollback=None if rollback is None else self.redact(rollback))
 
-    def replay(self, script, turn, *, branch=None, title=None, recover=False, timeline=False):
+    def replay(self, script, turn, *, branch=None, title=None, recover=False, timeline=False, on_verified=None):
         checked = self.request("tape:verify", timeout_s=REPLAY_TIMEOUT_S, name="history", host="firmhand",
                                session=self.session, basePath=str(self.directory))
         if not checked.get("verified") or not checked.get("files"):
             raise HistoryError("Missing or invalid session tape")
+        if on_verified:
+            on_verified()
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         # Pin imports to the installation, not a namesake file beside the tape.
         for module in ("transcript.mld", "titles.mld", "usage.mld", "events.mld"):

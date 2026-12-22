@@ -14,10 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from prompt_toolkit.filters import Condition
+from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import ConditionalContainer, DynamicContainer, HSplit, Window
+from prompt_toolkit.layout import ConditionalContainer, DynamicContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from rich.console import Console, Group
 from rich.table import Table
@@ -140,6 +141,103 @@ class ToolEntry:
                 text.append("\n    Result\n", style="dim")
                 text.append("    " + self.output.replace("\n", "\n    "))
         return ui.gutter(self.group.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
+
+
+class ResumeScreen:
+    """Keep the chat off screen and its bindings inactive until the complete timeline is ready."""
+
+    def __init__(self, host):
+        self.host = host
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.stage = "Opening session"
+        self.details = ""
+        self.finished = ()
+        self.count = ""
+        app = host.app
+        self.chat = app.layout, app.key_bindings
+        keys = KeyBindings()
+
+        @keys.add(Keys.Any, eager=True)
+        def discard(event):
+            pass
+
+        @keys.add("escape", eager=True)
+        @keys.add("c-c", eager=True)
+        @keys.add("c-d", eager=True)
+        def cancel(event):
+            if not event.app.is_done:
+                event.app.exit()
+
+        header = tui.ScreenLog()
+        console = Console(file=header, force_terminal=True, highlight=False, emoji=False)
+
+        def resize(width):
+            console.width = width
+            header.splice(0, "", whole=True)
+            drawn = not console.options.ascii_only and width >= brand.WIDTH + 24
+            console.print(*brand.banner(host.palette, __version__, [], drawn), sep="\n", no_wrap=True)
+
+        header.on_width = resize
+        activity = Window(FormattedTextControl(self.activity, focusable=True), height=1, always_hide_cursor=True)
+        app.layout = Layout(HSplit([
+            ConditionalContainer(HSplit([header.window()], height=6),
+                                 filter=Condition(lambda: app.output.get_size().rows >= 13)),
+            Window(FormattedTextControl(self.summary), wrap_lines=True),
+            Window(char="─", height=1, style="class:rule"),
+            activity,
+            Window(char="─", height=1, style="class:rule"),
+            Window(FormattedTextControl([("class:dim", "  Esc to cancel · Ctrl-D to quit")]), height=1),
+        ]), focused_element=activity)
+        app.key_bindings = keys
+
+    def cancelled(self):
+        return self.host.closed.is_set()
+
+    def verifying(self, turn):
+        parts = [f"{turn} turn{'s' if turn != 1 else ''}"] if type(turn) is int else []
+        with contextlib.suppress(OSError):
+            folder = self.host.directory / ".llm" / "tapes" / "history"
+            size = sum(path.stat().st_size for path in folder.glob("*.tape.jsonl"))
+            if size:
+                parts.append(ui.size_text(size) + " of history")
+        self.details = " · ".join(parts)
+        self.stage = "Verifying session history"
+        self.host.app.invalidate()
+
+    def verified(self):
+        self.finished = ("Session history verified",)
+        self.stage = "Reconstructing conversation"
+        self.host.app.invalidate()
+
+    def reconstructed(self):
+        self.finished += ("Conversation reconstructed",)
+        self.stage = "Checking session settings"
+        self.host.app.invalidate()
+
+    def summary(self):
+        title = "Resuming session " + (self.host.session_id or "…")
+        rows = [("class:title", "  " + title), ("class:dim", "\n  " + self.details + "\n")]
+        for label in self.finished:
+            rows += [("class:accent", "\n  ✓ "), ("class:dim", label)]
+        if time.monotonic() - self.started >= 10:
+            rows.append(("class:dim", "\n  Large sessions can take a while to restore."))
+        return rows
+
+    def activity(self):
+        now = time.monotonic()
+        tail = self.count + "  ·  " + tui.duration(now - self.started)
+        room = self.host.editor._width() - len(tail) - 4
+        label = tui.fit(self.stage + "…", max(1, room))
+        return [*ui.shimmer(" ● " + label, now, self.host.palette, self.host.renderer.theme), ("class:dim", tail)]
+
+    def reveal(self):
+        # Change focus, layout and key bindings together on the terminal's event loop.
+        app = self.host.app
+        app.layout, app.key_bindings = self.chat
+        self.host.resume = None
+        app.invalidate()
+        self.done.set()
 
 
 class Composer(tui.InputArea):
@@ -495,6 +593,7 @@ class Terminal(ui.PasteBuffer):
         self.thread = threading.Thread(target=self._run, name="terminal")
         self.editor = Composer(self, vim=settings.get("editor_mode") == "vim")
         self.app = self.editor.app
+        self.resume = ResumeScreen(self) if resuming else None
         self.log.on_change = self.app.invalidate
         self.preview.on_copy = self.log.on_copy
         self.banner = ui.Deferred(self._welcome)
@@ -923,6 +1022,8 @@ class Terminal(ui.PasteBuffer):
             self.error = exc
         finally:
             self.closed.set()
+            if self.resume:
+                self.resume.done.set()
             self.ready.set()
             self.messages.put(None)
 
@@ -1030,7 +1131,13 @@ class Terminal(ui.PasteBuffer):
 
     def resume_prompt(self, restored):
         first = True
-        for row in restored["timeline"]:
+        progress = self.resume
+        timeline = restored["timeline"]
+        progress.stage = "Restoring messages"
+        for index, row in enumerate(timeline):
+            if progress.cancelled():
+                return None
+            progress.count = f"  {index} / {len(timeline)}"
             kind = row["kind"]
             if kind == "user":
                 text = export.prompt_text(row["text"], first)
@@ -1049,7 +1156,13 @@ class Terminal(ui.PasteBuffer):
         self.event("usage", restored["meta"])
         self.turn = restored["fork_turn"]
         self.renderer.close_turn(Text("End of saved history", style="dim"))
-        return self.prompt()
+        progress.count = f"  {len(timeline)} / {len(timeline)}"
+        loop = self.app.loop
+        if loop and not progress.cancelled():
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(progress.reveal)
+        progress.done.wait()
+        return None if progress.cancelled() else self.prompt()
 
     def _toggle_context(self):
         if self.viewing:

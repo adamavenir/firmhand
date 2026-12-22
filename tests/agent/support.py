@@ -61,7 +61,7 @@ sys.argv = ['firmhand', '--chat']
 
 
 @contextlib.contextmanager
-def terminal_client(*args, setup="", ready=b"? for shortcuts", exits=False):
+def terminal_client(*args, setup="", ready=None, exits=False):
     if os.name != "posix":
         pytest.skip("POSIX terminal")
     import fcntl
@@ -93,7 +93,7 @@ def terminal_client(*args, setup="", ready=b"? for shortcuts", exits=False):
                 return seen
 
             try:
-                expect(ready)
+                expect(ready or (b"Esc to cancel" if "--resume" in args else b"? for shortcuts"))
                 yield tty.write, expect
                 if not exits:
                     tty.write(b"\x04")

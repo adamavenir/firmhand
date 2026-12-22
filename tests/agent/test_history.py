@@ -22,9 +22,9 @@ def test_history_replay_allows_long_reads_but_keeps_routine_timeout(tmp_path):
 
     assert history.replay("", None, recover=True, timeline=True) == {"turn": 307}
     history.request("call")
-    verify.wait.assert_called_once_with(300)
-    replay.wait.assert_called_once_with(300)
-    call.wait.assert_called_once_with(30)
+    verify.wait.assert_called_once_with(300, on_wait=None)
+    replay.wait.assert_called_once_with(300, on_wait=None)
+    call.wait.assert_called_once_with(30, on_wait=None)
     assert all("timeout_s" not in request.kwargs for request in history.live.request.call_args_list)
 
 
