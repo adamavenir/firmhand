@@ -1,0 +1,37 @@
+
+const @catalog = <./catalog.json>
+
+exe @window(model, base, cached, bundled) = [
+  let @windows = @catalog.windows
+  let @alias = @base.toLowerCase()
+  let @known = @windows[@model] ?? @windows[@base] ?? @windows[@alias]
+  => @cached ?? @known ?? @bundled[@model].context_window ?? @bundled[@base].context_window ?? null
+]
+
+>> A published empty string means the effort cannot be changed. Only a missing entry gets defaults.
+exe @offered(model, host, cached, bundled) = [
+  let @plain = @model.split("@").at(0)
+  let @names = [@model, @plain, @plain.split("/").at(-1), `${@plain}@default`]
+  let @providers = for @pair in @catalog.hosts if @host == @pair[0] || @host.endsWith(`.${@pair[0]}`) => @pair[1]
+  let @services = [...@providers, @host]
+  let @matches = for @table in [@cached, @bundled] [
+    let @found = for @key in @services [
+      let @entries = @table[@key] ?? {}
+      let @name = @names.find(@entries[@item] != null)
+      => @name ? @entries[@name] : null
+    ]
+    => @found.find(@item != null)
+  ]
+  let @levels = @matches.find(@item != null)
+  => @levels == null ? @catalog.levels.slice(1) : @levels.split(" ").filter(@item != "")
+]
+
+exe @capabilities(model, base, host, cache) = [
+  let @metadata = <./model-metadata.json>
+  => {
+    window: @window(@model, @base, @cache.window, @metadata.models),
+    offered: @offered(@model, @host, @cache.efforts ?? {}, @metadata.efforts)
+  }
+]
+
+export { @catalog, @capabilities }

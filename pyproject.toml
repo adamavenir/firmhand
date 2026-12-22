@@ -53,8 +53,8 @@ packages = ["firmhand", "firmhand.runtime", "firmhand.integrations", "firmhand.h
 package-dir = {"" = "src", "firmhand.agent" = "agent"}
 
 [tool.setuptools.package-data]
-"firmhand.agent" = ["*.mld", "providers/*.mld", "mlld-config.json"]
-firmhand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "web/*"]
+"firmhand.agent" = ["*.mld", "providers/*.mld", "*.json", "prompt.md"]
+firmhand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "runtime/catalog.json", "web/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]

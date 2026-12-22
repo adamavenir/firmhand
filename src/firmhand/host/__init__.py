@@ -24,7 +24,8 @@ def copy_project(root):
     # Only copy the executable resources shipped in the wheel, not tapes or other project-local data.
     with tempfile.TemporaryDirectory(prefix="firmhand-agent-") as tmp:
         path = Path(tmp).resolve()
-        for source in [*root.glob("*.mld"), *root.glob("providers/*.mld"), root / "mlld-config.json"]:
+        for source in [*root.glob("*.mld"), *root.glob("providers/*.mld"),
+                       *(root / f for f in ("mlld-config.json", "catalog.json", "model-metadata.json", "prompt.md"))]:
             target = path / source.relative_to(root)
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(source, target)

@@ -1,0 +1,1 @@
+../src/firmhand/prompt.md

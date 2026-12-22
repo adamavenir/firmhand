@@ -462,8 +462,7 @@ class Driver:
                     cached[name] = entry["pricing"]
         return {
             "options": {key: self.host.cfg[key] for key in fields if key in self.host.cfg},
-            "prices": {"table": agent.PRICING, "cached": cached,
-                       "long_above": agent.LONG_CONTEXT_ABOVE},
+            "prices": {"cached": cached},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user,
                      "prompt": self.host.prompt_facts or self.host.prompt,
                      "chat": self.next_prompt is not None, "tui": bool(self.host.observer),

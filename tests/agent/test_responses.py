@@ -285,3 +285,15 @@ def test_selected_model_parameters_reset_on_restore(provider_call):
                              defaults=defaults, selected=settings, enabled=True, window=window)
         assert plan == {**defaults, **settings, "image_max_bytes": 100,
                         "context_window": {"a": 8000, "b": 200, "auto": None}[model]}
+
+
+def test_native_catalog_alias_window_and_service_precedence(provider_call):
+    model = "vendor/gw-gpt-6-astra@latest"
+    args = dict(model=model, provider="openai-responses", host="api.openai.com", defaults={}, selected={},
+                enabled=False, effort="low", cache={"efforts": {"openai": {"gw-gpt-6-astra": "max"}}})
+    choice = provider_call("resolveModel", module="./settings.mld", input=args)
+    assert choice == {"base": "gpt-6-astra", "parameters": {"context_window": 272000, "reasoning_effort": "max"}}
+    args["cache"]["window"] = 4000
+    args["cache"]["efforts"]["openai"][model] = "medium"
+    choice = provider_call("resolveModel", module="./settings.mld", input=args)
+    assert choice["parameters"] == {"context_window": 4000, "reasoning_effort": "medium"}

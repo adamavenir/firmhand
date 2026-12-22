@@ -1,3 +1,4 @@
+import { @catalog, @capabilities } from "./catalog.mld"
 import { @instructions } from "./context.mld"
 
 >> Match prefixed gateway names to the most specific built-in price and window keys.
@@ -25,17 +26,17 @@ exe @modelParameters(model, provider, defaults, enabled, selected, window) = [
 ]
 
 exe @settings(options, prices, host) = [
-  let @base = @baseModel(@options.model, @prices.table.mx.keys)
+  let @base = @baseModel(@options.model, @catalog.pricing.mx.keys)
   let @alias = @base.toLowerCase()
   let @rates = match [
     @options.pricing_per_token => @options.pricing_per_token
-    @prices.table[@base] => @prices.table[@base]
+    @catalog.pricing[@base] => @catalog.pricing[@base]
     @prices.cached[@options.model] => @prices.cached[@options.model]
     @prices.cached[@base] => @prices.cached[@base]
     @prices.cached[@alias] => @prices.cached[@alias]
     * => {}
   ]
-  let @above = @rates.long_above ? @rates.long_above : @prices.long_above
+  let @above = @rates.long_above ? @rates.long_above : @catalog.long_above
   >> Preserve explicit false or null; only an absent flag inherits true.
   let @flags = { parallel_tool_calls: true, prompt_cache_key: true, ...@options }
   => {
@@ -100,4 +101,21 @@ exe @resolveEffort(model, offered, levels, fallback, requested, saved, current) 
   => { effort: @fitEffort(@value, @offered, @levels, @fallback) }
 ]
 
-export { @baseModel, @modelParameters, @settings, @transition, @resolveEffort }
+
+exe @resolveModel(input) = [
+  let @model = @input.model
+  let @base = @baseModel(@model, @catalog.pricing.mx.keys)
+  let @caps = @capabilities(@model, @base, @input.host, @input.cache)
+  let @params = @modelParameters(@model, @input.provider, @input.defaults, @input.enabled, @input.selected, @caps.window)
+  let @initial = @input.enabled ? @params.reasoning_effort : @input.effort
+  let @facts = { provider: @input.provider, options: @input.enabled, effort: @initial }
+  let @fallback = @catalog.defaults.reasoning_effort
+  let @fit = @resolveEffort(@facts, @caps.offered, @catalog.levels, @fallback,
+                            @input.requested, @input.saved, @input.current)
+  if !@input.defer && @fit.error [ => @fit ]
+  let @resolved = @input.defer ? @params : { ...@params, reasoning_effort: @fit.effort }
+  => { base: @base, parameters: @resolved }
+]
+
+
+export { @resolveModel, @baseModel, @modelParameters, @settings, @transition, @resolveEffort }

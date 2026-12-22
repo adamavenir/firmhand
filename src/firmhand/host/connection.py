@@ -28,28 +28,35 @@ class Connection:
                   "reasoning_effort")
 
     @classmethod
-    def apply_parameters(cls, planner, cfg, model):
+    def resolve_model(cls, planner, cfg, model, requested, *, current=None, saved=None, defer=False):
         options = cfg.get("model_options") or {}
         selected = options.get(model) or {}
         defaults = cfg["model_defaults"]
-        base = planner.pure("settings.mld", "baseModel", model=model, known=list(agent.PRICING))
-        window = session.context_window(model, base=base)
+        cache = session.models_cache()
+        window = modelmetadata.clean((cache.get("models") or {}).get(model)).get("context_window")
+        efforts = modelmetadata.clean_efforts(cache.get("efforts"))
         # The planner needs precedence, not the contents of arbitrary request extensions.
 
         def facts(source, name):
             return {k: name if k == "request_extra" and source.get(k) is not None else source.get(k)
                     for k in cls.parameters}
 
-        plan = planner.pure("settings.mld", "modelParameters", model=model, provider=cfg["provider"],
-                            defaults=facts(defaults, "default"), selected=facts(selected, "selected"),
-                            enabled=bool(options), window=window)
+        choice = planner.pure("settings.mld", "resolveModel", input={
+            "model": model, "provider": cfg["provider"], "host": urlsplit(cfg["api_base"]).hostname or "",
+            "cache": {"window": window, "efforts": efforts}, "effort": cfg.get("reasoning_effort"),
+            "defaults": facts(defaults, "default"), "selected": facts(selected, "selected"),
+            "enabled": bool(options), "requested": requested, "saved": saved, "current": current, "defer": defer,
+        })
+        if choice.get("error"):
+            raise Stop(choice["error"])
+        plan = choice.get("parameters")
         if not isinstance(plan, dict) or set(plan).difference(cls.parameters):
             raise Stop("Invalid model parameter selection.")
         if "request_extra" in plan:
             source = selected if plan["request_extra"] == "selected" else defaults
             plan["request_extra"] = source.get("request_extra")
         cfg.update(plan, model=model)
-        return base
+        return choice["base"]
 
     @classmethod
     def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None,
@@ -67,9 +74,7 @@ class Connection:
             if not cfg.get("model") or not cfg.get("api_base"):
                 raise SetupNeeded("Set a model and api_base for this provider in config.json.")
             with contextlib.closing(History(binary, project())) as planner:
-                base = cls.apply_parameters(planner, cfg, cfg["model"])
-                if not resuming:
-                    cls.resolve_effort(planner, cfg, effort, current=current)
+                base = cls.resolve_model(planner, cfg, cfg["model"], effort, current=current, defer=resuming)
             target = cls(store, cfg)
         except HistoryError as exc:
             raise Stop("Cannot select reasoning effort with mlld serve live.") from exc
@@ -82,20 +87,6 @@ class Connection:
         target.requested = {"model": model, "effort": effort, "defaultModel": cfg["model"]}
         target.explicit_provider = provider
         return target
-
-    @staticmethod
-    def resolve_effort(planner, cfg, requested, *, current=None, saved=None):
-        # Send catalog facts, not the full connection or its per-model request options.
-        model = {"provider": cfg["provider"], "options": bool(cfg.get("model_options")),
-                 "effort": cfg.get("reasoning_effort")}
-        plan = planner.pure("settings.mld", "resolveEffort", model=model, offered=session.model_efforts(cfg),
-                            levels=modelmetadata.LEVELS, fallback=agent.DEFAULT_CONFIG["reasoning_effort"],
-                            requested=requested, current=current, saved=saved)
-        if not isinstance(plan, dict) or "effort" not in plan:
-            if isinstance(plan, dict) and plan.get("error"):
-                raise Stop(plan["error"])
-            raise Stop("Missing reasoning effort selection.")
-        cfg["reasoning_effort"] = plan["effort"]
 
     def choose(self, command, *args):
         if len(args) != 1 and not (command == "/provider" and len(args) == 2):
@@ -137,9 +128,7 @@ class Connection:
         if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
             raise Stop("Invalid saved model.")
         # A saved choice may select model parameters, never a gateway route or credential.
-        if model != self.cfg["model"]:
-            self.catalog_name = self.apply_parameters(history, self.cfg, model)
-        self.resolve_effort(history, self.cfg, self.requested["effort"], saved=plan["effort"])
+        self.catalog_name = self.resolve_model(history, self.cfg, model, self.requested["effort"], saved=plan["effort"])
         return plan["convert"]
 
     @property

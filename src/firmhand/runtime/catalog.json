@@ -1,0 +1,575 @@
+{
+  "pricing": {
+    "gpt-6.2-astra": {
+      "input": 8e-06,
+      "cached_input": 4.0000000000000003e-07,
+      "cache_write": 1e-05,
+      "output": 4e-05,
+      "long": {
+        "input": 1.6e-05,
+        "cached_input": 8.000000000000001e-07,
+        "cache_write": 2e-05,
+        "output": 6e-05
+      }
+    },
+    "gpt-6.2-sol": {
+      "input": 2e-06,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 2.5e-06,
+      "output": 1e-05,
+      "long": {
+        "input": 4e-06,
+        "cached_input": 2.0000000000000002e-07,
+        "cache_write": 5e-06,
+        "output": 1.5e-05
+      }
+    },
+    "gpt-6.1-sol": {
+      "input": 2e-06,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 2.5e-06,
+      "output": 1e-05,
+      "long": {
+        "input": 4e-06,
+        "cached_input": 2.0000000000000002e-07,
+        "cache_write": 5e-06,
+        "output": 1.5e-05
+      }
+    },
+    "gpt-6.1-terra": {
+      "input": 1e-06,
+      "cached_input": 5.0000000000000004e-08,
+      "cache_write": 1.25e-06,
+      "output": 5e-06,
+      "long": {
+        "input": 2e-06,
+        "cached_input": 1.0000000000000001e-07,
+        "cache_write": 2.5e-06,
+        "output": 7.5e-06
+      }
+    },
+    "gpt-6-astra": {
+      "input": 1e-05,
+      "cached_input": 1e-06,
+      "cache_write": 1.25e-05,
+      "output": 5e-05,
+      "long": {
+        "input": 2e-05,
+        "cached_input": 2e-06,
+        "cache_write": 2.5e-05,
+        "output": 7.5e-05
+      }
+    },
+    "gpt-6-sol": {
+      "input": 2e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 2.5e-06,
+      "output": 1e-05,
+      "long": {
+        "input": 4e-06,
+        "cached_input": 4.0000000000000003e-07,
+        "cache_write": 5e-06,
+        "output": 1.5e-05
+      }
+    },
+    "gpt-6-luna": {
+      "input": 1.0000000000000001e-07,
+      "cached_input": 1e-08,
+      "cache_write": 1.25e-07,
+      "output": 5e-07,
+      "long": {
+        "input": 2.0000000000000002e-07,
+        "cached_input": 2e-08,
+        "cache_write": 2.5e-07,
+        "output": 7.5e-07
+      }
+    },
+    "gpt-5.6-sol": {
+      "input": 4e-06,
+      "cached_input": 4.0000000000000003e-07,
+      "cache_write": 5e-06,
+      "output": 2e-05,
+      "long": {
+        "input": 8e-06,
+        "cached_input": 8.000000000000001e-07,
+        "cache_write": 1e-05,
+        "output": 3e-05
+      }
+    },
+    "gpt-5.6-terra": {
+      "input": 2e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 2.5e-06,
+      "output": 1.2e-05,
+      "long": {
+        "input": 4e-06,
+        "cached_input": 4.0000000000000003e-07,
+        "cache_write": 5e-06,
+        "output": 1.8e-05
+      }
+    },
+    "gpt-5.6-luna": {
+      "input": 2.0000000000000002e-07,
+      "cached_input": 2e-08,
+      "cache_write": 2.5e-07,
+      "output": 1.2e-06,
+      "long": {
+        "input": 4.0000000000000003e-07,
+        "cached_input": 4e-08,
+        "cache_write": 5e-07,
+        "output": 1.8000000000000001e-06
+      }
+    },
+    "claude-fable-5-2": {
+      "input": 8e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 1e-05,
+      "output": 4e-05
+    },
+    "claude-fable-5-1": {
+      "input": 1e-05,
+      "cached_input": 2.5e-07,
+      "cache_write": 1.25e-05,
+      "output": 5e-05
+    },
+    "claude-fable-5": {
+      "input": 1e-05,
+      "cached_input": 1e-06,
+      "cache_write": 1.25e-05,
+      "output": 5e-05
+    },
+    "claude-opus-5-5": {
+      "input": 4e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 5e-06,
+      "output": 2e-05
+    },
+    "claude-opus-5": {
+      "input": 5e-06,
+      "cached_input": 5e-07,
+      "cache_write": 6.25e-06,
+      "output": 2.5e-05
+    },
+    "claude-opus-4-8": {
+      "input": 5e-06,
+      "cached_input": 5e-07,
+      "cache_write": 6.25e-06,
+      "output": 2.5e-05
+    },
+    "claude-opus-4-7": {
+      "input": 5e-06,
+      "cached_input": 5e-07,
+      "cache_write": 6.25e-06,
+      "output": 2.5e-05
+    },
+    "claude-opus-4-6": {
+      "input": 5e-06,
+      "cached_input": 5e-07,
+      "cache_write": 6.25e-06,
+      "output": 2.5e-05
+    },
+    "claude-sonnet-4-6": {
+      "input": 3e-06,
+      "cached_input": 3e-07,
+      "cache_write": 3.75e-06,
+      "output": 1.5e-05
+    },
+    "claude-sonnet-5-5": {
+      "input": 2e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 2.5e-06,
+      "output": 1e-05
+    },
+    "claude-sonnet-5": {
+      "input": 2e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 2.5e-06,
+      "output": 1e-05
+    },
+    "claude-haiku-5-5": {
+      "input": 1.0000000000000001e-07,
+      "cached_input": 1e-08,
+      "cache_write": 1.25e-07,
+      "output": 5e-07,
+      "long": {
+        "input": 5e-07,
+        "cached_input": 5.0000000000000004e-08,
+        "cache_write": 6.25e-07,
+        "output": 2.5e-06
+      },
+      "long_above": 100000
+    },
+    "claude-haiku-4-5": {
+      "input": 1e-06,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 1.25e-06,
+      "output": 5e-06
+    },
+    "claude-sonnet-4-5": {
+      "input": 3e-06,
+      "cached_input": 3e-07,
+      "cache_write": 3.75e-06,
+      "output": 1.5e-05
+    },
+    "claude-opus-4-5": {
+      "input": 5e-06,
+      "cached_input": 5e-07,
+      "cache_write": 6.25e-06,
+      "output": 2.5e-05
+    },
+    "gemini-4-neon": {
+      "input": 3e-06,
+      "cached_input": 1.5e-07,
+      "cache_write": 3e-06,
+      "output": 1.5e-05
+    },
+    "gemini-4-hydrogen": {
+      "input": 1.5e-06,
+      "cached_input": 7.5e-08,
+      "cache_write": 1.5e-06,
+      "output": 7.5e-06
+    },
+    "gemini-4-carbon": {
+      "input": 2e-06,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 2e-06,
+      "output": 1e-05
+    },
+    "gemini-4-argon": {
+      "input": 2e-06,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 2e-06,
+      "output": 1e-05
+    },
+    "gemini-2.5-pro": {
+      "input": 1.25e-06,
+      "cached_input": 1.25e-07,
+      "cache_write": 1.25e-06,
+      "output": 1e-05,
+      "long": {
+        "input": 2.5e-06,
+        "cached_input": 2.5e-07,
+        "cache_write": 2.5e-06,
+        "output": 1.5e-05
+      },
+      "long_above": 200000
+    },
+    "gemini-2.5-flash": {
+      "input": 3e-07,
+      "cached_input": 3e-08,
+      "cache_write": 3e-07,
+      "output": 2.5e-06
+    },
+    "gemini-2.5-flash-lite": {
+      "input": 1.0000000000000001e-07,
+      "cached_input": 1e-08,
+      "cache_write": 1.0000000000000001e-07,
+      "output": 4.0000000000000003e-07
+    },
+    "deepseek-v4-pro": {
+      "input": 6.6e-07,
+      "cached_input": 2.2e-08,
+      "cache_write": 6.6e-07,
+      "output": 1.98e-06
+    },
+    "deepseek-v4.1-flash": {
+      "input": 1.5e-07,
+      "cached_input": 3e-09,
+      "cache_write": 1.5e-07,
+      "output": 6e-07
+    },
+    "deepseek-v4-flash": {
+      "input": 1.5e-07,
+      "cached_input": 3e-09,
+      "cache_write": 1.5e-07,
+      "output": 6e-07
+    },
+    "deepseek-chat": {
+      "input": 2.8e-07,
+      "cached_input": 2.8e-08,
+      "cache_write": 2.8e-07,
+      "output": 4.2e-07
+    },
+    "deepseek-reasoner": {
+      "input": 2.8e-07,
+      "cached_input": 2.8e-08,
+      "cache_write": 2.8e-07,
+      "output": 4.2e-07
+    },
+    "kimi-k3.1-pro": {
+      "input": 2e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 2e-06,
+      "output": 1e-05
+    },
+    "kimi-k3": {
+      "input": 2e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 3e-06,
+      "output": 1e-05
+    },
+    "kimi-k2.7-code": {
+      "input": 6e-07,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 6e-07,
+      "output": 3.5e-06
+    },
+    "kimi-k2.6": {
+      "input": 6e-07,
+      "cached_input": 1.0000000000000001e-07,
+      "cache_write": 6e-07,
+      "output": 3e-06
+    },
+    "qwen3.8-max": {
+      "input": 2e-06,
+      "cached_input": 2.5e-07,
+      "cache_write": 2.5e-06,
+      "output": 6e-06
+    },
+    "qwen3.8-flash": {
+      "input": 1.5e-07,
+      "cached_input": 1.6e-08,
+      "cache_write": 2.0000000000000002e-07,
+      "output": 4.6999999999999995e-07
+    },
+    "glm-5.3": {
+      "input": 1.4e-06,
+      "cached_input": 2.6e-07,
+      "cache_write": 1.4e-06,
+      "output": 4.4e-06
+    },
+    "glm-5": {
+      "input": 1e-06,
+      "cached_input": 2.0000000000000002e-07,
+      "cache_write": 1e-06,
+      "output": 3.2000000000000003e-06
+    },
+    "glm-4.7": {
+      "input": 6e-07,
+      "cached_input": 1.1e-07,
+      "cache_write": 6e-07,
+      "output": 2.2e-06
+    },
+    "minimax-m3": {
+      "input": 3e-07,
+      "cached_input": 6e-08,
+      "cache_write": 3e-07,
+      "output": 1.2e-06,
+      "long": {
+        "input": 6e-07,
+        "cached_input": 1.2e-07,
+        "cache_write": 6e-07,
+        "output": 2.4e-06
+      },
+      "long_above": 512000
+    },
+    "minimax-m3.1-flash": {
+      "input": 1.5e-07,
+      "cached_input": 1.5e-08,
+      "cache_write": 1.5e-07,
+      "output": 6e-07
+    },
+    "mistral-large-4": {
+      "input": 7e-07,
+      "cached_input": 7e-08,
+      "cache_write": 7e-07,
+      "output": 2.1000000000000002e-06
+    },
+    "gpt-oss-120b": {
+      "input": 1.5e-07,
+      "cached_input": 7.5e-08,
+      "cache_write": 1.5e-07,
+      "output": 6e-07
+    },
+    "grok-4.7": {
+      "input": 2e-06,
+      "cached_input": 5e-07,
+      "cache_write": 2e-06,
+      "output": 6e-06,
+      "long": {
+        "input": 4e-06,
+        "cached_input": 1e-06,
+        "cache_write": 4e-06,
+        "output": 1.2e-05
+      },
+      "long_above": 200000
+    },
+    "grok-4": {
+      "input": 3e-06,
+      "cached_input": 7.5e-07,
+      "cache_write": 3e-06,
+      "output": 1.5e-05
+    }
+  },
+  "long_above": 272000,
+  "windows": {
+    "gpt-6.2-astra": 1050000,
+    "gpt-6.2-sol": 1050000,
+    "gpt-6.1-terra": 1050000,
+    "gpt-6.1-sol": 500000,
+    "gpt-6-astra": 272000,
+    "gpt-6-sol": 272000,
+    "gpt-6-luna": 272000,
+    "gpt-5.6-sol": 272000,
+    "gpt-5.6-terra": 272000,
+    "gpt-5.6-luna": 272000,
+    "claude-fable-5-2": 1000000,
+    "claude-fable-5-1": 1000000,
+    "claude-fable-5": 1000000,
+    "claude-opus-5-5": 1000000,
+    "claude-opus-5": 1000000,
+    "claude-opus-4-8": 1000000,
+    "claude-opus-4-7": 1000000,
+    "claude-opus-4-6": 1000000,
+    "claude-sonnet-4-6": 1000000,
+    "claude-sonnet-5-5": 1000000,
+    "claude-sonnet-5": 1000000,
+    "claude-haiku-5-5": 1000000,
+    "claude-haiku-4-5": 200000,
+    "claude-sonnet-4-5": 200000,
+    "claude-opus-4-5": 200000,
+    "gemini-4-neon": 1048576,
+    "gemini-4-hydrogen": 1048576,
+    "gemini-4-carbon": 1048576,
+    "gemini-4-argon": 1048576,
+    "gemini-3.8-flash": 1048576,
+    "gemini-3.1-pro-preview": 1048576,
+    "gemini-2.5-pro": 1048576,
+    "gemini-2.5-flash": 1048576,
+    "deepseek-v4-pro": 1048576,
+    "deepseek-v4.1-flash": 1048576,
+    "deepseek-v4-flash": 1048576,
+    "deepseek-chat": 128000,
+    "deepseek-reasoner": 128000,
+    "kimi-k3.1-pro": 1048576,
+    "kimi-k3": 1048576,
+    "kimi-k2.7-code": 262144,
+    "kimi-k2.6": 262144,
+    "qwen4-max": 1000000,
+    "qwen3.8-max": 1000000,
+    "qwen3.8-flash": 1000000,
+    "glm-5.3": 1048576,
+    "glm-5.3-flash": 1048576,
+    "glm-5": 200000,
+    "glm-4.7": 200000,
+    "MiniMax-M3": 1000000,
+    "MiniMax-M3.1-Flash": 1048576,
+    "minimax-m3": 1000000,
+    "minimax-m3.1-flash": 1048576,
+    "mistral-large-4": 1048576,
+    "mistral-large-4-0": 1048576,
+    "devstral-2512": 262144,
+    "gpt-oss-120b": 131072,
+    "grok-4.7": 500000,
+    "grok-4.6": 500000,
+    "grok-4.5": 500000,
+    "grok-4": 256000
+  },
+  "models": {
+    "openai-responses": "gpt-6.1-sol",
+    "anthropic": "claude-opus-5-5",
+    "openai-chat": null,
+    "copilot": "auto"
+  },
+  "levels": [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "hosts": [
+    [
+      "api.openai.com",
+      "openai"
+    ],
+    [
+      "chatgpt.com",
+      "openai"
+    ],
+    [
+      "api.anthropic.com",
+      "anthropic"
+    ],
+    [
+      "generativelanguage.googleapis.com",
+      "google"
+    ],
+    [
+      "api.x.ai",
+      "xai"
+    ],
+    [
+      "api.groq.com",
+      "groq"
+    ],
+    [
+      "api.mistral.ai",
+      "mistral"
+    ],
+    [
+      "amazonaws.com",
+      "amazon-bedrock"
+    ],
+    [
+      "openai.azure.com",
+      "azure"
+    ],
+    [
+      "services.ai.azure.com",
+      "azure-cognitive-services"
+    ],
+    [
+      "services.ai.azure.com",
+      "azure"
+    ],
+    [
+      "aiplatform.googleapis.com",
+      "google-vertex"
+    ],
+    [
+      "aiplatform.googleapis.com",
+      "google-vertex-anthropic"
+    ]
+  ],
+  "defaults": {
+    "model": "gpt-6-astra",
+    "api_base": "https://api.openai.com/v1",
+    "provider": "openai-responses",
+    "api_key_env": "OPENAI_API_KEY",
+    "auth": "auto",
+    "stream": true,
+    "prompt_cache_key": true,
+    "reasoning_effort": "high",
+    "reasoning_summary": null,
+    "service_tier": null,
+    "progress_updates": false,
+    "max_output_tokens": null,
+    "parallel_tool_calls": true,
+    "keep_reasoning_items": true,
+    "workdir": "/app",
+    "bash_timeout_s": 120,
+    "mlld_bin": null,
+    "mlld_box": "off",
+    "mlld_host_session": null,
+    "cache_keepalive_s": 240,
+    "cache_keepalive_max": null,
+    "tool_output_max_chars": 40000,
+    "image_max_bytes": 4000000,
+    "status_line": true,
+    "max_turns": 1000,
+    "max_cost_usd": null,
+    "pricing_per_token": null,
+    "context_window": null,
+    "shell_environment_policy": null,
+    "send_reasoning": "auto",
+    "request_extra": null,
+    "accounts": null,
+    "retry_budget_s": null,
+    "request_max_retries": 4,
+    "stream_max_retries": 5,
+    "unbounded_connection_retries": true,
+    "stream_idle_timeout_ms": 300000
+  }
+}

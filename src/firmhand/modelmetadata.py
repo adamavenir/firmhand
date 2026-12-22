@@ -9,16 +9,10 @@ import urllib.parse
 
 LIMITS = ("context_window", "max_output_tokens")
 # Firmhand's reasoning effort levels, in order; "none" turns thinking off where a model allows that.
-LEVELS = ("none", "low", "medium", "high", "xhigh", "max")
-DEFAULT_EFFORTS = ("low", "medium", "high", "xhigh", "max")      # what a model without published levels is offered
-# A service decides which levels a model takes, so they are kept per service: by the host of its API address, or by
-# the catalog's provider name where the catalog gives no address. Several names may serve one host, tried in order.
-HOST_PROVIDERS = (("api.openai.com", "openai"), ("chatgpt.com", "openai"), ("api.anthropic.com", "anthropic"),
-                  ("generativelanguage.googleapis.com", "google"), ("api.x.ai", "xai"), ("api.groq.com", "groq"),
-                  ("api.mistral.ai", "mistral"), ("amazonaws.com", "amazon-bedrock"), ("openai.azure.com", "azure"),
-                  ("services.ai.azure.com", "azure-cognitive-services"), ("services.ai.azure.com", "azure"),
-                  ("aiplatform.googleapis.com", "google-vertex"),
-                  ("aiplatform.googleapis.com", "google-vertex-anthropic"))
+_catalog = json.loads((Path(__file__).parent / "runtime/catalog.json").read_text(encoding="utf-8"))
+LEVELS = tuple(_catalog["levels"])
+DEFAULT_EFFORTS = LEVELS[1:]
+HOST_PROVIDERS = tuple(map(tuple, _catalog["hosts"]))
 
 
 def clean(value: Any) -> dict[str, Any]:
