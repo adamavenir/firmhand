@@ -56,7 +56,7 @@ class Connection:
             source = selected if plan["request_extra"] == "selected" else defaults
             plan["request_extra"] = source.get("request_extra")
         cfg.update(plan, model=model)
-        return choice["base"]
+        return choice["priceKeys"]
 
     @classmethod
     def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None,
@@ -74,7 +74,7 @@ class Connection:
             if not cfg.get("model") or not cfg.get("api_base"):
                 raise SetupNeeded("Set a model and api_base for this provider in config.json.")
             with contextlib.closing(History(binary, project())) as planner:
-                base = cls.resolve_model(planner, cfg, cfg["model"], effort, current=current, defer=resuming)
+                keys = cls.resolve_model(planner, cfg, cfg["model"], effort, current=current, defer=resuming)
             target = cls(store, cfg)
         except HistoryError as exc:
             raise Stop("Cannot select reasoning effort with mlld serve live.") from exc
@@ -82,7 +82,7 @@ class Connection:
             raise Stop("Invalid provider configuration.") from exc
         if target.plan and not store.has_login():
             raise SetupNeeded("No ChatGPT subscription login. Run `firmhand login`.")
-        target.catalog_name = base
+        target.price_keys = keys
         target.binary = binary
         target.requested = {"model": model, "effort": effort, "defaultModel": cfg["model"]}
         target.explicit_provider = provider
@@ -126,7 +126,7 @@ class Connection:
         if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
             raise Stop("Invalid saved model.")
         # A saved choice may select model parameters, never a gateway route or credential.
-        self.catalog_name = self.resolve_model(history, self.cfg, model, self.requested["effort"], saved=plan["effort"])
+        self.price_keys = self.resolve_model(history, self.cfg, model, self.requested["effort"], saved=plan["effort"])
 
     @property
     def options(self):

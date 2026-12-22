@@ -449,11 +449,10 @@ class Driver:
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
                   "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
-        base = getattr(self.target, "catalog_name", model)
         catalog = session.models_cache().get("models")
         cached = {}
         if isinstance(catalog, dict):
-            for name in (model, base, base.lower()):
+            for name in getattr(self.target, "price_keys", (model, model.lower())):
                 entry = catalog.get(name)
                 if isinstance(entry, dict) and isinstance(entry.get("pricing"), dict):
                     cached[name] = entry["pricing"]

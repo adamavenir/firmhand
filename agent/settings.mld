@@ -25,16 +25,16 @@ exe @modelParameters(model, provider, defaults, enabled, selected, window) = [
   => { ...@values, context_window: @limit }
 ]
 
+exe @priceKeys(model, base) = [ => [@model, @base, @base.toLowerCase()] ]
+
 exe @settings(options, prices, host) = [
   let @base = @baseModel(@options.model, @catalog.pricing.mx.keys)
-  let @alias = @base.toLowerCase()
+  let @keys = @priceKeys(@options.model, @base)
+  let @cached = @keys.map(@prices.cached[@item]).find(@item)
   let @rates = match [
     @options.pricing_per_token => @options.pricing_per_token
     @catalog.pricing[@base] => @catalog.pricing[@base]
-    @prices.cached[@options.model] => @prices.cached[@options.model]
-    @prices.cached[@base] => @prices.cached[@base]
-    @prices.cached[@alias] => @prices.cached[@alias]
-    * => {}
+    * => @cached ?? {}
   ]
   let @above = @rates.long_above ? @rates.long_above : @catalog.long_above
   >> Preserve explicit false or null; only an absent flag inherits true.
@@ -101,12 +101,12 @@ exe @resolveEffort(model, offered, levels, fallback, requested, saved, current) 
   => { effort: @fitEffort(@value, @offered, @levels, @fallback) }
 ]
 
-
 exe @resolveModel(input) = [
   let @model = @input.model
   let @base = @baseModel(@model, @catalog.pricing.mx.keys)
   let @caps = @capabilities(@model, @base, @input.host, @input.cache)
-  let @params = @modelParameters(@model, @input.provider, @input.defaults, @input.enabled, @input.selected, @caps.window)
+  let @params = @modelParameters(@model, @input.provider, @input.defaults, @input.enabled,
+                                 @input.selected, @caps.window)
   let @initial = @input.enabled ? @params.reasoning_effort : @input.effort
   let @facts = { provider: @input.provider, options: @input.enabled, effort: @initial }
   let @fallback = @catalog.defaults.reasoning_effort
@@ -114,7 +114,7 @@ exe @resolveModel(input) = [
                             @input.requested, @input.saved, @input.current)
   if !@input.defer && @fit.error [ => @fit ]
   let @resolved = @input.defer ? @params : { ...@params, reasoning_effort: @fit.effort }
-  => { base: @base, parameters: @resolved }
+  => { priceKeys: @priceKeys(@model, @base), parameters: @resolved }
 ]
 
 

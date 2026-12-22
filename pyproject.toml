@@ -54,7 +54,10 @@ package-dir = {"" = "src", "firmhand.agent" = "agent"}
 
 [tool.setuptools.package-data]
 "firmhand.agent" = ["*.mld", "providers/*.mld", "*.json", "prompt.md", "progress.md"]
-firmhand = ["prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json", "runtime/*.sh", "runtime/catalog.json", "runtime/progress.md", "web/*"]
+firmhand = [
+    "prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json",
+    "runtime/*.sh", "runtime/catalog.json", "runtime/progress.md", "web/*",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]

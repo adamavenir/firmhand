@@ -389,6 +389,7 @@ channel. Native `@http` returns a buffered response; replacing the Python stream
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
+
 ## Direct single-request mode
 
 With mlld alone, run `mlld agent/agent.mld --task "Explain recursion" --config /absolute/path/to/direct.json`.

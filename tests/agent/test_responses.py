@@ -292,7 +292,8 @@ def test_native_catalog_alias_window_and_service_precedence(provider_call):
     args = dict(model=model, provider="openai-responses", host="api.openai.com", defaults={}, selected={},
                 enabled=False, effort="low", cache={"efforts": {"openai": {"gw-gpt-6-astra": "max"}}})
     choice = provider_call("resolveModel", module="./settings.mld", input=args)
-    assert choice == {"base": "gpt-6-astra", "parameters": {"context_window": 272000, "reasoning_effort": "max"}}
+    assert choice["priceKeys"] == [model, "gpt-6-astra", "gpt-6-astra"]
+    assert choice["parameters"] == {"context_window": 272000, "reasoning_effort": "max"}
     args["cache"]["window"] = 4000
     args["cache"]["efforts"]["openai"][model] = "medium"
     choice = provider_call("resolveModel", module="./settings.mld", input=args)
