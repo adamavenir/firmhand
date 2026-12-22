@@ -84,12 +84,13 @@ def test_both_palettes_follow_the_logo_and_every_colour_can_be_read():
     assert DARK["shell"] == "#FF4D8D" and LIGHT["shell"] == "#D92A5E"           # the shell's $ is pink
     assert set(DARK) == set(LIGHT)
     for name, p in style.PALETTES.items():
-        for role in ("text", "dim", "accent", "ok", "err", "warn", "code", "shell", "str", "num"):
+        for role in ("text", "tool", "dim", "accent", "ok", "err", "warn", "code", "shell", "str", "num"):
             assert contrast(p[role], GROUND[name]) >= 4.0, (name, role)
             assert contrast(p[role], p["band"]) >= 3.5, (name, role, "on the band")
         assert contrast(p["add"], p["add_bg"]) >= 4.0 and contrast(p["del"], p["del_bg"]) >= 4.0
         assert contrast(p["text"], p["add_bg"]) >= 7 and contrast(p["text"], p["del_bg"]) >= 7
         assert 1.5 <= contrast(p["rule"], GROUND[name]) < contrast(p["dim"], GROUND[name])   # there, and quiet
+        assert contrast(p["dim"], GROUND[name]) < contrast(p["tool"], GROUND[name]) < contrast(p["text"], GROUND[name])
         assert all(contrast(c, GROUND[name]) >= 2.0 for c in meter.spectrum(p)), name
 
 

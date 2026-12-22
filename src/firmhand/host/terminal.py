@@ -106,6 +106,7 @@ class ToolGroup(ui.Deferred):
         first, last = entries[0].number, entries[-1].number
         numbers = str(first) if first == last else f"{first}–{last}"
         text = ui.summary_text([entry.source for entry in entries], active=False)
+        text.style = "tool"
         text.append(f" · {numbers}", style="dim")
         failed = [str(entry.number) for entry in entries if entry.status == "failed"]
         if failed:
@@ -113,8 +114,11 @@ class ToolGroup(ui.Deferred):
             text.append(f" · {note}", style="err")
         if any(entry.status == "outcome unknown" for entry in entries):
             text.append(" · outcome unknown", style="warn")
-        indent = Text(ui.PIPE + "  ", style="rule")
-        result = ui.gutter(self.console, Text(ui.BRANCH, style="rule"), text, indent)
+        prefix = ui.INDENT if self.console.width >= 40 else ui.PIPE + " "
+        mark = Text(prefix, style="rule")
+        mark.append("▾ " if self.expanded else "▸ ", style="tool")
+        indent = Text(prefix + "  ", style="rule")
+        result = ui.gutter(self.console, mark, text, indent)
         if self.expanded:
             digits = len(str(last))
             available = self.console.width - len(indent) - digits - 4
@@ -123,9 +127,10 @@ class ToolGroup(ui.Deferred):
             for entry in entries:
                 result.append("\n")
                 result.append_text(indent)
+                result.append(tui.TEXT_START)
                 result.append(f"{entry.number:>{digits}}  ", style="dim")
                 title = tui.fit(entry.title, column)
-                result.append(tui.pad(title, column) if entry.duration else title)
+                result.append(tui.pad(title, column) if entry.duration else title, style="tool")
                 if entry.duration:
                     result.append("  " + entry.duration, style="dim")
                 if entry.status:
