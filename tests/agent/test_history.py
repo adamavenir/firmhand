@@ -385,3 +385,18 @@ def test_mlld_tool_output_parity(launch, tmp_path, monkeypatch):
             if not flags:
                 history.withheld.add("id")
             assert history.tool_output("id", "hidden", 4, "log", 0, "0.1", None, flags) == "[withheld: secret]"
+
+
+def test_native_status_and_edit_notices_match_host(tmp_path, provider_call, monkeypatch):
+    worker = run.Driver(tmp_path, None)
+    host = worker.host
+    monkeypatch.setattr(run.agent, "now", lambda: host.meta["t0"] + 93)
+    host.meta.update(turn=7, cost_usd=1.125, last_context_tokens=12000, input_tokens=2000000, output_tokens=4000)
+    for known, window in ((True, 200000), (False, None)):
+        host.cfg["context_window"] = window
+        host.meta["cost_known"] = known
+        assert provider_call("statusLine", module="./transcript.mld", stats=worker.status_facts()) == host.status_line()
+    fact = dict(kind="edit", before=3, after=2, tail=1)
+    assert provider_call("notice", module="./transcript.mld", fact=fact) == (
+        "[harness] loaded your edited transcript.json (3 -> 2 items; the 1 items of the current turn were appended "
+        "after them).")

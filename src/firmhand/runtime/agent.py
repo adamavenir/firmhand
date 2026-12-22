@@ -732,7 +732,8 @@ class SessionHost:
         self.saved_bytes: int = 0           # its size
         self.edited_pending: bool = False   # an edited transcript has not yet been accepted by the API
         self.context_est: int | None = None # the estimated context after an edit, until a request reports usage
-        self.notes: list[str] = []          # harness notes queued for the next turn
+        self.structured_notes = False
+        self.notes: list[Any] = []          # harness notes queued for the next turn
         self.state_loaded = False           # start() has read the session's transcript and metadata
         self.meta: dict[str, Any] = {
             "turn": 0, "t0": now(), "status": "running", "finish_summary": None, "model_calls": 0,
@@ -801,7 +802,11 @@ class SessionHost:
             if "progress_updates" in data and type(data["progress_updates"]) is not bool:
                 raise ValueError("progress_updates must be true or false")
         except Exception as exc:  # noqa: BLE001
-            self.notes.append(f"[harness] config.json is not valid JSON ({exc}); the previous settings stay in effect.")
+            if self.structured_notes:
+                self.notes.append(dict(kind="config", detail=str(exc)))
+            else:
+                self.notes.append(f"[harness] config.json is not valid JSON ({exc}); "
+                                  "the previous settings stay in effect.")
             return
         cfg = dict(DEFAULT_CONFIG)
         cfg.update(data)
@@ -828,8 +833,11 @@ class SessionHost:
         """Give tool calls left without a result (a crash mid-turn) an error result, so the next request is valid."""
         added = (pair_calls or self.provider.pair_calls)(self.items, NO_RESULT)
         if added:
-            self.notes.append(f"[harness] {added} tool call(s) had no result because the agent process stopped "
-                              "before they returned; each got an error result. Re-run them if still needed.")
+            if self.structured_notes:
+                self.notes.append(dict(kind="missing", count=added))
+            else:
+                self.notes.append(f"[harness] {added} tool call(s) had no result because the agent process stopped "
+                                  "before they returned; each got an error result. Re-run them if still needed.")
             self.journal("tool_result_repair", added=added)
             self.save_transcript()
             self.save_meta()
@@ -887,8 +895,11 @@ class SessionHost:
             if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
                 raise ValueError("expected {\"items\": [ {...}, ... ]}")
         except Exception as exc:  # noqa: BLE001
-            self.notes.append(f"[harness] transcript.json was edited but could not be loaded ({exc}); "
-                              "the previous transcript is used.")
+            if self.structured_notes:
+                self.notes.append(dict(kind="invalid", detail=str(exc)))
+            else:
+                self.notes.append(f"[harness] transcript.json was edited but could not be loaded ({exc}); "
+                                  "the previous transcript is used.")
             self.transcript_sha = sha(raw)
             return
         before = self.saved_len
@@ -909,8 +920,11 @@ class SessionHost:
         self.transcript_sha = sha(raw)
         self.edited_pending = True
         self.meta["transcript_edits"] += 1
-        kept = f"; the {len(tail)} items of the current turn were appended after them" if tail else ""
-        self.notes.append(f"[harness] loaded your edited transcript.json ({before} -> {len(items)} items{kept}).")
+        if self.structured_notes:
+            self.notes.append(dict(kind="edit", before=before, after=len(items), tail=len(tail)))
+        else:
+            kept = f"; the {len(tail)} items of the current turn were appended after them" if tail else ""
+            self.notes.append(f"[harness] loaded your edited transcript.json ({before} -> {len(items)} items{kept}).")
         self.context_est = t1
         self.journal("transcript_edit", when=when, items_before=before, items_after=len(items), tail=len(tail),
                      bytes_before=self.saved_bytes, bytes_after=len(raw), tokens_before=t0 or None, tokens_after_est=t1,

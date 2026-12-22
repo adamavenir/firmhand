@@ -49,6 +49,7 @@ def attach_images(ack, messages):
 class Driver:
     def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False):
         self.host = agent.SessionHost(directory)
+        self.host.structured_notes = True
         self.target = store if isinstance(store, Connection) else None
         self.link = self.target if self.target and not self.target.plan else None
         self.store = self.target.store if self.target else store
@@ -373,7 +374,7 @@ class Driver:
         self.host.items.extend(reply["output"])
         if reply["status"] == "incomplete":
             detail = json.dumps(reply.get("incomplete_details"))
-            self.host.notes.append(f"[harness] the model response was cut off: {detail}")
+            self.host.notes.append(dict(kind="cut", detail=detail))
         if batch["pending"] is not bool(batch["calls"]):
             raise Stop("Unexpected workspace checkpoint instruction")
         if batch["pending"]:
@@ -383,12 +384,22 @@ class Driver:
                                     pending=True, model=self.host.cfg["model"])
             self.host.save_meta()
 
+    def status_facts(self):
+        m = self.host.meta
+        window, estimate = self.host.cfg.get("context_window"), self.host.context_est
+        return dict(turn=m["turn"], used=f"{m['last_context_tokens']:,}", input=f"{m['input_tokens']:,}",
+                    cached=f"{m['cached_tokens']:,}", output=f"{m['output_tokens']:,}", cost=f"{m['cost_usd']:.2f}",
+                    known=m.get("cost_known", True), window=f"{int(window):,}" if window else None,
+                    copilot=bool(self.link and self.link.sdk),
+                    estimate=f"{estimate:,}" if estimate is not None else None,
+                    minutes=f"{(agent.now() - m['t0']) / 60:.1f}")
+
     def accept(self, batch):
         turn, reply = batch["turn"], batch["reply"]
         self.load_transcript_if_edited(when="mid-turn")
         plan = self.history.finish_turn(edited=self.host.edited_pending, pending=self.replace_pending,
                                         roles=[item.get("role") for item in reply["output"]],
-                                        notices=self.host.notes, status=self.host.status_line(),
+                                        notices=self.host.notes, status=self.status_facts(),
                                         empty=batch["disposition"] == "empty",
                                         more=batch["more"], chat=self.next_prompt is not None,
                                         interrupted=self.interrupted)

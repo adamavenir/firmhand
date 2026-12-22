@@ -1,3 +1,36 @@
+>> The host supplies locale-independent numeric strings with the same decimal rounding as the UI.
+exe @statusLine(stats) = [
+  if @stats.isString() [ => @stats ]
+  let @used = @stats.copilot ? (@stats.estimate ?? @stats.used) : @stats.used
+  let @window = @stats.window ? ` / ${@stats.window}` : ""
+  let @cost = @stats.known ? ` | $${@stats.cost}` : ""
+  let @context = `[harness] turn ${@stats.turn} | context ${@used}${@window} tokens`
+  let @totals = `total in ${@stats.input} (cached ${@stats.cached}) out ${@stats.output}${@cost}`
+  => `${@context} | ${@totals} | ${@stats.minutes} min elapsed`
+]
+
+exe @notice(fact) = [
+  if @fact.isString() [ => @fact ]
+  if @fact.kind == "cut" [ => `[harness] the model response was cut off: ${@fact.detail}` ]
+  if @fact.kind == "config" [
+    let @prefix = `[harness] config.json is not valid JSON (${@fact.detail});`
+    => `${@prefix} the previous settings stay in effect.`
+  ]
+  if @fact.kind == "invalid" [
+    let @prefix = `[harness] transcript.json was edited but could not be loaded (${@fact.detail});`
+    => `${@prefix} the previous transcript is used.`
+  ]
+  if @fact.kind == "missing" [
+    let @prefix = `[harness] ${@fact.count} tool call(s) had no result because the agent process stopped`
+    => `${@prefix} before they returned; each got an error result. Re-run them if still needed.`
+  ]
+  if @fact.kind == "edit" [
+    let @kept = @fact.tail ? `; the ${@fact.tail} items of the current turn were appended after them` : ""
+    => `[harness] loaded your edited transcript.json (${@fact.before} -> ${@fact.after} items${@kept}).`
+  ]
+  bail "Unknown harness notice"
+]
+
 exe @developer(text) = [
   => { type: "message", role: "developer", content: [{ type: "input_text", text: @text }] }
 ]
@@ -13,8 +46,8 @@ exe @turnRoute(more, chat, empty, interrupted) = match [
 >> A new user item can contain local images that the host freezes on save, so refresh both views.
 exe @finishTurn(edited, pending, roles, notices, status, empty, more, chat, interrupted) = [
   let @replace = @edited || @roles.includes("user")
-  let @warnings = @notices.length ? [@developer(@notices.join("\n"))] : []
-  let @notes = @empty ? @warnings : [...@warnings, @developer(@status)]
+  let @warnings = @notices.length ? [@developer(@notices.map(@notice(@item)).join("\n"))] : []
+  let @notes = @empty ? @warnings : [...@warnings, @developer(@statusLine(@status))]
   let @route = @turnRoute(@more, @chat, @empty, @interrupted)
   => {
     notes: @notes, snapshot: @pending || @replace, update: @replace ? "replace" : "append",
@@ -93,4 +126,4 @@ exe @summaries(output) = [
   => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
 ]
 
-export { @turnRoute, @userItem, @summaries, @finishTurn, @advance, @recoverInput, @portable }
+export { @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance, @recoverInput, @portable }
