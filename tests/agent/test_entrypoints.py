@@ -81,3 +81,29 @@ def test_agent_self_edit_waits_for_next_launch(launch, tmp_path, monkeypatch):
     assert snapshot != run.AGENT_DIR and not snapshot.exists()
     assert run.main() == 1
     assert len(server.requests) == 3
+
+
+def test_positional_prompt_uses_native_terminal_once(launch, tmp_path, monkeypatch):
+    from firmhand.host.terminal import Terminal
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import DummyInput
+    from prompt_toolkit.output import DummyOutput
+
+    server, _ = launch
+    server.script = [[fakes.say("First answer.")]]
+    monkeypatch.setattr(sys, "argv", ["firmhand", "!literal prompt"])
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+
+    def enter(screen):
+        screen.messages.put(None)
+        return screen
+
+    monkeypatch.setattr(Terminal, "__enter__", enter)
+    monkeypatch.setattr(Terminal, "__exit__", lambda *_: None)
+    with create_app_session(input=DummyInput(), output=DummyOutput()):
+        assert run.console() == 0
+    request, = server.requests
+    assert json.dumps(request["input"]).count("!literal prompt") == 1
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert run.has_history(directory)

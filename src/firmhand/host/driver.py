@@ -933,10 +933,13 @@ def main(argv=None, *, default_tui=False):
     parser.add_argument("--allow-account-change", action="store_true",
                         help="allow --resume to send existing context to a different account or provider")
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
+    parser.add_argument("first", nargs="?", help="initial message for the interactive terminal")
     args = parser.parse_args(argv)
     if default_tui and not any((args.chat, args.p is not None, args.check, args.sessions,
                                 args.fork is not None, args.history is not None)):
         args.tui = True
+    if args.first is not None and (not args.tui or not args.first.strip()):
+        parser.error("an initial message requires the TUI and non-empty text")
     if args.tui and (os.name != "posix" or not sys.stdin.isatty() or not sys.stdout.isatty()):
         parser.error("--tui requires a POSIX terminal; use --chat for line input")
     if args.allow_account_change and args.resume is None:
@@ -999,7 +1002,8 @@ def run_command(args, binary):
                     return 0
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
                 with Terminal(lambda: list_sessions(binary), provider=link.label, store=store,
-                              resuming=args.resume is not None, config=link.cfg) as screen:
+                              resuming=args.resume is not None, config=link.cfg, first=args.first) as screen:
+                    args.first = None
                     rc = run_session(args, link, binary, screen)
                 if not screen.switch:
                     return rc
@@ -1178,6 +1182,7 @@ def sessions_command(argv):
 
     parser = argparse.ArgumentParser(prog="firmhand sessions")
     cli.session_arguments(parser)
+    parser.add_argument("first", nargs="?", help="initial message for the interactive terminal")
     args = parser.parse_args(argv)
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary and args.action != "rm":
@@ -1225,8 +1230,8 @@ def console():
             return cli.main(args)
         except (Stop, HistoryError, OSError) as exc:
             sys.exit(str(exc))
-    # Keep other existing subcommands available on this branch.
-    if args and (not args[0].startswith("-") or args[0] == "--version"):
+    # The legacy CLI interprets any other positional argument as a prompt for its Python agent.
+    if args and args[0] in ("--version", "models", "trace", "acp", "web", "stats", "doctor", "gc", "update", "check"):
         from firmhand.cli import main as command
         return command(args)
     return launch(args, default_tui=True)

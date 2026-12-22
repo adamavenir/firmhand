@@ -437,7 +437,7 @@ class Inbox(queue.Queue):
 class Terminal(ui.PasteBuffer):
     BROWSE = object()
 
-    def __init__(self, sessions, *, resuming=False, provider="ChatGPT", store=None, config=None):
+    def __init__(self, sessions, *, resuming=False, provider="ChatGPT", store=None, config=None, first=None):
         super().__init__(Path.cwd())
         self.store = store
         self.needs_login = False
@@ -472,6 +472,10 @@ class Terminal(ui.PasteBuffer):
         self.renderer = ui.Renderer(self.console, thinking=settings.get("show_thinking"), live=True, theme=theme)
         self.renderer.logc = self.scrollback
         self.messages = Inbox()
+        if first is not None:
+            # argv is literal prompt text, never an editor command or a shell shortcut.
+            self.waiting = False
+            self.messages.put(Queued(attachments.Message(first), first, {}, {}, {}))
         self.shell = None
         self.directory = None
         self.provider = provider
