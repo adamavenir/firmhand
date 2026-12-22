@@ -55,6 +55,16 @@ exe @sdkBody(cfg, items) = [
   }
 ]
 
+exe @measurement(value) = [ => @value.isNumber() && @value > 0 && @value % 1 == 0 ]
+
+>> Re-evaluate against the configured ceiling, not the last measurement: the active tier can grow.
+exe @sdkWindow(model, configured, sample) = [
+  if @sample.model != @model || !@measurement(@sample.limit) [ => null ]
+  let @digits = @configured.isString() && @configured.match(/^\s*[0-9]+\s*$/) != null
+  let @cap = @digits || @configured.isNumber() ? @configured - (@configured % 1) : 0
+  => @cap > 0 && @cap < @sample.limit ? @cap : @sample.limit
+]
+
 exe @sdkReply(result) = [
   if @result.http [ => @failure({}, @result.http, null) ]
   let @u = @result.usage
@@ -62,7 +72,10 @@ exe @sdkReply(result) = [
     input_tokens: @u.inputTokens ?? 0, output_tokens: @u.outputTokens ?? 0,
     input_tokens_details: { cached_tokens: @u.cacheReadTokens ?? 0, cache_write_tokens: @u.cacheWriteTokens ?? 0 }
   }
-  let @base = { model: @result.model, usage: @usage, status: "completed" }
+  let @context = @result._provider_context_tokens
+  let @base = {
+    model: @result.model, usage: @usage, status: "completed", "context"?: @measurement(@context) ? @context : null
+  }
   if @u.contentFilterTriggered || @u.finishReason == "content_filter" [
     => { ...@base, output: [], refusal: { type: "content_filter" } }
   ]
@@ -95,4 +108,4 @@ exe @sdkReply(result) = [
   => { ...@base, output: @output, status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }
 ]
 
-export { @sdkBody, @sdkReply }
+export { @sdkBody, @sdkReply, @sdkWindow }

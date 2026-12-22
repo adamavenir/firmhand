@@ -453,6 +453,7 @@ def test_copilot_provider(launch, tmp_path, monkeypatch):
             messages = [{"content": "Check", "toolRequests": [tool], "chunkIndex": 0, "chunkCount": 2},
                         {"content": "ing.", "toolRequests": [tool], "chunkIndex": 1, "chunkCount": 2}]
         return {"model": "gpt-5", "messages": messages, "_provider_context_window": 12345,
+                "_provider_context_tokens": 12000,
                 "usage": {"inputTokens": 50, "outputTokens": 10, "cacheReadTokens": 5, "cacheWriteTokens": 2}}
 
     bridge.request.side_effect = sdk
@@ -469,6 +470,7 @@ def test_copilot_provider(launch, tmp_path, monkeypatch):
     assert events[3]["data"]["toolCallId"] == "one" and "echo" in events[3]["data"]["result"]["content"]
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
+    assert meta["last_context_tokens"] == 12000
     assert meta["copilot_window"] == {"model": "gpt-5", "limit": 12345} and meta["input_tokens"] == 100
     assert meta["tool_calls"] == 1 and meta["cached_tokens"] == 10 and meta["cache_write_tokens"] == 4
     assert "fixture-user" not in json.dumps(history_events(directory, conversation=True))
@@ -515,3 +517,16 @@ def test_copilot_rejects_custom_destination(launch, tmp_path, monkeypatch):
     with pytest.raises(run.Stop, match="official SDK"):
         run.main()
     bridge.request.assert_not_called()
+
+
+def test_copilot_window_rechecks_model_and_ceiling(provider_call):
+    def window(limit, configured=None, model="selected"):
+        return provider_call("sdkWindow", module="./providers/copilot.mld", model="selected", configured=configured,
+                             sample={"model": model, "limit": limit})
+
+    assert window(200000, "120000") == 120000
+    assert window(10000, 120000) == 10000
+    assert window(200000) == 200000
+    assert window(200000, model="previous") is None
+    for bad in (0, -2, True, 0.5, "123"):
+        assert window(bad) is None

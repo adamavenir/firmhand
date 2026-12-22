@@ -8,7 +8,8 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   let @tokens = @tokenUsage(@reply.usage)
   >> Refusals still cost tokens. Do not copy provider diagnostics, model names or incomplete details to the journal.
   let @usageOnly = {
-    model: @cfg.model, status: @reply.status, usage: { cost_usd: @reply.usage.cost_usd }, _latency_s: @reply._latency_s
+    model: @cfg.model, status: @reply.status, "context"?: @cfg.provider == "copilot" ? @reply.context : null,
+    usage: { cost_usd: @reply.usage.cost_usd }, _latency_s: @reply._latency_s
   }
   let @billing = @response.refused ? @usageOnly : @reply
   let @accounting = @account(@totals, @tokens, @cfg, @billing, @balance, @request)

@@ -94,12 +94,18 @@ class Driver:
         resumed = self.load_state()
         self.load_config()
         self.host.prepare()
-        if self.link and self.link.sdk:
-            self.window = providers.Copilot()
-            self.window.apply_window(self.host)
         hooks.attach(self.host, self.host.h, Path.cwd())
         self.show_session(self.host.meta["turn"])
         return resumed
+
+    def apply_window(self, sample):
+        model = self.host.cfg["model"]
+        limit = self.history.pure("providers/copilot.mld", "sdkWindow", model=model,
+                                  configured=self.link.cfg.get("context_window"), sample=sample)
+        if limit is not None:
+            self.host.cfg["context_window"] = limit
+            self.host.meta["copilot_window"] = sample
+            self.show_session(self.host.meta["turn"])
 
     def account_tag(self, history):
         # Native forks keep the tape key. Unrelated sessions should not carry a shared account identifier.
@@ -488,10 +494,8 @@ class Driver:
                         raise Stop("Unexpected SDK question from agent.mld")
                     response = self.link.call_sdk(sdk_body)
                     limit = response.get("_provider_context_window")
-                    if type(limit) is int and limit > 0:
-                        self.host.meta["copilot_window"] = {"model": self.host.cfg["model"], "limit": limit}
-                        self.window.apply_window(self.host)
-                        self.show_session(self.host.meta["turn"])
+                    if limit is not None:
+                        self.apply_window({"model": self.host.cfg["model"], "limit": limit})
                     update(response, "sdk_reply")
                     reply = {"chosen": "1"}
                     sdk_body = None
@@ -657,6 +661,8 @@ class Driver:
         status = "error"
         try:
             with conversation(self.host.cfg["mlld_bin"], self.host.h) as self.history:
+                if self.link and self.link.sdk and self.host.meta.get("copilot_window"):
+                    self.apply_window(self.host.meta["copilot_window"])
                 self.history.withheld.update(self.withheld)
                 self.history.open()
                 if self.followup is None:
