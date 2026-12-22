@@ -36,6 +36,7 @@ def test_direct_bootstrap(launch, agent_mlld, tmp_path):
     assert json.loads(direct("none").stdout)["status"] == "requires_workspace"
     assert len(server.requests) == 2
 
+
 def invoke(agent_mlld, home, *options):
     command = [agent_mlld, str(run.AGENT_DIR / "agent.mld"), "--task", "First question", *options]
     return subprocess.run(command, capture_output=True, text=True, timeout=30, env={"HOME": str(home)})
@@ -65,3 +66,29 @@ def test_direct_provider_selection(launch, agent_mlld, tmp_path, provider, path,
         assert reply["status"] == "done" and reply["answer"] == answer, reply
         assert api.paths == [path] and api.requests[0]["model"] == "override"
         assert not {"authorization", "x-api-key"}.intersection(api.headers[0])
+
+
+@pytest.mark.parametrize("budget, expected", [(1, 2), (0, 1)])
+def test_direct_retry_budget(launch, agent_mlld, tmp_path, monkeypatch, budget, expected):
+    server, _ = launch
+    server.script = [[], [fakes.say("Recovered")]]
+    config = tmp_path / "direct.json"
+    config.write_text(json.dumps(dict(auth="none", api_base=server.url, retry_budget_s=budget, max_turns=1)))
+    original = fakes.send_sse
+
+    def transient(handler, events):
+        if len(server.requests) == 1:
+            return fakes.send_json(handler, 503, {"message": "private diagnostic"}, {"Retry-After": "0.1"})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", transient)
+    result = invoke(agent_mlld, tmp_path, "--config", str(config))
+    assert result.returncode == 0, result.stderr.splitlines()[-1]
+    assert "private diagnostic" not in result.stdout
+    reply = json.loads(result.stdout)
+    assert len(server.requests) == expected, reply
+    if budget:
+        assert server.requests[0] == server.requests[1]
+        assert reply["answer"] == "Recovered" and reply["usage"]["totals"]["model_calls"] == 1
+    else:
+        assert reply["http"] == 503

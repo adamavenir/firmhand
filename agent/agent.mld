@@ -90,7 +90,14 @@ exe @copilot(cfg, items) = [
 ]
 
 >> Waiting is a host clock operation, not a workspace script or a shell inside the pinned project.
-exe @pause(seconds) = [
+>> Direct execution has no host timer. Only pass the bounded numeric delay, never response text or a PATH lookup.
+exe @timer(seconds) = cmd { /bin/sleep "$seconds" }
+
+exe @pause(seconds, standalone) = [
+  if @standalone [
+    let @elapsed = try @timer(@seconds)
+    => @elapsed.ok
+  ]
   @bridge.set({ pause: @seconds })
   => match ask "Delay elapsed" [ "Ready" => true ]
 ]
@@ -142,16 +149,18 @@ const @result = loop(endless) [
   ]
   if @canRenew && (@reply.http == 401 || @reply.status == "login_rejected") => done @renew(@prior)
   let @failed = @reply.status != "completed" && @reply.status != "incomplete"
-  if @failed && @start.standalone => done @reply
-  let @fix = @failed && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
+  let @fix = @failed && !@start.standalone && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
   if @fix && @fix.turn == @turn && @fix.changed == true [
     continue { ...@prior, items: @fix.items }
   ]
   let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
   if @failed && !@plan => done @reply
   if @plan [
-    @bridge.set({ retry: @plan.event })
-    if @plan.event.wait_s > 0 [ let @wait = @pause(@plan.event.wait_s) ]
+    if !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
+    if @plan.event.wait_s > 0 [
+      let @wait = @pause(@plan.event.wait_s, @start.standalone)
+      if !@wait => done @reply
+    ]
     >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
     continue { ...@prior, retries: @plan.state }
   ]
@@ -184,7 +193,7 @@ const @result = loop(endless) [
   let @messages = @more ? (@ack.steer ?? []) : [@message]
   let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)
   let @continuing = @messages.length == 0
-  if @empty && @continuing [ let @delay = @pause(0.2) ]
+  if @empty && @continuing [ let @delay = @pause(0.2, false) ]
   continue {
     items: @context, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
     no_options: @prior.no_options, blanks: @continuing ? @response.blanks : 0,

@@ -406,8 +406,11 @@ from subscription settings: direct mode does not read account state or switch to
 
 `--model` and `--effort` override the file. Direct mode does not load project instructions or session files.
 
+Direct mode shares the hosted request and stream retry budgets. Positive waits require `/bin/sleep`; if the
+timer is unavailable, the agent returns the failure rather than retrying early.
+
 The same loop returns JSON with `status`, `answer`, `usage` and `balance` for a completed reply. Check `status`:
 `requires_workspace` means a tool was requested but **not** executed. Use `firmhand -p` for workspace execution,
-retries, editable context and durable sessions. Standalone execution must not inherit model script access to
+editable context and durable sessions. Standalone execution must not inherit model script access to
 provider credentials or rely on script-recorded history until [mlld #719](https://github.com/mlld-lang/mlld/pull/719)
 provides the isolation and recording guarantees needed here.
