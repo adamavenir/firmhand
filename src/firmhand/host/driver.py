@@ -426,10 +426,10 @@ class Driver:
             if steering:
                 self.check_login()
                 messages = [as_message(value) for value in steering]
-                self.submit(messages)
-                for message in messages:
-                    self.host.observe("steered", text=message.text, labels=message.labels)
-                ack["steer"] = [message.text for message in messages]
+                plan = self.submit(messages)
+                ack["steer"] = plan["steer"]
+                for message, text in zip(messages, ack["steer"]):
+                    self.host.observe("steered", text=text, labels=message.labels)
                 attach_images(ack, messages)
         return plan["route"], ack
 
@@ -451,7 +451,8 @@ class Driver:
             "options": {key: self.host.cfg[key] for key in fields if key in self.host.cfg},
             "prices": {"table": agent.PRICING, "cached": cached,
                        "long_above": agent.LONG_CONTEXT_ABOVE},
-            "host": {"id": self.host.meta["session_id"], "user": self.host.user, "prompt": self.host.prompt,
+            "host": {"id": self.host.meta["session_id"], "user": self.host.user,
+                     "prompt": self.host.prompt_facts or self.host.prompt,
                      "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
                      "timeout": self.host.cfg.get("bash_timeout_s"),
                      "connection": self.link.inputs() if self.link else {}},
@@ -657,7 +658,7 @@ class Driver:
         for message in messages:
             images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
                       for data in message.images]
-            entries.append({"text": message.text, "before": message.context_before, "images": images})
+            entries.append({"text": message.shared or message.text, "before": message.context_before, "images": images})
         plan = self.history.submit(entries, prefix, initial=initial, restart=self.restart,
                                    state=self.edit_state(), followup=followup)
         if "title" in plan:
@@ -1049,6 +1050,11 @@ def run_command(args, binary):
     return run_session(args, link, binary, None)
 
 
+def native_context(binary, cwd, **options):
+    with contextlib.closing(History(binary, project())) as planner:
+        return planner.pure("context.mld", "contextBlock", facts=session.context_facts(cwd, **options))
+
+
 def run_session(args, link, binary, screen):
     cwd = Path.cwd()
     worker = None
@@ -1130,7 +1136,7 @@ def run_session(args, link, binary, screen):
             project_ready(cwd, False, link.store)
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary), fit_reasoning=False)
         text = message.text
-        context = session.context_block(cwd, project=session.trust(cwd) is True)
+        context = native_context(binary, cwd, project=session.trust(cwd) is True)
         task = context + text + "\n"
         (directory / "task.md").write_text(task, encoding="utf-8")
         initial = context, Message(text + "\n", message.images, context_before=message.context_before)

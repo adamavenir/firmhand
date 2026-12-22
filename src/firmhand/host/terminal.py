@@ -404,8 +404,8 @@ class ShellJob:
             return
         host.renderer.shell(self.command, rc, clean(output))
         if share:
-            text = f"I ran this command myself:\n$ {self.command}\n{output.rstrip()}\n[exit {rc}]"
-            host.messages.put(attachments.Message(text))
+            result = dict(command=self.command, output=output.rstrip(), exit=rc)
+            host.messages.put(attachments.Message("", shared=result))
             later = "at its next step" if host.busy else "with your next message"
             host.renderer.info(Text(f"The model will see this output {later} (!! runs without sharing).", style="dim"))
 
@@ -1087,7 +1087,7 @@ class Terminal(ui.PasteBuffer):
         entry = self.messages.get()
         while entry is self.BROWSE or isinstance(entry, (tuple, attachments.Message)):
             if isinstance(entry, attachments.Message):
-                shared.append(entry.text)
+                shared.append(entry.shared or entry.text)
                 entry = self.messages.get()
                 continue
             if entry is self.BROWSE:

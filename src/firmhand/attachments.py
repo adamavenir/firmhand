@@ -22,7 +22,8 @@ class Message:
     text: str
     images: tuple[bytes, ...] = field(default=(), repr=False)
     labels: tuple[str, ...] = ()
-    context_before: tuple[str, ...] = field(default=(), repr=False)
+    context_before: tuple[str | dict, ...] = field(default=(), repr=False)
+    shared: dict | None = field(default=None, repr=False)
 
 
 def budget(cfg: dict[str, Any]) -> int:

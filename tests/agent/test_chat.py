@@ -164,3 +164,23 @@ def test_chat_shared_context_matches_live_and_replayed_users(launch, tmp_path, m
     assert users[0].endswith("start") and users[1:] == ["One\n", "a", "b", "Two"]
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"] == users
+
+
+def test_context_and_prompt_templates_match_host(launch, tmp_path, monkeypatch, provider_call):
+    from firmhand.runtime import progress
+    (tmp_path / "AGENTS.md").write_text("  Brief. 🎈\n  End.\n")
+    monkeypatch.setattr(run.session, "skills", lambda *a: [dict(name="s", description="info", path="s.md",
+                                                                 model_invocation=True)])
+    for trusted in (False, True):
+        opts = dict(project=trusted, mcp_names=["test"], max_chars=10)
+        facts = run.session.context_facts(tmp_path, **opts)
+        actual = provider_call("contextBlock", module="./context.mld", facts=facts)
+        assert actual == run.session.context_block(tmp_path, **opts)
+        assert ("Brief." in actual) == trusted
+    prompt = dict(text="use {transcript_path} {image_part}", path="$&/tmp", image="input_image",
+                  enabled=True, progress=progress.PROMPT)
+    assert provider_call("instructions", module="./context.mld", prompt=prompt) == (
+        "use $&/tmp input_image" + progress.PROMPT)
+    result = dict(command="printf x", output="x", exit=7)
+    assert provider_call("shellText", module="./context.mld", value=result) == (
+        "I ran this command myself:\n$ printf x\nx\n[exit 7]")

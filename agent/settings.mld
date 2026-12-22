@@ -1,3 +1,5 @@
+import { @instructions } from "./context.mld"
+
 >> Match prefixed gateway names to the most specific built-in price and window keys.
 exe @baseModel(model, known) = [
   let @slug = @model.split("@").at(0).split("/").at(-1).split(":").at(0)
@@ -48,7 +50,7 @@ exe @settings(options, prices, host) = [
     request_max_retries: @options.request_max_retries ?? 4, stream_max_retries: @options.stream_max_retries ?? 5,
     retry_budget_s: @options.retry_budget_s,
     rates: @rates, long_above: @above - (@above % 1),
-    prompt: @host.prompt, user: @host.user, session: @host.id, chat: @host.chat
+    prompt: @instructions(@host.prompt), user: @host.user, session: @host.id, chat: @host.chat
   }
 ]
 

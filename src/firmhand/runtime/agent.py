@@ -733,6 +733,7 @@ class SessionHost:
         self.edited_pending: bool = False   # an edited transcript has not yet been accepted by the API
         self.context_est: int | None = None # the estimated context after an edit, until a request reports usage
         self.structured_notes = False
+        self.prompt_facts: dict | None = None
         self.notes: list[Any] = []          # harness notes queued for the next turn
         self.state_loaded = False           # start() has read the session's transcript and metadata
         self.meta: dict[str, Any] = {
@@ -822,6 +823,11 @@ class SessionHost:
         except FileNotFoundError:
             raw = b"You are a coding agent.\n"
             p.write_bytes(raw)
+        if self.structured_notes:
+            self.prompt_facts = dict(text=raw.decode("utf-8"), path=str(self.h / "transcript.json"),
+                                     image=self.provider.image_part, enabled=self.cfg.get("progress_updates") is True,
+                                     progress=_progress.PROMPT)
+            return
         # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
         # the API whose format transcript.json is in.
         self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
