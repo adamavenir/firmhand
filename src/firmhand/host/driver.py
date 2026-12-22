@@ -46,6 +46,18 @@ def attach_images(ack, messages):
         ack["images"] = [[agent.image_part(data) for data in message.images] for message in messages]
 
 
+def status_facts(host, copilot=None):
+    if copilot is None:
+        copilot = host.cfg.get("provider") == providers.COPILOT
+    m = host.meta
+    window, estimate = host.cfg.get("context_window"), host.context_est
+    return dict(turn=m["turn"], used=f"{m['last_context_tokens']:,}", input=f"{m['input_tokens']:,}",
+                cached=f"{m['cached_tokens']:,}", output=f"{m['output_tokens']:,}", cost=f"{m['cost_usd']:.2f}",
+                known=m.get("cost_known", True), window=f"{int(window):,}" if window else None,
+                copilot=copilot,
+                estimate=f"{estimate:,}" if estimate is not None else None,
+                minutes=f"{(agent.now() - m['t0']) / 60:.1f}")
+
 class Driver:
     def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False,
                  cwd=None, diagnostic=False):
@@ -393,14 +405,7 @@ class Driver:
             self.host.save_meta()
 
     def status_facts(self):
-        m = self.host.meta
-        window, estimate = self.host.cfg.get("context_window"), self.host.context_est
-        return dict(turn=m["turn"], used=f"{m['last_context_tokens']:,}", input=f"{m['input_tokens']:,}",
-                    cached=f"{m['cached_tokens']:,}", output=f"{m['output_tokens']:,}", cost=f"{m['cost_usd']:.2f}",
-                    known=m.get("cost_known", True), window=f"{int(window):,}" if window else None,
-                    copilot=bool(self.link and self.link.sdk),
-                    estimate=f"{estimate:,}" if estimate is not None else None,
-                    minutes=f"{(agent.now() - m['t0']) / 60:.1f}")
+        return status_facts(self.host, bool(self.link and self.link.sdk))
 
     def accept(self, batch):
         turn, reply = batch["turn"], batch["reply"]

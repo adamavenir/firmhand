@@ -1361,3 +1361,39 @@ def test_identical_followups_deliver_with_their_own_ids_and_empty_the_queue(proj
     assert [e["queue_id"] for e in seen if e["type"] == "user"] == ids
     assert c.state()["queued_messages"] == []
     assert not c.queued and not c.deferred
+
+
+def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, monkeypatch):
+    from firmhand.runtime import agent
+    from firmhand.host.stream import StreamTurn
+
+    def no_legacy(*args, **kwargs):
+        raise AssertionError("streaming clients must not invoke the Python turn loop")
+
+    monkeypatch.setattr(agent.Agent, "run_turn", no_legacy)
+    actions = []
+    apply = StreamTurn.apply
+
+    def record(self, action):
+        actions.append(action["op"])
+        return apply(self, action)
+
+    monkeypatch.setattr(StreamTurn, "apply", record)
+    srv = FakeResponses([[call("mlld", 1, source="show 42", timeout_s=90000),
+                          call("mlld", 2, source="show 24", timeout_s=0)]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        project.hub.controller(sid).agent.cfg["max_turns"] = 1
+        seen = []
+        project.events(sid, seen)
+        assert project.request(f"/api/sessions/{sid}/message", {"text": "run"})[0] == 200
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="native stream turn limit")
+        assert actions == ["stage", "stream", "accept", "tool", "tool", "commit"]
+        assert next(e for e in seen if e["type"] == "turn_end")["status"] == "stopped_max_turns"
+        assert len(srv.requests) == 1
+        transcript = (session.sessions_dir() / sid / "transcript.json").read_text()
+        assert transcript.count("timeout_s must be between") == 2
+    finally:
+        srv.close()

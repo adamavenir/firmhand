@@ -1167,7 +1167,7 @@ class SessionHost:
             return 1 if status in ("error", "stopped_usage_limit") else 0
 
 
-class Agent(SessionHost):
+class StreamHost(SessionHost):
     # Session metadata can retain an older version after an upgrade.
     user_agent = f"firmhand/{VERSION}"
 
@@ -1941,6 +1941,179 @@ class Agent(SessionHost):
         self.save_transcript()
         self.save_meta()
 
+    def stage_stream(self, overflow_compacted):
+        m = self.meta
+        self._check_cancel()
+        self.load_transcript_if_edited()
+        # Older histories and offline edits may still refer to local files. Freeze them before the first send.
+        frozen = _images.capture(self)
+        if frozen is not self.items:
+            self.items = frozen
+            self.save_transcript()
+        self.flush_notes()
+        for text, images in self.take_pending():
+            self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
+            self.journal("user", text=text, queued=True, images=len(images))
+            self.observe("delivered", text=text, images=images)
+        m["turn"] += 1
+        if not overflow_compacted:
+            self.compact_context()
+
+    def start_stream(self, progress):
+        m = self.meta
+        if progress is not None:
+            note = progress.note()
+            if note:
+                self.append_note(note)
+                self.journal("progress_reminder", count=progress.sent)
+                self.save_transcript()
+        self.observe("model_call", turn=m["turn"])
+        checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
+        return checkpoint
+
+    def recover_stream(self, exc, overflow_compacted):
+        m = self.meta
+        # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
+        if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
+            return "error", self.failure_text(exc)
+        if _compaction.overflow(exc):
+            if not overflow_compacted and self.compact_context(force=True):
+                return None
+            window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
+            return "context_full", (f"the context no longer fits the model's window{window} tokens "
+                                    f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
+        last_good = self.state_dir / "transcript.last_good.json"
+        if self.edited_pending and exc.rejects_transcript_edit() and last_good.is_file():
+            self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
+            reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
+            self.append_note(f"[harness] the API rejected your edited transcript ({reason}); "
+                             f"the last accepted transcript was restored. Error: {exc.body[:1500]}")
+            self.journal("transcript_revert", error=exc.body[:1500])
+            self.edited_pending = False
+            self.save_transcript()
+            self.save_meta()
+            return None
+        if exc.status == 400 and UNPAIRED.search(exc.body) and self.repair_tool_pairs():
+            return None
+        image_rejected = ((exc.status in (400, 422)
+                           and (re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)
+                                or image_input_error(exc.body)))
+                          or (exc.status == 200 and image_input_error(exc.body)))
+        if image_rejected and self.provider.strip_images(self.items):
+            # A rejected image part poisons every later request, including crash resumes: drop the attachments
+            # and keep going rather than losing the run.
+            # strip_images already leaves the existing rejection marker in place of each image.
+            if exc.status in (400, 422):
+                self.append_note(f"[harness] the API rejected an attached image (HTTP {exc.status}), "
+                                 "so every image attached so far was removed from your transcript. "
+                                 "Inspect such files with a script before viewing them. Error: " + exc.body[:1000])
+            self.journal("image_strip", error=exc.body[:1000])
+            self.save_transcript()
+            self.save_meta()
+            return None
+        if (exc.status == 400 and re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)
+                and self.provider.strip_reasoning(self.items)):
+            # Encrypted reasoning only verifies for the model that produced it, e.g. after /model.
+            self.append_note("[harness] the API rejected earlier reasoning items (HTTP 400), so "
+                             "they were removed from your transcript. Error: " + exc.body[:1000])
+            self.journal("reasoning_strip", error=exc.body[:1000])
+            self.save_transcript()
+            self.save_meta()
+            return None
+        if exc.code == USAGE_LIMIT_CODE:
+            return "stopped_usage_limit", ("Usage limit reached on your ChatGPT plan (or on Firmhand's share "
+                                           f"of it). Manage usage: {_auth.USAGE_URL}")
+        if exc.code == "context_length_exceeded" or re.search(
+                r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
+                r"exceeded the model's context size",
+                exc.body, re.I):
+            window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
+            return "context_full", (f"the context no longer fits the model's window{window} tokens "
+                                    f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
+        return "error", self.failure_text(exc)
+
+    def receive_stream(self, resp, checkpoint):
+        m = self.meta
+        self.edited_pending = False      # the API accepted what we sent
+        if resp.get("_steered"):
+            self.steered(list(resp["_steered"]))
+        self.account(resp)
+        if checkpoint is not None:
+            self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
+        refused = self.handle_refusal(resp)
+        if refused:
+            self.save_transcript()
+            self.save_meta()
+            return refused
+        new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
+        return new_items, calls, reply
+
+    def empty_stream(self, new_items, empty_replies, retry):
+        self.items.extend(item for item in new_items if item.get("role") == "user")
+        self.save_transcript()
+        self.save_meta()
+        if not retry:
+            return ("the model returned no assistant text or tool calls in 3 consecutive responses; "
+                    "no final answer was received")
+        self.log(f"model returned no assistant text or tool calls; retrying in {RETRY_DELAY_S:g}s "
+                 f"({empty_replies}/2)")
+        self.observe("retry", reason="the model sent an empty reply", status=None, wait_s=RETRY_DELAY_S,
+                     attempt=empty_replies, max_retries=2, layer="empty")
+        self._sleep(RETRY_DELAY_S)
+
+    def accept_stream(self, resp, new_items, reply, progress):
+        if progress is not None:
+            progress.observe(reply)
+        response_start = len(self.items)
+        self.items.extend(new_items)
+        if resp.get("status") == "incomplete":
+            self.notes.append(f"[harness] the model response was cut off: {json.dumps(resp.get('incomplete_details'))}")
+        if reply:
+            self.journal("assistant", text=reply)
+        if resp.get("input_transformations"):        # Anthropic: thinking blocks the API dropped (e.g. after edits)
+            self.journal("input_transformations", entries=resp["input_transformations"])
+        return response_start
+
+    def apply_tool(self, k, call, args, result):
+        self._check_cancel()
+        name = call.get("name")
+        m = self.meta
+        m["tool_calls"] += 1
+        self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False))
+        # output: where a bash command's output is being written, for a display to show it as it comes
+        self._command_failures = []
+        self.observe("tool_start", name=name, args=args,
+                     output=str(self.out_path(k)) if name == TOOL and result is None else None)
+        if result is None:
+            try:
+                if name == TOOL:
+                    result = self.tool_mlld(args, k)
+                else:
+                    result = f"unknown tool {name}"
+            except Cancelled:
+                raise
+            except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash
+                result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
+                self.journal("tool_error", tool=name, error=result[:3000])
+        self.items.append(self.provider.tool_result(call.get("call_id"), result))
+        self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
+
+    def commit_stream(self, response_start, calls, status=None):
+        m = self.meta
+        # The next disposable session imports the new tool output too. Keep this estimate out of billing.
+        if calls and self.cfg.get("provider") == _providers.COPILOT:
+            self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])
+        self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
+        self.flush_notes()                                 # so transcript.json is exactly what the next call sends
+        line = status() if status else self.status_line()
+        if self.cfg.get("status_line", True):
+            self.append_note(line)
+        self.save_transcript()
+        self.save_meta()
+        self.log(line[10:] + f" | {len(calls)} tool calls | {len(self.items)} items")
+
+
+class Agent(StreamHost):
     def run_turn(self, interactive: bool = False) -> tuple[str, str]:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
@@ -1956,135 +2129,36 @@ class Agent(SessionHost):
                 return "stopped_max_turns", f"max_turns={self.cfg.get('max_turns')} reached"
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
-            self._check_cancel()
-            self.load_transcript_if_edited()
-            # Older histories and offline edits may still refer to local files. Freeze them before the first send.
-            frozen = _images.capture(self)
-            if frozen is not self.items:
-                self.items = frozen
-                self.save_transcript()
-            self.flush_notes()
-            for text, images in self.take_pending():
-                self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
-                self.journal("user", text=text, queued=True, images=len(images))
-                self.observe("delivered", text=text, images=images)
-            m["turn"] += 1
-            if not overflow_compacted:
-                self.compact_context()
+            self.stage_stream(overflow_compacted)
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
-            if progress is not None:
-                note = progress.note()
-                if note:
-                    self.append_note(note)
-                    self.journal("progress_reminder", count=progress.sent)
-                    self.save_transcript()
-            self.observe("model_call", turn=m["turn"])
-            checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
+            checkpoint = self.start_stream(progress)
             try:
                 resp = self.call_model()
             except ModelError as exc:
-                # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
-                if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
-                    return "error", self.failure_text(exc)
+                failure = self.recover_stream(exc, overflow_compacted)
+                if failure:
+                    return failure
                 if _compaction.overflow(exc):
-                    if not overflow_compacted and self.compact_context(force=True):
-                        overflow_compacted = True
-                        continue
-                    window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-                    return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                            f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
-                last_good = self.state_dir / "transcript.last_good.json"
-                if self.edited_pending and exc.rejects_transcript_edit() and last_good.is_file():
-                    self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
-                    reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
-                    self.append_note(f"[harness] the API rejected your edited transcript ({reason}); "
-                                     f"the last accepted transcript was restored. Error: {exc.body[:1500]}")
-                    self.journal("transcript_revert", error=exc.body[:1500])
-                    self.edited_pending = False
-                    self.save_transcript()
-                    self.save_meta()
-                    continue
-                if exc.status == 400 and UNPAIRED.search(exc.body) and self.repair_tool_pairs():
-                    continue
-                image_rejected = ((exc.status in (400, 422)
-                                   and (re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)
-                                        or image_input_error(exc.body)))
-                                  or (exc.status == 200 and image_input_error(exc.body)))
-                if image_rejected and self.provider.strip_images(self.items):
-                    # A rejected image part poisons every later request, including crash resumes: drop the attachments
-                    # and keep going rather than losing the run.
-                    # strip_images already leaves the existing rejection marker in place of each image.
-                    if exc.status in (400, 422):
-                        self.append_note(f"[harness] the API rejected an attached image (HTTP {exc.status}), "
-                                         "so every image attached so far was removed from your transcript. "
-                                         "Inspect such files with a script before viewing them. Error: " + exc.body[:1000])
-                    self.journal("image_strip", error=exc.body[:1000])
-                    self.save_transcript()
-                    self.save_meta()
-                    continue
-                if (exc.status == 400 and re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)
-                        and self.provider.strip_reasoning(self.items)):
-                    # Encrypted reasoning only verifies for the model that produced it, e.g. after /model.
-                    self.append_note("[harness] the API rejected earlier reasoning items (HTTP 400), so "
-                                     "they were removed from your transcript. Error: " + exc.body[:1000])
-                    self.journal("reasoning_strip", error=exc.body[:1000])
-                    self.save_transcript()
-                    self.save_meta()
-                    continue
-                if exc.code == USAGE_LIMIT_CODE:
-                    return "stopped_usage_limit", ("Usage limit reached on your ChatGPT plan (or on Firmhand's share "
-                                                   f"of it). Manage usage: {_auth.USAGE_URL}")
-                if exc.code == "context_length_exceeded" or re.search(
-                        r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
-                        r"exceeded the model's context size",
-                        exc.body, re.I):
-                    window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-                    return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                            f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
-                return "error", self.failure_text(exc)
+                    overflow_compacted = True
+                continue
             except _auth.NeedLogin as exc:
                 return "error", f"{exc}"
-            self.edited_pending = False      # the API accepted what we sent
-            if resp.get("_steered"):
-                self.steered(list(resp["_steered"]))
-            self.account(resp)
+            received = self.receive_stream(resp, checkpoint)
+            if isinstance(received, str):
+                return "stopped_refusal", received
             overflow_compacted = False
-            if checkpoint is not None:
-                self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
-            refused = self.handle_refusal(resp)
-            if refused:
-                self.save_transcript()
-                self.save_meta()
-                return "stopped_refusal", refused
-            new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
+            new_items, calls, reply = received
             if not calls and not reply.strip() and resp.get("status") != "incomplete":
                 # A completed API request can still contain no answer. Retry without adding empty assistant turns
                 # or extra harness notes to the context; the trace and usage keep every attempt.
                 empty_replies += 1
-                self.items.extend(item for item in new_items if item.get("role") == "user")
-                self.save_transcript()
-                self.save_meta()
-                if empty_replies >= 3:
-                    return "error", ("the model returned no assistant text or tool calls in 3 consecutive responses; "
-                                     "no final answer was received")
-                self.log(f"model returned no assistant text or tool calls; retrying in {RETRY_DELAY_S:g}s "
-                         f"({empty_replies}/2)")
-                self.observe("retry", reason="the model sent an empty reply", status=None, wait_s=RETRY_DELAY_S,
-                             attempt=empty_replies, max_retries=2, layer="empty")
-                self._sleep(RETRY_DELAY_S)
+                error = self.empty_stream(new_items, empty_replies, empty_replies < 3)
+                if error:
+                    return "error", error
                 continue
             empty_replies = 0
-            if progress is not None:
-                progress.observe(reply)
-            response_start = len(self.items)
-            self.items.extend(new_items)
-            if resp.get("status") == "incomplete":
-                self.notes.append(f"[harness] the model response was cut off: {json.dumps(resp.get('incomplete_details'))}")
-            if reply:
-                self.journal("assistant", text=reply)
-            if resp.get("input_transformations"):        # Anthropic: thinking blocks the API dropped (e.g. after edits)
-                self.journal("input_transformations", entries=resp["input_transformations"])
+            response_start = self.accept_stream(resp, new_items, reply, progress)
             for k, call in enumerate(calls, 1):
                 self._check_cancel()
                 name = call.get("name")
@@ -2094,35 +2168,8 @@ class Agent(SessionHost):
                     args, result = {}, f"{name}: arguments are not valid JSON ({exc})"
                 else:
                     result = call.get("invalid") or invalid_arguments(name, args)
-                m["tool_calls"] += 1
-                self.journal("tool_call", tool=name, args=json.dumps(args, ensure_ascii=False))   # whole: replay and traces need it
-                # output: where a bash command's output is being written, for a display to show it as it comes
-                self._command_failures = []
-                self.observe("tool_start", name=name, args=args,
-                             output=str(self.out_path(k)) if name == TOOL and result is None else None)
-                if result is None:
-                    try:
-                        if name == TOOL:
-                            result = self.tool_mlld(args, k)
-                        else:
-                            result = f"unknown tool {name}"
-                    except Cancelled:
-                        raise
-                    except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash
-                        result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
-                        self.journal("tool_error", tool=name, error=result[:3000])
-                self.items.append(self.provider.tool_result(call.get("call_id"), result))
-                self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
-            # The next disposable session imports the new tool output too. Keep this estimate out of billing.
-            if calls and self.cfg.get("provider") == _providers.COPILOT:
-                self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])
-            self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
-            self.flush_notes()                                 # so transcript.json is exactly what the next call sends
-            if self.cfg.get("status_line", True):
-                self.append_note(self.status_line())
-            self.save_transcript()
-            self.save_meta()
-            self.log(self.status_line()[10:] + f" | {len(calls)} tool calls | {len(self.items)} items")
+                self.apply_tool(k, call, args, result)
+            self.commit_stream(response_start, calls)
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.
             if not calls and resp.get("status") != "incomplete":
                 return ("replied" if interactive else "done"), reply

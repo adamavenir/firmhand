@@ -1,6 +1,6 @@
 """A session driven by a program instead of the terminal interface: the web and desktop interface (server.py).
 
-A Controller owns one session's Agent. It runs each turn in a thread, as the terminal interface does (a snapshot of
+A Controller owns one streaming client. It runs each turn in a thread (a snapshot of
 the files first, the environment and instructions in front of the first message, messages typed meanwhile delivered at
 the model's next step), and reports what happens as plain dicts to whoever listens. What has happened before is read
 back from the journal with history(), in the same shapes.
@@ -21,7 +21,8 @@ from typing import Any, Callable
 
 from firmhand import attachments, export, hooks, inputs, session, ui
 from firmhand.runtime import imagefiles
-from firmhand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
+from firmhand.host.stream import StreamingClient
+from firmhand.runtime.agent import Cancelled, SessionBusy, StreamHost, image_part
 from firmhand.snapshots import SnapshotError, Snapshots
 from firmhand.suggestions import Suggestions
 
@@ -200,7 +201,7 @@ said_item = ui.said_item
 class Controller:
     def __init__(self, session_dir: Path, cwd: Path) -> None:
         self.dir, self.cwd = session_dir, cwd
-        self.agent = Agent(session_dir)
+        self.agent = StreamingClient(session_dir)
         self.agent.log_to_stderr = False
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
@@ -669,7 +670,7 @@ class Controller:
             parts.append(image_part(data))
         if self.fresh:
             trusted = self.agent.cfg.get("project_instructions", True) is not False
-            text = session.context_block(self.cwd, project=trusted, mcp_names=self.mcp_names) + text
+            text = self.agent.context(self.cwd, project=trusted, mcp_names=self.mcp_names) + text
             self.fresh = False
         elif self.mcp_refresh is not None:
             text = self.mcp_refresh + "\n\n" + text
@@ -1040,7 +1041,7 @@ class Controller:
         meta = {**self.agent.meta, "status": "idle", "finish_summary": None}
         session.fork_mlld(meta, self.dir, d)
         session._atomic_write_json(d / ".state" / "meta.json", meta)
-        copy = Agent(d)                                    # writes the transcript with its hash and last good copy
+        copy = StreamHost(d)
         copy.log_to_stderr = False
         copy.start()
         copy.items = items

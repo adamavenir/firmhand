@@ -2,6 +2,13 @@ import { @digest, @tokenUsage } from "./providers/openai.mld"
 import { @summaries } from "./transcript.mld"
 import { @account } from "./usage.mld"
 
+exe @completion(calls, incomplete, spoken, previous) = [
+  let @unfinished = @calls.length > 0 || @incomplete
+  let @empty = !@unfinished && !@spoken
+  let @blanks = @empty ? (@previous ?? 0) + 1 : 0
+  => { unfinished: @unfinished, empty: @empty, blanks: @blanks, more: @unfinished || (@empty && @blanks < 3) }
+]
+
 >> The host needs ordered call IDs. Keep the dispatch list and the empty-response counter in the loop.
 exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   let @response = @digest(@reply)
@@ -20,15 +27,15 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
     => { batch: @batch, calls: [], blanks: 0 }
   ]
   let @calls = @response.calls.map(@item.call_id)
-  let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
-  let @empty = !@unfinished && @response.answer.trim().length == 0
-  let @blanks = @empty ? (@previousBlanks ?? 0) + 1 : 0
+  let @word = @response.answer.trim().length > 0
+  let @plan = @completion(@calls, @reply.status == "incomplete", @word, @previousBlanks)
+  let @empty = @plan.empty
   >> Literal answers like "0" and "false" are falsy in mlld but still belong in the journal and UI.
   let @spoken = !@empty && @response.answer.length > 0
   let @disposition = match [
 
     @empty => "empty"
-    !@unfinished => "final"
+    !@plan.unfinished => "final"
     @spoken => "commentary"
     * => "continue"
   ]
@@ -40,9 +47,9 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
     "events"?: @cfg.diagnostic ? (@reply._events ?? { completed: 0, items: 0, count: 0 }) : null,
     ...@accounting, disposition: @disposition, entry: @entry, calls: @calls, pending: @calls.length > 0,
     reply: { model: @reply.model, status: @reply.status, output: @kept, incomplete_details: @reply.incomplete_details },
-    summaries: @summaries(@reply.output ?? []), more: @unfinished || (@empty && @blanks < 3)
+    summaries: @summaries(@reply.output ?? []), more: @plan.more
   }
-  => { batch: @batch, calls: @response.calls, blanks: @blanks }
+  => { batch: @batch, calls: @response.calls, blanks: @plan.blanks }
 ]
 
-export { @responsePlan }
+export { @completion, @responsePlan }

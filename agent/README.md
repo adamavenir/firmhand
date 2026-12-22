@@ -11,6 +11,9 @@ uv run firmhand --sessions
 uv run firmhand --resume SESSION -p "Explain the installation steps."
 ```
 
+`firmhand "message"` submits a literal first prompt to the TUI. `firmhand check` runs the native agent against
+the configured provider in a disposable workspace. It is a live diagnostic, unlike `--check`.
+
 `--check` verifies provider configuration and runs a constant expression through mlld's model-authored live
 protocol in an isolated temporary directory, without calling a provider. `-p`, `--chat` and `--tui` use the
 configured provider and run scripts in the current directory.
@@ -370,3 +373,19 @@ that request. Ctrl-C cancels a wait. Failed attempts do not add transcript items
 
 Run `uv run pytest -q --real-mlld tests/agent` with mlld installed. Tests compare requests, replies and tool arguments
 against Python reference behavior using loopback fake providers and a mocked Copilot bridge.
+
+
+### Streaming clients
+
+Web, desktop and ACP run `stream.mld` through `host.stream.StreamingClient`. The client keeps its original editable,
+provider-shaped history and branch/rewind format, not a terminal tape. The live interpreter is required for these
+clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local tests the
+workspace runner can be a fake, but the loop itself needs the real interpreter.
+
+The turn loop issues ordered stage, stream, accept, tool and commit operations. `StreamTurn` validates each operation
+against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
+partial answers and cancellation working without sending credentials, raw streams or image bytes through the receipt
+channel. Native `@http` returns a buffered response; replacing the Python stream reader requires incremental events.
+Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
+context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
+Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.

@@ -116,6 +116,9 @@ def mlld_bin_dir(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def offline_mlld(request, monkeypatch, mlld_bin_dir, installed_mlld):
     # Subprocess tests (e.g. the container runner and ACP) need the same executable as in-process agents.
+    # The workspace fake does not implement the agent language. Only scripts run on it.
+    if installed_mlld:
+        monkeypatch.setenv("FIRMHAND_MLLD_BIN", installed_mlld)
     if request.config.getoption("--real-mlld"):
         if not installed_mlld:
             pytest.fail("--real-mlld requires mlld on PATH")
