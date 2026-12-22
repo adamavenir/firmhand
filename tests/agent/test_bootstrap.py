@@ -2,6 +2,7 @@
 import contextlib
 import json
 import subprocess
+import time
 
 import pytest
 
@@ -33,7 +34,8 @@ def test_direct_bootstrap(launch, agent_mlld, tmp_path):
     assert body["model"] == "gw-gpt-6-astra" and body["stream"]
     assert "<context>" in str(body["input"]) and "Test native input" in str(body["input"])
     assert "{transcript_path}" not in body["instructions"] and "transcript.json" in body["instructions"]
-    assert json.loads(direct("none").stdout)["status"] == "requires_workspace"
+    stop = json.loads(direct("none").stdout)
+    assert stop["status"] == "requires_workspace" and stop["tools"] == [{"valid": True, "timeout_s": 120}]
     assert len(server.requests) == 2
 
 
@@ -76,7 +78,10 @@ def test_direct_retry_budget(launch, agent_mlld, tmp_path, monkeypatch, budget, 
     config.write_text(json.dumps(dict(auth="none", api_base=server.url, retry_budget_s=budget, max_turns=1)))
     original = fakes.send_sse
 
+    timestamps = []
+
     def transient(handler, events):
+        timestamps.append(time.monotonic())
         if len(server.requests) == 1:
             return fakes.send_json(handler, 503, {"message": "private diagnostic"}, {"Retry-After": "0.1"})
         return original(handler, events)
@@ -88,7 +93,30 @@ def test_direct_retry_budget(launch, agent_mlld, tmp_path, monkeypatch, budget, 
     reply = json.loads(result.stdout)
     assert len(server.requests) == expected, reply
     if budget:
+        assert timestamps[1] - timestamps[0] >= 0.1
         assert server.requests[0] == server.requests[1]
         assert reply["answer"] == "Recovered" and reply["usage"]["totals"]["model_calls"] == 1
     else:
         assert reply["http"] == 503
+
+def test_direct_conversation(launch, agent_mlld, tmp_path):
+    server, _ = launch
+    server.script = [[], [fakes.say("First answer")], [fakes.say("Second answer")]]
+    config = tmp_path / "direct.json"
+    config.write_text(json.dumps(dict(auth="none", api_base=server.url, max_turns=2)))
+    command = [agent_mlld, str(run.AGENT_DIR / "agent.mld"), "--conversation", "--config", str(config)]
+
+    def converse(questions):
+        return subprocess.run(command, input=json.dumps(questions), capture_output=True, text=True,
+                              timeout=45, env={"HOME": str(tmp_path)})
+
+    assert converse(["First question", " "]).returncode != 0 and not server.requests
+    result = converse(["First question", "Next question"])
+    assert result.returncode == 0, result.stderr.splitlines()[-1]
+    reply = json.loads(result.stdout)
+    assert reply.get("answers") == ["First answer", "Second answer"], reply
+    assert reply["answer"] == "Second answer" and reply["usage"]["totals"]["model_calls"] == 3
+    first, repeated, last = server.requests
+    assert first == repeated and "Next question" not in str(first)
+    assert str(last["input"]).count("<context>") == 1
+    assert "First answer" in str(last["input"]) and last["input"][-1]["content"][0]["text"] == "Next question"

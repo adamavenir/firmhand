@@ -392,7 +392,7 @@ Both loops share the completion/blank-response planner, tool validation and time
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
 
-## Direct single-request mode
+## Direct headless mode
 
 With mlld alone, run `mlld agent/agent.mld --task "Explain recursion" --config /absolute/path/to/direct.json`.
 Supply a trusted JSON file with `--config`, or create `~/.firmhand/direct.json`. This is deliberately separate
@@ -406,8 +406,17 @@ from subscription settings: direct mode does not read account state or switch to
 
 `--model` and `--effort` override the file. Direct mode does not load project instructions or session files.
 
-Direct mode shares the hosted request and stream retry budgets. Positive waits require `/bin/sleep`; if the
-timer is unavailable, the agent returns the failure rather than retrying early.
+Direct mode shares the hosted request and stream retry budgets. Waits use mlld pacing. A failed attempt adds
+no usage, whereas an empty completion counts toward usage and stops after three consecutive blanks.
+
+For a scripted conversation, supply a nonempty JSON array of prompts instead of `--task`:
+
+```sh
+printf '%s\n' '["Explain recursion", "Give an example"]' | mlld agent/agent.mld --conversation
+```
+
+All prompts are validated first. The agent keeps context in memory and sends each follow-up only after the
+previous prompt has a final answer. On completion `answers` lists the replies in order and `answer` is the last.
 
 The same loop returns JSON with `status`, `answer`, `usage` and `balance` for a completed reply. Check `status`:
 `requires_workspace` means a tool was requested but **not** executed. Use `firmhand -p` for workspace execution,

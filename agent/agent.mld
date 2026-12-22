@@ -89,14 +89,18 @@ exe @copilot(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
->> Waiting is a host clock operation, not a workspace script or a shell inside the pinned project.
->> Direct execution has no host timer. Only pass the bounded numeric delay, never response text or a PATH lookup.
-exe @timer(seconds) = cmd { /bin/sleep "$seconds" }
-
+>> The direct CLI has no host timer. Pace two local ticks, rounding up to whole milliseconds.
+>> Check elapsed time too: a runtime without pacing must stop rather than retry a rate-limited request early.
 exe @pause(seconds, standalone) = [
   if @standalone [
-    let @elapsed = try @timer(@seconds)
-    => @elapsed.ok
+    let @ms = @seconds * 1000
+    let @delay = @ms - (@ms % 1) + 1
+    let @pace = `${@delay}ms`
+    let @before = @now.parseTime()
+    let @ticks = for parallel(2, @pace) @tick in [1, 2] => @tick
+    let @after = @now.parseTime()
+    let @elapsed = (@after.seconds - @before.seconds) * 1000 + (@after.nanos - @before.nanos) / 1000000
+    => @ticks == [1, 2] && @elapsed >= @ms
   ]
   @bridge.set({ pause: @seconds })
   => match ask "Delay elapsed" [ "Ready" => true ]
@@ -117,6 +121,43 @@ exe @renew(prior) = [
     retries: @prior.retries, turns: @prior.turns ?? 0, refreshed: true
   }
   => { status: "refresh", checkpoint: @saved }
+]
+
+exe @directStep(start, prior, batch, response, items, turn, spent) = [
+  let @answers = @prior.answers ?? []
+  let @final = @batch.disposition == "final"
+  let @accepted = @final ? [...@answers, @batch.entry.text] : @answers
+  let @next = @start.questions[@accepted.length]
+  let @blank = @batch.disposition == "empty" && @batch.more
+  if @blank || (@final && @next != null) [
+    if @blank [
+      let @slept = @pause(0.2, true)
+      if !@slept [ => { status: "empty", usage: @batch.usage, balance: @batch.balance } ]
+    ]
+    let @follow = @blank ? [] : [@next]
+    let @history = @advance(@items, @batch.reply.output, [], { append: [] }, @follow)
+    => { resume: true, state: {
+      items: @history, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+      no_options: @prior.no_options, answers: @accepted, blanks: @response.blanks,
+      turns: @blank ? @spent + 1 : 0
+    } }
+  ]
+  let @status = match [
+    @final => "done"
+    @batch.disposition == "refused" => "refused"
+    @batch.disposition == "empty" => "empty"
+    @batch.pending => "requires_workspace"
+    * => "incomplete"
+  ]
+  >> Validate the same plan as the workspace would, but never expose script text or arguments in CLI output.
+  let @checks = for @tool in @response.calls [
+    let @action = @prepareTool(@tool, @start.options.bash_timeout_s)
+    => @action.error ? { valid: false } : { valid: true, timeout_s: @action.timeout }
+  ]
+  => {
+    status: @status, answer: @batch.entry.text, usage: @batch.usage, balance: @batch.balance,
+    "answers"?: @start.series ? @accepted : null, "tools"?: @batch.pending ? @checks : null
+  }
 ]
 
 const @start = @bootstrap(@input.sdk, @input.cli)
@@ -155,12 +196,12 @@ const @result = loop(endless) [
   ]
   let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
   if @failed && !@plan => done @reply
+  if @plan && !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
+  if @plan && @plan.event.wait_s > 0 [
+    let @wait = @pause(@plan.event.wait_s, @start.standalone)
+    if !@wait => done @reply
+  ]
   if @plan [
-    if !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
-    if @plan.event.wait_s > 0 [
-      let @wait = @pause(@plan.event.wait_s, @start.standalone)
-      if !@wait => done @reply
-    ]
     >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
     continue { ...@prior, retries: @plan.state }
   ]
@@ -168,15 +209,9 @@ const @result = loop(endless) [
   let @selection = { model: @cfg.model, effort: @cfg.effort }
   let @batch = { ...@response.batch, turn: @turn, selection: @selection }
   >> Never execute a workspace script or ask for a checkpoint without the isolated host.
-  if @start.standalone [
-    let @status = match [
-      @batch.disposition == "final" => "done"
-      @batch.disposition == "refused" => "refused"
-      @batch.pending => "requires_workspace"
-      * => "incomplete"
-    ]
-    done { status: @status, answer: @batch.entry.text, usage: @batch.usage, balance: @batch.balance }
-  ]
+  let @step = @start.standalone ? @directStep(@start, @prior, @batch, @response, @items, @turn, @spent) : null
+  if @step.resume => continue @step.state
+  if @start.standalone => done @step
   @bridge.set({ batch: @batch })
   if @batch.disposition == "refused" => done { status: "refused" }
   let @results = @dispatch(@turn, @response.calls, @start.host.timeout)
