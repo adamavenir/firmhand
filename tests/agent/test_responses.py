@@ -72,7 +72,10 @@ def test_native_settings_match_reference_pricing(launch, tmp_path, provider_call
     _, store = launch
     worker = run.Driver(tmp_path / "session", store)
     worker.host.cfg.update(model=model, pricing_per_token=override)
-    monkeypatch.setattr(run.agent, "cached_pricing", lambda name: {"input": 0.002, "long_above": 4000})
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    pricing = {"input": 0.002, "long_above": 4000}
+    (home / "models.json").write_text(json.dumps({"models": {model: {"pricing": pricing}}}))
     reference = run.agent.Agent(tmp_path / "reference")
     reference.cfg.update(worker.host.cfg)
     expected = reference._rates(0)
@@ -264,3 +267,21 @@ def test_early_done_marker_never_dispatches_later_calls(launch, monkeypatch):
     assert run.main() == 1
     execute.assert_not_called()
     assert len(server.requests) == 1
+
+
+def test_catalog_aliases(provider_call):
+    for name in ("gw-gpt-6-astra", "gateway-CLAUDE-opus-5", "vendor/GPT-5:latest@x", "other/Unknown"):
+        result = provider_call("baseModel", module="./settings.mld", model=name, known=list(run.agent.PRICING))
+        assert result == run.agent.base_model(name)
+
+
+def test_selected_model_parameters_reset_on_restore(provider_call):
+    defaults = dict(context_window=None, max_output_tokens=None, reasoning_effort="low", service_tier=None,
+                    image_max_bytes=100, request_extra=None)
+    selected = dict(context_window=8000, max_output_tokens=42, image_max_bytes=None, reasoning_effort="high",
+                    request_extra="selected")
+    for model, settings, window in (("a", selected, 100), ("b", {}, 200), ("auto", {}, 500)):
+        plan = provider_call("modelParameters", module="./settings.mld", model=model, provider="copilot",
+                             defaults=defaults, selected=settings, enabled=True, window=window)
+        assert plan == {**defaults, **settings, "image_max_bytes": 100,
+                        "context_window": {"a": 8000, "b": 200, "auto": None}[model]}

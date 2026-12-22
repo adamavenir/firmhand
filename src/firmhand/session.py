@@ -521,10 +521,10 @@ def models_stale() -> bool:
     return time.time() - float(models_cache().get("fetched") or 0) > MODELS_TTL_S
 
 
-def context_window(model: str, *, cache: dict[str, Any] | None = None) -> int | None:
+def context_window(model: str, *, cache: dict[str, Any] | None = None, base: str | None = None) -> int | None:
     known = (models_cache().get("models") or {}) if cache is None else cache
     cached = modelmetadata.clean(known.get(model))
-    bm = base_model(model)
+    bm = base if base is not None else base_model(model)
     return (cached.get("context_window") or CONTEXT_WINDOWS.get(model)
             or CONTEXT_WINDOWS.get(bm) or CONTEXT_WINDOWS.get(bm.lower())
             or modelmetadata.lookup(model).get("context_window") or modelmetadata.lookup(bm).get("context_window"))
@@ -574,10 +574,11 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
                                 ("reasoning_effort", "context_window", "max_output_tokens", "image_max_bytes",
                                  "request_extra", "service_tier")}
     model = str((overrides or {}).get("model") or config.get("model") or "")
-    config.update(model_changes(config, model) if fit_reasoning else model_parameters(config, model))
-    config.update(overrides or {})
-    config.setdefault("context_window", context_window(str(config["model"])) if config.get("model") else None)
     if fit_reasoning:
+        config.update(model_changes(config, model))
+    config.update(overrides or {})
+    if fit_reasoning:
+        config.setdefault("context_window", context_window(str(config["model"])) if config.get("model") else None)
         config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
     # Last, once the address is settled: the provider's own key only goes to the provider's own address.
     config["api_key_env"] = providers.key_env(config, providers.get(config.get("provider")))

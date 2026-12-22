@@ -24,6 +24,33 @@ class SetupNeeded(Stop):
 
 
 class Connection:
+    parameters = ("context_window", "max_output_tokens", "image_max_bytes", "request_extra", "service_tier",
+                  "reasoning_effort")
+
+    @classmethod
+    def apply_parameters(cls, planner, cfg, model):
+        options = cfg.get("model_options") or {}
+        selected = options.get(model) or {}
+        defaults = cfg["model_defaults"]
+        base = planner.pure("settings.mld", "baseModel", model=model, known=list(agent.PRICING))
+        window = session.context_window(model, base=base)
+        # The planner needs precedence, not the contents of arbitrary request extensions.
+
+        def facts(source, name):
+            return {k: name if k == "request_extra" and source.get(k) is not None else source.get(k)
+                    for k in cls.parameters}
+
+        plan = planner.pure("settings.mld", "modelParameters", model=model, provider=cfg["provider"],
+                            defaults=facts(defaults, "default"), selected=facts(selected, "selected"),
+                            enabled=bool(options), window=window)
+        if not isinstance(plan, dict) or set(plan).difference(cls.parameters):
+            raise Stop("Invalid model parameter selection.")
+        if "request_extra" in plan:
+            source = selected if plan["request_extra"] == "selected" else defaults
+            plan["request_extra"] = source.get("request_extra")
+        cfg.update(plan, model=model)
+        return base
+
     @classmethod
     def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None):
         if provider and provider not in providers.PROVIDERS:
@@ -37,9 +64,9 @@ class Connection:
             cfg["stream"] = settings.get("stream", True)
             if not cfg.get("model") or not cfg.get("api_base"):
                 raise SetupNeeded("Set a model and api_base for this provider in config.json.")
-            if not resuming:
-                # No conversation exists yet. Run the pure selector in the pinned project, not the workspace.
-                with contextlib.closing(History(binary, project())) as planner:
+            with contextlib.closing(History(binary, project())) as planner:
+                base = cls.apply_parameters(planner, cfg, cfg["model"])
+                if not resuming:
                     cls.resolve_effort(planner, cfg, effort, current=current)
             target = cls(store, cfg)
         except HistoryError as exc:
@@ -48,6 +75,7 @@ class Connection:
             raise Stop("Invalid provider configuration.") from exc
         if target.plan and not store.has_login():
             raise SetupNeeded("No ChatGPT subscription login. Run `firmhand login`.")
+        target.catalog_name = base
         target.binary = binary
         target.requested = {"model": model, "effort": effort, "defaultModel": cfg["model"]}
         target.explicit_provider = provider
@@ -90,7 +118,7 @@ class Connection:
             other.plan, other.provider, other.base, other.identity)
 
     def overrides(self, binary):
-        return {"model": self.cfg["model"], "reasoning_effort": self.cfg.get("reasoning_effort"),
+        return {"model": self.cfg["model"], **{k: self.cfg[k] for k in self.parameters if k in self.cfg},
                 "auth": "chatgpt" if self.plan else self.mode, "provider": self.provider,
                 "api_base": self.base, "api_key_env": self.env,
                 "mlld_bin": str(Path(binary).absolute()), "mlld_box": "on",
@@ -108,7 +136,7 @@ class Connection:
             raise Stop("Invalid saved model.")
         # A saved choice may select model parameters, never a gateway route or credential.
         if model != self.cfg["model"]:
-            self.cfg.update(session.model_parameters(self.cfg, model), model=model)
+            self.catalog_name = self.apply_parameters(history, self.cfg, model)
         self.resolve_effort(history, self.cfg, self.requested["effort"], saved=plan["effort"])
         return plan["convert"]
 

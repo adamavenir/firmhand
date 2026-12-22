@@ -421,10 +421,17 @@ class Driver:
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
                   "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
-        standard = agent.PRICING.get(agent.base_model(model))
+        base = self.target.catalog_name if self.target else model
+        catalog = session.models_cache().get("models")
+        cached = {}
+        if isinstance(catalog, dict):
+            for name in (model, base, base.lower()):
+                entry = catalog.get(name)
+                if isinstance(entry, dict) and isinstance(entry.get("pricing"), dict):
+                    cached[name] = entry["pricing"]
         return {
             "options": {key: self.host.cfg[key] for key in fields if key in self.host.cfg},
-            "prices": {"standard": standard, "cached": None if standard else agent.cached_pricing(model),
+            "prices": {"table": agent.PRICING, "cached": cached,
                        "long_above": agent.LONG_CONTEXT_ABOVE},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user, "prompt": self.host.prompt,
                      "chat": self.next_prompt is not None, "tui": bool(self.host.observer),

@@ -1,8 +1,36 @@
+>> Match prefixed gateway names to the most specific built-in price and window keys.
+exe @baseModel(model, known) = [
+  let @slug = @model.split("@").at(0).split("/").at(-1).split(":").at(0)
+  let @lower = @slug.toLowerCase()
+  if @known.includes(@lower) [ => @lower ]
+  let @families = ["claude-", "gemini-", "deepseek-", "kimi-", "qwen", "glm-", "minimax-", "grok-"]
+  let @family = @families.find(@lower.includes(@item))
+  if @family [ => @lower.slice(@lower.indexOf(@family)) ]
+  let @matches = @known.filter(@lower.endsWith(`-${@item}`))
+  => @matches.length ? @matches.reduce(@acc.length > @item.length ? @acc : @item, "") : @slug
+]
+
+>> Only the selected model's options are eligible. An explicit null inherits the connection default.
+exe @modelParameters(model, provider, defaults, enabled, selected, window) = [
+  let @routed = @provider == "copilot" && @model == "auto"
+  let @fallback = @routed ? null : @window
+  let @overrides = @selected.mx.keys.filter(@selected[@item] != null)
+  let @changes = @overrides.reduce({ ...@acc, [@item]: @selected[@item] }, {})
+  let @values = { ...@defaults, ...@changes }
+  let @limit = @values.context_window ? @values.context_window : @fallback
+  if !@enabled [ => { context_window: @limit } ]
+  => { ...@values, context_window: @limit }
+]
+
 exe @settings(options, prices, host) = [
+  let @base = @baseModel(@options.model, @prices.table.mx.keys)
+  let @alias = @base.toLowerCase()
   let @rates = match [
     @options.pricing_per_token => @options.pricing_per_token
-    @prices.standard => @prices.standard
-    @prices.cached => @prices.cached
+    @prices.table[@base] => @prices.table[@base]
+    @prices.cached[@options.model] => @prices.cached[@options.model]
+    @prices.cached[@base] => @prices.cached[@base]
+    @prices.cached[@alias] => @prices.cached[@alias]
     * => {}
   ]
   let @above = @rates.long_above ? @rates.long_above : @prices.long_above
@@ -68,4 +96,4 @@ exe @resolveEffort(model, offered, levels, fallback, requested, saved, current) 
   => { effort: @fitEffort(@value, @offered, @levels, @fallback) }
 ]
 
-export { @settings, @transition, @resolveEffort }
+export { @baseModel, @modelParameters, @settings, @transition, @resolveEffort }
