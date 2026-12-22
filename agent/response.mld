@@ -37,7 +37,7 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   let @kept = @empty ? @output.filter(@item.role == "user") : @output
   let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
   let @batch = {
-    ...@accounting, disposition: @disposition, entry: @entry, calls: @calls,
+    ...@accounting, disposition: @disposition, entry: @entry, calls: @calls, pending: @calls.length > 0,
     reply: { model: @reply.model, status: @reply.status, output: @kept, incomplete_details: @reply.incomplete_details },
     summaries: @summaries(@reply.output ?? []), more: @unfinished || (@empty && @blanks < 3)
   }

@@ -159,7 +159,7 @@ def test_chat_shared_context_matches_live_and_replayed_users(launch, tmp_path, m
     monkeypatch.setattr(run, "read_prompt", Mock(side_effect=prompts))
     monkeypatch.setattr(run.providers.Responses, "user", Mock(side_effect=AssertionError("Python built a user item")))
     assert chat(monkeypatch, "") == 0
-    assert updates[0]["before"] == ("a", "b") and "replace" not in updates[0]
+    assert updates[0]["before"] == ["a", "b"] and "replace" not in updates[0]
     users = [item["content"][0]["text"] for item in server.requests[-1]["input"] if item.get("role") == "user"]
     assert users[0].endswith("start") and users[1:] == ["One\n", "a", "b", "Two"]
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()

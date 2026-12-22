@@ -37,12 +37,14 @@ class History:
                               basePath=str(self.directory), lockWaitMs=0)
         self.tape = result["tape"]
 
-    def submit(self, messages, prefix, *, initial=False):
-        plan = self.pure("recording.mld", "submission", messages=messages, prefix=prefix, initial=initial)
+    def submit(self, messages, prefix, *, initial=False, restart=False, state=None, followup=False):
+        plan = self.pure("recording.mld", "submission", messages=messages, prefix=prefix, initial=initial,
+                         restart=restart, state=state or {"edited": False, "pending": False}, followup=followup)
         if not isinstance(plan, dict) or not plan.get("items") or not plan.get("records"):
             raise HistoryError("Missing user submission")
-        self.record(plan["records"])
-        return plan["items"], plan.get("title")
+        self.validate_edit("submit", plan["edit"])
+        self.record(plan.pop("records"))
+        return plan
 
     def close(self):
         try:
@@ -112,6 +114,10 @@ class History:
 
     def edit_transition(self, event, state, **facts):
         plan = self.pure("edits.mld", "editTransition", event=event, state=state, facts=facts)
+        return self.validate_edit(event, plan)
+
+    @staticmethod
+    def validate_edit(event, plan):
         if (not isinstance(plan, dict) or not isinstance(plan.get("edited"), bool)
                 or not isinstance(plan.get("pending"), bool)
                 or plan.get("rollback") not in ("restore", "capture", "extend", "clear", "keep")

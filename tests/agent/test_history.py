@@ -70,8 +70,10 @@ def test_submission_records_shared_context_and_snapshots_atomically(launch, tmp_
     writes = []
     with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
         monkeypatch.setattr(history, "record", writes.append)
-        items, title = history.submit(messages, "context\n", initial=True)
-    assert title == "first"
+        plan = history.submit(messages, "context\n", initial=True)
+    items = plan["items"]
+    assert plan["title"] == "first"
+    assert plan["journal"][2] == {"kind": "user", "text": "first", "images": 1}
     records, = writes
     assert [r["kind"] for r in records] == ["user", "user", "user", "event", "user"]
     assert records[3] == {"kind": "event", "type": "firmhand.images", "data": {"parts": [image]}}

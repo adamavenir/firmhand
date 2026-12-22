@@ -179,13 +179,18 @@ class Driver:
                     self.rollback = self.history.pure("transcript.mld", "portable", items=self.rollback)
         return True
 
+    def edit_state(self):
+        return {"edited": self.host.edited_pending, "pending": self.replace_pending,
+                "fallback": self.rollback is not None}
+
     def edit_transition(self, event, *, additions=(), saved=None, **facts):
         # No edit RPCs on the ordinary path through a submission, model reply and checkpoint.
         if event in ("submit", "accepted", "checkpoint") and not (self.host.edited_pending or self.replace_pending):
             return False
-        state = {"edited": self.host.edited_pending, "pending": self.replace_pending,
-                 "fallback": self.rollback is not None}
-        plan = self.history.edit_transition(event, state, saved=saved is not None, **facts)
+        plan = self.history.edit_transition(event, self.edit_state(), saved=saved is not None, **facts)
+        return self.apply_edit(plan, additions, saved, **facts)
+
+    def apply_edit(self, plan, additions, saved=None, **facts):
         action = plan["rollback"]
         # Authorizing the working context never authorizes a hidden fallback, even for a new edit during transfer.
         if facts.get("transfer") and action != "clear":
@@ -369,7 +374,9 @@ class Driver:
         if reply["status"] == "incomplete":
             detail = json.dumps(reply.get("incomplete_details"))
             self.host.notes.append(f"[harness] the model response was cut off: {detail}")
-        if batch["calls"]:
+        if batch["pending"] is not bool(batch["calls"]):
+            raise Stop("Unexpected workspace checkpoint instruction")
+        if batch["pending"]:
             # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
             prefix = self.host.items if self.replace_pending else None
             self.history.checkpoint(batch, [], prefix, self.account_tag(self.history),
@@ -461,12 +468,12 @@ class Driver:
         self.turn_started = time.monotonic()
         self.check_login()
         self.load_transcript_if_edited(when="between turns")
-        replace = self.submit([message], followup=True)
-        if replace:
+        plan = self.submit([message], followup=True)
+        if plan["edit"]["replace"]:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
-        elif message.context_before:
-            ack["before"] = message.context_before
+        else:
+            ack.update(plan["ack"])
         attach_images(ack, [message])
         return ack, {"text": message.text}
 
@@ -640,19 +647,18 @@ class Driver:
             images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
                       for data in message.images]
             entries.append({"text": message.text, "before": message.context_before, "images": images})
-        items, title = self.history.submit(entries, prefix, initial=initial and not self.restart)
-        if title is not None:
-            session.set_title(self.host.h, title)
-        self.host.items.extend(items)
-        replace = self.edit_transition("submit", additions=items, followup=followup)
-        if not initial or len(items) > 1:
-            for item in items:
-                parts = item["content"]
-                self.host.journal("user", text=parts[0]["text"], images=len(parts) - 1)
+        plan = self.history.submit(entries, prefix, initial=initial, restart=self.restart,
+                                   state=self.edit_state(), followup=followup)
+        if "title" in plan:
+            session.set_title(self.host.h, plan["title"])
+        self.host.items.extend(plan["items"])
+        self.apply_edit(plan["edit"], plan["items"])
+        for event in plan["journal"]:
+            self.host.journal(**event)
         self.host.save_transcript()
         self.host.save_meta()
         self.show_context(self.host.items, self.host.meta)
-        return replace
+        return plan
 
     def post_turn(self, status):
         if self.turn_started is None:
