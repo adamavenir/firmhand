@@ -6,7 +6,8 @@ server. stdout is reserved for the protocol; diagnostics go to stderr.
 
 ## Start here
 
-Install Firmhand and sign in from a terminal first:
+Install [mlld separately](../README.md#running). Make sure your editor can find `mlld` on its `PATH`, or set
+`FIRMHAND_MLLD_BIN` to its absolute path in the ACP process environment. Then install Firmhand and sign in:
 
 ```bash
 firmhand login                     # or any provider login described in usage.md

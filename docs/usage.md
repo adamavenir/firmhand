@@ -1,5 +1,8 @@
 # Usage
 
+[Install mlld separately](../README.md#running) before running the agent. `firmhand --check` checks the interpreter
+and provider configuration without sending a model request.
+
 ## Commands
 
 ```bash

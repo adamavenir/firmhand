@@ -14,9 +14,14 @@ existing editable session format. The standalone benchmark runtime still uses th
 
 ## Running
 
-Use Python 3.10+, [uv](https://docs.astral.sh/uv/) and an `mlld` build with live stdio, `howto` and
-`host_session.author` support (tested at `35dfd416`; older 2.2 builds lack it). Put `mlld` on `PATH` or set
-`FIRMHAND_MLLD_BIN` to its absolute path. From a trusted checkout:
+**Install [mlld](https://github.com/mlld-lang/mlld) separately.** The terminal, headless CLI, browser, desktop
+and ACP clients all require it. Firmhand does not bundle, install or update mlld.
+
+Use a build with live stdio, `howto` and `host_session.author` support (tested at `35dfd416`; older 2.2 builds
+lack it). Put `mlld` on `PATH` or set `FIRMHAND_MLLD_BIN` to its absolute path in the environment that starts
+Firmhand.
+
+To run from a trusted checkout, use Python 3.10+ and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 uv run firmhand                         # interactive setup and terminal
@@ -73,9 +78,8 @@ scripts, including read-only ones, after untrusted output. An empty policy does 
 ## Testing the mlld integration
 
 `uv run --extra dev pytest -q --real-mlld tests/agent` runs the agent against local fake providers with a real
-interpreter on `PATH`. No model credentials are needed. The core suite collects these tests too; without `mlld`,
-interpreter-dependent cases skip unless `--real-mlld` is specified. Legacy runtime tests use a stand-in for the
-workspace server by default.
+interpreter on `PATH`. No model credentials are needed. The core and browser suites also require mlld for tests
+that run the agent. A stand-in for workspace scripts does not replace the interpreter running the turn loop.
 
 ## License
 

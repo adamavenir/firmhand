@@ -3,6 +3,10 @@
 The browser and desktop share the same interface. These controls are for the person using Firmhand; they do not
 add model tools, change messages, or introduce automatic agent workflows.
 
+Both clients require [a separate mlld installation](../README.md#running) on the machine running `firmhand web`.
+The server needs `mlld` on its `PATH` or `FIRMHAND_MLLD_BIN` set to the executable’s absolute path. A desktop
+launcher may use a different `PATH` from your terminal.
+
 ## Composer and appearance
 
 - New installations open in **Dark**. **Settings → Appearance → Theme** still offers Light and System;
