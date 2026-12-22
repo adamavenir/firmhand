@@ -426,8 +426,8 @@ class Driver:
             if steering:
                 self.check_login()
                 messages = [as_message(value) for value in steering]
-                plan = self.submit(messages)
-                ack["steer"] = plan["steer"]
+                submitted = self.submit(messages)
+                ack["steer"] = submitted["steer"]
                 for message, text in zip(messages, ack["steer"]):
                     self.host.observe("steered", text=text, labels=message.labels)
                 attach_images(ack, messages)
