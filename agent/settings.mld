@@ -50,6 +50,7 @@ exe @settings(options, prices, host) = [
     request_max_retries: @options.request_max_retries ?? 4, stream_max_retries: @options.stream_max_retries ?? 5,
     retry_budget_s: @options.retry_budget_s,
     rates: @rates, long_above: @above - (@above % 1),
+    "auxiliary"?: @host.auxiliary ? true : null,
     "diagnostic"?: @host.diagnostic ? true : null,
     prompt: @instructions(@host.prompt), user: @host.user, session: @host.id, chat: @host.chat
   }

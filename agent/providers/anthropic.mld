@@ -105,7 +105,8 @@ exe @anthropicBody(cfg, items) = [
   let @choice = @cfg.parallel_tool_calls ? null : { type: "auto", disable_parallel_tool_use: true }
   => {
     model: @deployment(@cfg.model, @cfg.accounts), system: @cfg.prompt, messages: @cache(@messages),
-    tools: [@schema], cache_control: { type: "ephemeral" }, "tool_choice"?: @choice, stream: @cfg.stream ?? true,
+    tools: @cfg.auxiliary ? [] : [@schema],
+    cache_control: { type: "ephemeral" }, "tool_choice"?: @choice, stream: @cfg.stream ?? true,
     max_tokens: @cfg.max_output_tokens ? @cfg.max_output_tokens : (@old ? 64000 : 128000), ...@thinking
   }
 ]

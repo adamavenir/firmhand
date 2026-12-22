@@ -51,6 +51,8 @@ class Driver:
                  cwd=None, diagnostic=False):
         self.cwd = cwd or Path.cwd()
         self.diagnostic = diagnostic
+        self.auxiliary = None
+        self.cancelled = None
         self.host = agent.SessionHost(directory)
         self.host.structured_notes = True
         self.target = store if isinstance(store, Connection) else None
@@ -445,7 +447,7 @@ class Driver:
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
                   "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
-        base = self.target.catalog_name if self.target else model
+        base = getattr(self.target, "catalog_name", model)
         catalog = session.models_cache().get("models")
         cached = {}
         if isinstance(catalog, dict):
@@ -461,6 +463,7 @@ class Driver:
                      "prompt": self.host.prompt_facts or self.host.prompt,
                      "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
                      "timeout": self.host.cfg.get("bash_timeout_s"), "diagnostic": self.diagnostic,
+                     "auxiliary": self.auxiliary is not None,
                      "connection": self.link.inputs() if self.link else {}},
         }
 
@@ -499,6 +502,8 @@ class Driver:
         deadline = time.monotonic() + 3600
 
         def check_timeout(done, _):
+            if self.cancelled and self.cancelled.is_set():
+                raise Stop("Request cancelled")
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
@@ -566,6 +571,8 @@ class Driver:
                     raise Stop("Unexpected SDK request from agent.mld")
                 sdk_body = value
                 return
+            if self.auxiliary is not None:
+                raise Stop("Unexpected state write in one-shot request")
             if path == "repair" and active is None:
                 repair = value
                 return
@@ -613,6 +620,9 @@ class Driver:
         balance = {key: self.host.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
         payload = {**self.settings_inputs(), "previous": self.previous, "items": self.transcript(),
                    "checkpoint": checkpoint, "balance": balance, "request": self.host._req}
+        if self.auxiliary is not None:
+            payload["text"] = self.auxiliary
+        check_timeout(None, None)
         req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
         with stack:
@@ -623,7 +633,7 @@ class Driver:
         return json.loads(frame["result"]["output"])
 
     @staticmethod
-    def answer(result, provider="ChatGPT"):
+    def answer(result, provider="ChatGPT", *, allow_empty=False):
         if result["status"] == "stopped_max_cost":
             raise Stop("Session cost limit (max_cost_usd) reached.")
         if result["status"] == "stopped_max_turns":
@@ -655,7 +665,7 @@ class Driver:
             raise Stop(f"Could not reach {provider}. Check your connection and try again.")
         if result["status"] == "interrupted":
             raise Stop(f"{provider} stream ended before a complete response arrived.")
-        if result["status"] != "done" or not result["answer"].strip():
+        if result["status"] != "done" or (not allow_empty and not result["answer"].strip()):
             raise Stop(f"{provider} did not return a usable final answer.")
         return result["answer"]
 
@@ -734,7 +744,7 @@ class Driver:
             with self.link.driver(project()) as root:
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(root), env, os.devnull)) as live:
                     result = self.drive(live, None)
-            return "done", self.answer(result, self.link.provider)
+            return "done", self.answer(result, self.link.provider, allow_empty=self.auxiliary is not None)
         checkpoint = None
         try:
             while True:
@@ -752,7 +762,7 @@ class Driver:
                 with contextlib.closing(mlldlive.LiveMlld(argv, str(project()), env, os.devnull)) as live:
                     result = self.drive(live, checkpoint)
                 if result["status"] != "refresh":
-                    return "done", self.answer(result)
+                    return "done", self.answer(result, allow_empty=self.auxiliary is not None)
                 checkpoint = result["checkpoint"]
         except auth.AuthError:
             return "error", "Could not refresh ChatGPT login. Check the connection or run `firmhand login`."
@@ -1319,3 +1329,35 @@ def live_check(store, preset, model, effort, task):
         run.host.observer = observe
         rc = run.run()
         return rc, run.host.meta, run.host.items, events
+
+
+def auxiliary(config, prompt, text, cancelled=None):
+    """One private UI inference. Never open a conversation, workspace, hook, or tape."""
+    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
+    if not binary or (cancelled and cancelled.is_set()):
+        return ""
+    cfg = {**agent.DEFAULT_CONFIG, **config}
+    provider = providers.get(cfg.get("provider"))
+    cfg.update(provider=provider.name, api_key_env=providers.key_env(config, provider),
+               mlld_bin=binary, reasoning_effort="low", parallel_tool_calls=True,
+               request_extra={}, max_turns=1, max_cost_usd=None)
+    if provider.name == providers.COPILOT:
+        cfg.pop("max_output_tokens", None)
+    link = Connection(auth.Store(), cfg)
+    with pinned_project(AGENT_DIR), tempfile.TemporaryDirectory(prefix="firmhand-ui-") as td:
+        worker = Driver(Path(td), link)
+        worker.host.cfg = cfg
+        worker.host.prompt = prompt
+        worker.auxiliary = text
+        worker.cancelled = cancelled
+        try:
+            link.pin()
+            worker.account = link.identity
+            status, answer = worker.run_driver()
+            if status != "done":
+                raise Stop("UI request failed")
+            return answer
+        finally:
+            worker.host.close()
+            if link.sdk:
+                link.sdk.close()

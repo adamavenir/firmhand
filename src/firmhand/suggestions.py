@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
 from firmhand import session
-from firmhand.runtime.agent import Agent
-from firmhand.runtime.compaction import SummaryRequest
+from firmhand.host.driver import auxiliary
 
 TIMEOUT_S = 15
 MAX_CONTEXT_CHARS = 10000
@@ -42,7 +40,6 @@ class Suggestions:
     def __init__(self, path: Path, publish: Callable[[dict[str, Any]], None]) -> None:
         self.path, self.publish = path, publish
         self.lock = threading.RLock()
-        self.agent: Agent | None = None
         self.stop: threading.Event | None = None
         self.saved = self.read()
         # A service restart must not silently retry a possibly billed request.
@@ -80,8 +77,6 @@ class Suggestions:
     def _cancel(self) -> None:
         if self.stop:
             self.stop.set()
-        if self.agent:
-            self.agent.cancel()
 
     def request(self, turn: str, cfg: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
         with self.lock:
@@ -100,41 +95,17 @@ class Suggestions:
         timer.daemon = True
         timer.start()
         try:
-            with tempfile.TemporaryDirectory(prefix="firmhand-suggestion-") as td:
-                root = Path(td) / "request"
-                root.mkdir()
-                cfg.update(workdir=td, status_line=False, progress_updates=False, reasoning_effort="low",
-                           max_output_tokens=512, request_extra={}, parallel_tool_calls=True,
-                           stream_idle_timeout_ms=TIMEOUT_S * 1000)
-                (root / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-                (root / "prompt.md").write_text(PROMPT, encoding="utf-8")
-                agent = Agent(root)
-                agent.log_to_stderr = False
-                agent.start()
-                request = SummaryRequest(agent)
-                request.prompt = PROMPT
-                request.items = [agent.provider.user([{"type": "input_text", "text": text}])]
-                with self.lock:
-                    if stop.is_set():
-                        return
-                    self.agent = agent
-                token, kind = agent.credentials()
-                agent._check_cancel()
-                # One attempt outside the agent loop: no tools, hooks, retries or writes to the main transcript.
-                agent._summary_request = request
-                response = agent._send_once(token, kind)
-                _, calls, result = agent.provider.digest(response, False)
-                if not calls and response.get("status") == "completed":
-                    reply = clean(result)
-                status = "ready" if reply else "empty"
+            cfg.update(max_output_tokens=512, request_extra={})
+            reply = clean(auxiliary(cfg, PROMPT, text, stop))
+            status = "ready" if reply else "empty"
         except Exception:  # noqa: BLE001 -- a suggestion is optional; do not expose service details in the composer
             status = "failed"
         finally:
             timer.cancel()
             with self.lock:
-                if self.stop is stop:
-                    self.agent = None
                 current = self.stop is stop and self.saved.get("turn") == turn
+                if self.stop is stop:
+                    self.stop = None
                 if current:
                     if stop.is_set():
                         status, reply = "cancelled", ""
@@ -151,5 +122,3 @@ class Suggestions:
     def expire(self, stop: threading.Event) -> None:
         with self.lock:
             stop.set()
-            if self.stop is stop and self.agent:
-                self.agent.cancel()

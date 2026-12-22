@@ -213,7 +213,7 @@ exe @body(cfg, items) = [
     model: @deployment(@cfg.model, @cfg.accounts),
     instructions: @cfg.prompt,
     input: @inputItems,
-    tools: [@mlldTool(@cfg.user)],
+    tools: @cfg.auxiliary ? [] : [@mlldTool(@cfg.user)],
     parallel_tool_calls: @cfg.parallel_tool_calls,
     reasoning: { effort: @cfg.reasoning_effort, "summary"?: @cfg.reasoning_summary },
     store: false,

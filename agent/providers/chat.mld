@@ -87,7 +87,7 @@ exe @chatBody(cfg, items) = [
   let @include = @stream && !@cfg.no_options ? { stream_options: { include_usage: true } } : {}
   => {
     model: @deployment(@cfg.model, @cfg.accounts), messages: @wire, stream: @stream,
-    tools: [{ type: "function", function: @tool }], ...@include, ...@opt.options, ...@extra
+    tools: @cfg.auxiliary ? [] : [{ type: "function", function: @tool }], ...@include, ...@opt.options, ...@extra
   }
 ]
 

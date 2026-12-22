@@ -818,10 +818,8 @@ def auto_title(d: Path) -> str | None:
     """Name a session after its first exchange, with one small call to its own model, and keep the name. Nothing is
     done when the person named it already, or when the call fails: the first line of their message stays the name.
     The model of the session never sees this call, and its tokens are not in the session's cost."""
-    import tempfile
-
     from firmhand import export
-    from firmhand.runtime.agent import Agent
+    from firmhand.host.driver import auxiliary
     if json.loads((d / "session.json").read_text(encoding="utf-8")).get("title"):
         return None
     entries = list(export.timeline(d))
@@ -830,24 +828,13 @@ def auto_title(d: Path) -> str | None:
     if not asked:
         return None
     cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
-    with tempfile.TemporaryDirectory(prefix="firmhand-title-") as td:
-        h = Path(td) / "title"
-        h.mkdir()
-        cfg.update({"workdir": td, "reasoning_effort": "low", "max_turns": 1, "status_line": False,
-                    "progress_updates": False})
-        (h / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
-        (h / "prompt.md").write_text(TITLE_PROMPT, encoding="utf-8")
-        agent = Agent(h)
-        agent.log_to_stderr = False
-        try:
-            agent.start()
-            text = f"The person wrote:\n{asked[:2000]}" + (f"\n\nThe reply began:\n{said[:1000]}" if said else "")
-            agent.items = [agent.provider.user([{"type": "input_text", "text": text}])]
-            _, calls, reply = agent.provider.digest(agent.call_model(), False)
-        except Exception:  # noqa: BLE001  -- a name is a nicety: any failure leaves the session as it was
-            return None
+    text = f"The person wrote:\n{asked[:2000]}" + (f"\n\nThe reply began:\n{said[:1000]}" if said else "")
+    try:
+        reply = auxiliary(cfg, TITLE_PROMPT, text)
+    except Exception:  # noqa: BLE001 -- a name is a nicety: any failure leaves the session as it was
+        return None
     title = clean_title(reply)
-    if not title or calls or json.loads((d / "session.json").read_text(encoding="utf-8")).get("title"):
+    if not title or json.loads((d / "session.json").read_text(encoding="utf-8")).get("title"):
         return None                                   # named by the person meanwhile: theirs stays
     set_title(d, title)
     return title

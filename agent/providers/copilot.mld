@@ -51,7 +51,7 @@ exe @sdkBody(cfg, items) = [
   if @groups.includes(null) [ => null ]
   => {
     model: @cfg.model, prompt: @cfg.prompt, events: @groups.flat(),
-    tools: [@mlldTool(@cfg.user)], effort: @cfg.effort
+    tools: @cfg.auxiliary ? [] : [@mlldTool(@cfg.user)], effort: @cfg.effort
   }
 ]
 

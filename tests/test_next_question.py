@@ -11,7 +11,7 @@ from fake_providers import FakeAnthropic, FakeChat, text, tool_use
 from fakes import FakeResponses, call, say, shell_script
 from repl_driver import wait_until
 from firmhand import session, suggestions
-from firmhand.runtime.agent import Agent
+from firmhand.host.connection import Connection
 
 client = api.client
 
@@ -31,7 +31,7 @@ def test_one_tool_free_request_uses_public_text_and_never_executes_tools(tmp_pat
               "openai-chat": [{"tool_calls": [("mlld", {"source": source})]} if tools else {"content": question}],
               "anthropic": [[tool_use("mlld", 1, source=source)] if tools else [text(question)]]}[provider]
     srv = {"openai-responses": FakeResponses, "openai-chat": FakeChat, "anthropic": FakeAnthropic}[provider](script)
-    monkeypatch.setattr(Agent, "credentials", lambda self, force_refresh=False: ("test-key", "api_key"))
+    monkeypatch.setattr(Connection, "key", lambda self: "test-key")
     published = []
     manager = suggestions.Suggestions(tmp_path / "suggestion.json", published.append)
     cfg = {"provider": provider, "api_base": srv.url, "model": "claude-opus-5-5" if provider == "anthropic" else "fake",
@@ -88,32 +88,24 @@ def test_pending_on_service_restart_and_cancellation_before_request_do_not_retry
 @pytest.mark.parametrize("timeout", [False, True])
 def test_running_request_can_be_cut_and_late_results_are_discarded(tmp_path, monkeypatch, timeout):
     started, release = threading.Event(), threading.Event()
-    cancelled = []
-    original_cancel = Agent.cancel
-
-    def cancel(agent):
-        cancelled.append(True)
-        original_cancel(agent)
-
-    def credentials(agent, force_refresh=False):
+    def late_answer(cfg, prompt, text, stop):
         started.set()
         release.wait(5)
-        return "test-key", "api_key"
+        return "Late reply"
 
-    monkeypatch.setattr(Agent, "credentials", credentials)
-    monkeypatch.setattr(Agent, "cancel", cancel)
+    monkeypatch.setattr(suggestions, "auxiliary", late_answer)
     monkeypatch.setattr(suggestions, "TIMEOUT_S", 0.1 if timeout else 10)
     manager = suggestions.Suggestions(tmp_path / "suggestion.json", lambda _: None)
     manager.request("one", {"api_base": "http://127.0.0.1:1"}, [])
     try:
         assert started.wait(5)
         if timeout:
-            wait_until(lambda: cancelled, what="the timeout to cancel the request")
+            wait_until(manager.stop.is_set, what="the timeout to cancel the request")
         else:
             manager.cancel("one")
-            assert cancelled
+            assert manager.stop.is_set()
         release.set()
-        wait_until(lambda: manager.agent is None, what="the cancelled job to clean up")
+        wait_until(lambda: manager.stop is None, what="the cancelled job to clean up")
         assert finished(manager)["status"] == "cancelled" and not manager.saved["text"]
     finally:
         release.set()
@@ -180,7 +172,7 @@ def test_api_generates_only_after_completed_turn_and_never_changes_agent_context
 
 def test_failure_is_silent_and_does_not_retry_even_if_model_settings_allow_retries(tmp_path, monkeypatch):
     srv = FakeChat([("error", 503, {"error": {"message": "test unavailable"}})])
-    monkeypatch.setattr(Agent, "credentials", lambda self, force_refresh=False: ("test-key", "api_key"))
+    monkeypatch.setattr(Connection, "key", lambda self: "test-key")
     manager = suggestions.Suggestions(tmp_path / "suggestion.json", lambda _: None)
     try:
         cfg = {"provider": "openai-chat", "model": "fake", "api_base": srv.url, "request_max_retries": 100,
@@ -199,7 +191,7 @@ def test_enabled_setting_alone_never_starts_a_request_and_stale_events_are_suppr
     controller.configure("next_question", True)
     controller.emit({"type": "turn_end", "status": "replied", "summary": "done"})
     turn = controller.state()["suggestion_turn"]
-    assert turn and not controller.suggestions.saved and controller.suggestions.agent is None
+    assert turn and not controller.suggestions.saved and controller.suggestions.stop is None
     controller.invalidate_suggestion(persist=False)
     controller.publish_suggestion({"turn": turn, "status": "ready", "text": "Continue"})
     assert not any(event["type"] == "suggestion" for event in controller.buffer)
@@ -223,7 +215,7 @@ def test_reopened_controller_preserves_completed_turn_and_cached_prediction(clie
     try:
         assert reopened.state()["suggestion_turn"] == turn
         assert reopened.suggest(turn) == cached
-        assert reopened.suggestions.agent is None
+        assert reopened.suggestions.stop is None
     finally:
         reopened.closed = True
         reopened.suggestions.cancel()

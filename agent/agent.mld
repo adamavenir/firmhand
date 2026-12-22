@@ -1,10 +1,10 @@
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
-import { @complete } from "./providers/openai.mld"
+import { @complete, @digest } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
-import { @advance, @turnRoute } from "./transcript.mld"
+import { @advance, @turnRoute, @userItem } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -85,6 +85,14 @@ exe @copilot(cfg, items) = [
 
 exe @pause(seconds) = cmd { /bin/sleep "$seconds" }
 
+>> Optional UI predictions are isolated: no tools, transcript, loop retries or workspace receipts.
+exe @auxiliary(reply) = [
+  if @reply.status != "completed" [ => { status: "failed" } ]
+  let @answer = @digest(@reply)
+  let @text = @answer.calls.length || @answer.refused ? "" : @answer.answer
+  => { status: "done", answer: @text }
+]
+
 const @start = @input.sdk
 const @cfg = @settings(@start.options, @start.prices, @start.host)
 const @result = loop(endless) [
@@ -96,13 +104,14 @@ const @result = loop(endless) [
   let @balance = @prior.balance ?? @start.balance
   if @cfg.max_turns && @spent >= @cfg.max_turns => done { status: "stopped_max_turns" }
   if @cfg.max_cost_usd && @balance.cost_usd >= @cfg.max_cost_usd => done { status: "stopped_max_cost" }
-  let @items = @prior.items ?? @start.items
+  let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
   let @options = { ...@cfg, no_options: @prior.no_options }
   let @reply = match [
     @cfg.provider == "copilot" => @copilot(@cfg, @items)
     @cfg.provider => @apiComplete(@options, @items)
     * => @complete(@cfg, @items)
   ]
+  if @cfg.auxiliary => done @auxiliary(@reply)
   if @reply.status == "unsupported_options" && !@prior.no_options [
     continue { ...@prior, no_options: true }
   ]
