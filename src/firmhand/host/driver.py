@@ -61,6 +61,7 @@ class Driver:
         self.pins = pins or {}
         self.previous = None
         self.turn_started = None
+        self.restart = False
         self.replace_pending = False
         self.withheld = set()
         self.rollback = None
@@ -114,7 +115,7 @@ class Driver:
                     raise Stop("Session changed. Reopen it with /sessions.")
                 # No checkpoint yet. Don't resend the failed first submission with the new prompt.
                 self.host.items = []
-                self.replace_pending = True
+                self.restart = True
             return existing
         # The host holds the session lock here. Check the tape before writing or running any tools.
         info = agent.read_json(self.host.h / "session.json", {})
@@ -159,31 +160,49 @@ class Driver:
             self.host.items = restored["items"]
             self.previous = restored["previous"]
             self.withheld = self.history.withheld
-            self.replace_pending = restored["replace_pending"]
             self.host.meta.update(meta)
             self.host.meta.update(restored["meta"])
             self.host.transcript_sha = meta.get("transcript_sha", "")
             self.host.saved_len = restored["saved_len"]
-            self.rollback = restored.get("rollback")
-            self.host.edited_pending = self.rollback is not None
-            self.load_transcript_if_edited(when="between turns")
-            if transfer:
-                # Permission to share working context never authorizes restoring omitted history on another account.
-                self.rollback = None
+            self.edit_transition("resume", saved=restored.get("rollback"), transfer=transfer, convert=convert,
+                                 unfinished=restored["replace_pending"])
+            self.load_transcript_if_edited(when="between turns", transfer=transfer)
             if convert:
                 self.host.items = self.history.pure("transcript.mld", "portable", items=self.host.items)
                 if self.rollback is not None:
                     self.rollback = self.history.pure("transcript.mld", "portable", items=self.rollback)
-            if self.host.edited_pending or convert:
-                self.replace_pending = True
         return True
 
-    def load_transcript_if_edited(self, when):
+    def edit_transition(self, event, *, additions=(), saved=None, **facts):
+        # No edit RPCs on the ordinary path through a submission, model reply and checkpoint.
+        if event in ("submit", "accepted", "checkpoint") and not (self.host.edited_pending or self.replace_pending):
+            return False
+        state = {"edited": self.host.edited_pending, "pending": self.replace_pending,
+                 "fallback": self.rollback is not None}
+        plan = self.history.edit_transition(event, state, saved=saved is not None, **facts)
+        action = plan["rollback"]
+        # Authorizing the working context never authorizes a hidden fallback, even for a new edit during transfer.
+        if facts.get("transfer") and action != "clear":
+            raise HistoryError("Cannot transfer transcript fallback")
+        if action == "restore":
+            if not isinstance(saved, list) or not all(isinstance(item, dict) for item in saved):
+                raise HistoryError("Invalid transcript fallback")
+            self.rollback = self.history.redact(saved)
+        elif action == "capture":
+            self.rollback = self.history.redact(self.host.items)
+        elif action == "extend":
+            self.rollback.extend(additions)
+        elif action == "clear":
+            self.rollback = None
+        self.host.edited_pending = plan["edited"]
+        self.replace_pending = plan["pending"]
+        return plan.get("replace", False)
+
+    def load_transcript_if_edited(self, when, *, transfer=False):
         def merge(before, items, tail, tokens, when):
-            # Save the unedited prefix with the completed batch. Never use a mutable last-good file for rollback.
-            if self.rollback is None:
-                self.rollback = self.history.redact(self.host.items)
-            return self.history.merge_edit(before, items, tail, tokens, when)
+            merged = self.history.merge_edit(before, items, tail, tokens, when)
+            self.edit_transition("merge", between=when == "between turns", transfer=transfer)
+            return merged
 
         self.host.load_transcript_if_edited(when, merge=merge)
 
@@ -198,10 +217,8 @@ class Driver:
         self.check_login()
         kind = fixed["kind"]
         self.host.items = self.history.redact(fixed["items"])
-        self.rollback = None
-        self.host.edited_pending = False
+        self.edit_transition("repair")
         self.host.context_est = None
-        self.replace_pending = True
         self.host.save_transcript(good=False)
         self.host.save_meta()
         self.host.journal(kind, http=reason.get("http"))
@@ -324,9 +341,8 @@ class Driver:
 
     def begin(self, batch):
         self.redirects = []
+        self.edit_transition("accepted")
         turn = self.host.meta["turn"] = batch["turn"]
-        self.host.edited_pending = False
-        self.rollback = None
         entry = batch["entry"]
         self.host.meta.update(batch["usage"]["totals"])
         self.host.meta.update(batch["balance"])
@@ -367,8 +383,7 @@ class Driver:
                                         interrupted=self.interrupted)
 
         self.host.items.extend(plan["notes"])
-        if self.rollback is not None:
-            self.rollback.extend(plan["notes"])
+        self.edit_transition("checkpoint", additions=plan["notes"])
         self.host.notes = []
         if self.interrupted:
             self.host.meta["status"] = "interrupted"
@@ -378,7 +393,6 @@ class Driver:
         self.history.checkpoint(batch, plan["notes"], snapshot, self.account_tag(self.history),
                                 model=self.host.cfg["model"], rollback=self.rollback)
         self.show_context(self.host.items, self.host.meta)
-        self.replace_pending = False
         if plan["route"] == "stop":
             return None
         # outgoing() may return self.host.items itself. Freeze the prefix before appending new messages locally.
@@ -435,9 +449,8 @@ class Driver:
         self.turn_started = time.monotonic()
         self.check_login()
         self.load_transcript_if_edited(when="between turns")
-        self.replace_pending = self.host.edited_pending
-        self.submit([message])
-        if self.host.edited_pending:
+        replace = self.submit([message], followup=True)
+        if replace:
             # mlld appends the free-text answer itself after adopting the revised prefix.
             ack = {"turn": ack["turn"], "replace": self.transcript()[:-1]}
         elif message.context_before:
@@ -610,7 +623,7 @@ class Driver:
             raise Stop(f"{provider} did not return a usable final answer.")
         return result["answer"]
 
-    def submit(self, messages, *, initial=False, prefix=""):
+    def submit(self, messages, *, initial=False, prefix="", followup=False):
         entries = []
         for message in messages:
             images = [{"type": "input_image", "image_url": imagefiles.store(self.host.h, data), "detail": "auto"}
@@ -618,8 +631,7 @@ class Driver:
             entries.append({"text": message.text, "before": message.context_before, "images": images})
         items = self.history.submit(entries, prefix)
         self.host.items.extend(items)
-        if self.rollback is not None:
-            self.rollback.extend(items)
+        replace = self.edit_transition("submit", additions=items, followup=followup)
         if not initial or len(items) > 1:
             for item in items:
                 parts = item["content"]
@@ -627,6 +639,7 @@ class Driver:
         self.host.save_transcript()
         self.host.save_meta()
         self.show_context(self.host.items, self.host.meta)
+        return replace
 
     def post_turn(self, status):
         if self.turn_started is None:
@@ -645,6 +658,8 @@ class Driver:
                 self.history.withheld.update(self.withheld)
                 self.history.open()
                 if self.followup is None:
+                    if self.restart:
+                        self.edit_transition("restart")
                     prefix, first = self.initial
                     self.submit([first], initial=True, prefix=prefix)
                     self.initial = None

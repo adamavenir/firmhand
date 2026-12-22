@@ -112,4 +112,31 @@ exe @pairCalls(items, text) = [
   => @gaps
 ]
 
-export { @mergeEdit, @pairCalls }
+>> The live request and the tape can be out of sync. Acceptance confirms an edit, but only a checkpoint
+>> consumes the pending replacement. The host owns the redacted fallback buffer, including an empty one.
+exe @editTransition(event, state, facts) = [
+  let @edited = @state.edited
+  let @pending = @state.pending
+  let @extend = @state.fallback ? "extend" : "keep"
+  if @event == "resume" [
+    let @snapshot = @facts.unfinished || @facts.saved || @facts.convert
+    let @restore = @facts.saved && !@facts.transfer
+    => { edited: @facts.saved, pending: @snapshot, rollback: @restore ? "restore" : "clear" }
+  ]
+  if @event == "merge" [
+    >> Consecutive edits must still revert to the first unedited prefix plus the completed batch.
+    let @action = match [ @facts.transfer => "clear"; @state.fallback => "keep"; * => "capture" ]
+    => { edited: true, pending: @pending || @facts.between, rollback: @action }
+  ]
+  if @event == "submit" [
+    >> Steering follows a committed snapshot. A follow-up after an edit must replace the live prefix too.
+    let @replace = @facts.followup && @edited
+    => { edited: @edited, pending: @pending || @replace, rollback: @extend, replace: @replace }
+  ]
+  if @event == "accepted" [ => { edited: false, pending: @pending, rollback: "clear" } ]
+  if @event == "checkpoint" [ => { edited: @edited, pending: false, rollback: @extend } ]
+  if @event == "repair" || @event == "restart" [ => { edited: false, pending: true, rollback: "clear" } ]
+  bail "Unknown transcript edit transition"
+]
+
+export { @mergeEdit, @pairCalls, @editTransition }

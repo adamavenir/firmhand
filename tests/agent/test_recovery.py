@@ -182,7 +182,8 @@ def test_rejected_image_retry_preserves_text_and_tape(launch, tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("transfer", [False, True])
-def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, monkeypatch, transfer):
+@pytest.mark.parametrize("edit_again", [False, True])
+def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, monkeypatch, transfer, edit_again):
     server, store = launch
     monkeypatch.setitem(run.agent.DEFAULT_CONFIG, "max_turns", 1)
     server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
@@ -197,7 +198,11 @@ def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, mo
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert len(server.requests) == 1
     assert "secret marker" not in json.dumps(history_events(directory))
-    (directory / "transcript.json").unlink()
+    if edit_again:
+        # A second edit must not replace the original fallback with the first unconfirmed edit.
+        (directory / "transcript.json").write_text('[{"role":"user","content":"second replacement"}]')
+    else:
+        (directory / "transcript.json").unlink()
     (directory / ".state" / "transcript.last_good.json").unlink(missing_ok=True)
     reject_request(server, monkeypatch, 2, 400, {"message": "bad history"})
     if transfer:
@@ -214,7 +219,11 @@ def test_pending_rollback_survives_restart_but_not_transfer(launch, tmp_path, mo
         assert "Compute a number" in recovered and "replacement" not in recovered
         assert recovered.count("Keep this follow-up.") == 1
         assert "secret marker" not in recovered and "[withheld: secret]" in recovered
-        assert replay_screen(directory)["items"] == fakes.transcript(directory)
+        assert recovered.count("[harness] turn 1 ") == 1
+        restored = replay_screen(directory)
+        assert restored["items"] == fakes.transcript(directory) and "rollback" not in restored
+    if edit_again:
+        assert server.requests[1]["input"][0]["content"] == "second replacement"
 
 
 def test_clipboard_rejection_does_not_poison_live_followups(launch, tmp_path, monkeypatch):

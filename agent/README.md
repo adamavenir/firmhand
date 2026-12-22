@@ -239,8 +239,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `transcript.mld` constructs user items for live, recorded and replayed submissions. It plans turn transitions,
   builds developer messages and chooses between incremental updates and replacements for the live loop and tape.
 - `edits.mld` merges the unsaved tail, estimates edited context size, distinguishes viewing images from rewriting
-  messages, and plans missing result repairs on resume. The host validates the file, masks withheld results before
-  the merge, inspects image headers, reports diagnostics and freezes image paths on disk.
+  messages, and plans missing result repairs on resume. It decides when to capture, extend or clear the rollback
+  buffer and when the tape still needs a replacement after the provider accepts an edit. The host keeps the buffer
+  local, passes only flags to the transition planner, and blocks fallback transfers between accounts. It also validates
+  the file, masks withheld results before the merge, inspects image headers and freezes image paths on disk.
 - `history.mld` prepares the state for resuming or branching a session. It restores usage counters, separates
   any unsaved tool batch from the editable prefix, and tells the terminal the last completed turn it can fork.
   A branch gets its own metadata and references the original tape key, even when branching from another branch.

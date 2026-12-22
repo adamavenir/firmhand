@@ -105,6 +105,15 @@ class History:
             for item in items
         ]
 
+    def edit_transition(self, event, state, **facts):
+        plan = self.pure("edits.mld", "editTransition", event=event, state=state, facts=facts)
+        if (not isinstance(plan, dict) or not isinstance(plan.get("edited"), bool)
+                or not isinstance(plan.get("pending"), bool)
+                or plan.get("rollback") not in ("restore", "capture", "extend", "clear", "keep")
+                or (event == "submit" and not isinstance(plan.get("replace"), bool))):
+            raise HistoryError("Invalid transcript edit transition")
+        return plan
+
     def merge_edit(self, before, items, tail, tokens, when):
         edited = self.redact(items)
         plan = self.pure("edits.mld", "mergeEdit", before=self.redact(before), edited=edited, tail=self.redact(tail),
