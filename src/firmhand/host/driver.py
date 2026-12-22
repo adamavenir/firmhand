@@ -160,11 +160,17 @@ class Driver:
                 raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
-            convert = False
+            cfg = self.host.cfg
+            saved = restored.get("rollback")
+            plan = self.history.pure(
+                "resume.mld", "resumePlan", selection=restored.get("selection"),
+                current={"model": cfg["model"], "effort": cfg.get("reasoning_effort")},
+                requested=self.target.requested if self.target else None, transfer=transfer,
+                unfinished=restored["replace_pending"], saved=saved is not None,
+            )
+            edit = self.history.validate_edit("resume", plan["edit"])
             if self.target:
-                previous = restored.get("selection") or {"model": self.host.cfg["model"],
-                                                         "effort": self.host.cfg.get("reasoning_effort")}
-                convert = self.target.restore(self.history, previous, transfer)
+                self.target.restore(self.history, plan)
                 self.apply_model()
             self.history.withheld.update(restored["withheld"])
             recovery = restored.get("recovery")
@@ -188,13 +194,12 @@ class Driver:
             self.host.meta.update(restored["meta"])
             self.host.transcript_sha = meta.get("transcript_sha", "")
             self.host.saved_len = restored["saved_len"]
-            self.edit_transition("resume", saved=restored.get("rollback"), transfer=transfer, convert=convert,
-                                 unfinished=restored["replace_pending"])
+            self.apply_edit(edit, (), saved, transfer=transfer)
             self.load_transcript_if_edited(when="between turns", transfer=transfer)
-            if convert:
-                self.host.items = self.history.pure("transcript.mld", "portable", items=self.host.items)
-                if self.rollback is not None:
-                    self.rollback = self.history.pure("transcript.mld", "portable", items=self.rollback)
+            if plan["convert"]:
+                context = self.history.pure("resume.mld", "convertContext", items=self.host.items,
+                                            fallback=self.rollback)
+                self.host.items, self.rollback = context["items"], context["fallback"]
         return True
 
     def edit_state(self):
@@ -406,7 +411,8 @@ class Driver:
         plan = self.history.finish_turn(
             batch=batch, model=self.host.cfg["model"], account=self.account_tag(self.history), state=self.edit_state(),
             notices=self.host.notes, status=self.status_facts(), chat=self.next_prompt is not None,
-            interrupted=self.interrupted, fallback=None if self.rollback is None else self.history.redact(self.rollback),
+            interrupted=self.interrupted,
+            fallback=None if self.rollback is None else self.history.redact(self.rollback),
         )
         self.host.items.extend(plan["notes"])
         self.apply_edit(plan["edit"], plan["notes"])

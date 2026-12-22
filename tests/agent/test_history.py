@@ -415,3 +415,13 @@ def test_native_status_and_edit_notices_match_host(tmp_path, provider_call, monk
     assert provider_call("notice", module="./transcript.mld", fact=fact) == (
         "[harness] loaded your edited transcript.json (3 -> 2 items; the 1 items of the current turn were appended "
         "after them).")
+
+
+def test_resume_transfer_converts_without_restoring_hidden_fallback(provider_call):
+    args = dict(selection={"model": "old", "effort": "low"}, current={"model": "fallback"},
+                requested={"defaultModel": "new"}, unfinished=False, saved=True)
+    keep = provider_call("resumePlan", module="./resume.mld", transfer=False, **args)
+    assert (keep["model"], keep["effort"], keep["convert"], keep["edit"]["rollback"]) == (
+        "old", "low", False, "restore")
+    move = provider_call("resumePlan", module="./resume.mld", transfer=True, **args)
+    assert move["model"] == "new" and move["convert"] and move["edit"]["rollback"] == "clear"

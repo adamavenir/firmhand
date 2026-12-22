@@ -1,0 +1,18 @@
+import { @transition } from "./settings.mld"
+import { @editTransition } from "./edits.mld"
+import { @portable } from "./transcript.mld"
+
+>> Only the selected model and effort can cross a resume. The endpoint and account are host pins.
+exe @resumePlan(selection, current, requested, transfer, unfinished, saved) = [
+  let @previous = @selection ?? @current
+  let @target = @requested ? @transition(@previous, @requested, @transfer) : { convert: false }
+  let @facts = { unfinished: @unfinished, saved: @saved, transfer: @transfer, convert: @target.convert }
+  => { ...@target, edit: @editTransition("resume", {}, @facts) }
+]
+
+>> Run after any between-turn edit. Never supply a transferred session's unapproved fallback.
+exe @convertContext(items, fallback) = [
+  => { items: @portable(@items), fallback: @fallback == null ? null : @portable(@fallback) }
+]
+
+export { @resumePlan, @convertContext }

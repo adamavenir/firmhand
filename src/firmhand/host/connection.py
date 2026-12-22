@@ -121,15 +121,12 @@ class Connection:
     def label(self):
         return "ChatGPT" if self.plan else self.provider
 
-    def restore(self, history, previous, transfer):
-        plan = history.pure("settings.mld", "transition", previous=previous, requested=self.requested,
-                            transfer=transfer)
+    def restore(self, history, plan):
         model = plan["model"]
         if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
             raise Stop("Invalid saved model.")
         # A saved choice may select model parameters, never a gateway route or credential.
         self.catalog_name = self.resolve_model(history, self.cfg, model, self.requested["effort"], saved=plan["effort"])
-        return plan["convert"]
 
     @property
     def options(self):
