@@ -1,5 +1,5 @@
 >> Pure constructors for the conversation tape read by history.mld. Only the host can append these records.
-import { @shellText } from "./context.mld"
+import { @shellText, @contextBlock } from "./context.mld"
 import { @editTransition } from "./edits.mld"
 import { @userItem } from "./transcript.mld"
 import { @promptTitle } from "./titles.mld"
@@ -14,12 +14,13 @@ exe @userRecord(text, images) = [
 
 >> Shared shell context precedes the actual prompt. The first user entry alone gets the project context.
 exe @submission(messages, prefix, initial, restart, state, followup) = [
+  let @context = @prefix.isObject() ? @contextBlock(@prefix) : @prefix
   let @groups = for @message in @messages [
     let @shared = for @text in @message.before => { text: @shellText(@text), images: [] }
     => [...@shared, { ...@message, text: @shellText(@message.text) }]
   ]
   let @entries = for @entry in @groups.flat() [
-    let @text = @mx.for.index == 0 ? `${@prefix}${@entry.text}` : @entry.text
+    let @text = @mx.for.index == 0 ? `${@context}${@entry.text}` : @entry.text
     => { text: @text, images: @entry.images }
   ]
   let @items = for @entry in @entries => @userItem(@entry.text, @entry.images)
@@ -32,7 +33,8 @@ exe @submission(messages, prefix, initial, restart, state, followup) = [
   let @before = @messages[0].before.map(@shellText(@item))
   let @steer = @messages.map(@shellText(@item.text))
   let @ack = @followup && !@edit.replace && @before.length ? { before: @before } : {}
-  => { items: @items, records: @records.flat(), "title"?: @title, journal: @journal,
+  let @task = @initial && !@restart ? `${@context}${@messages[0].text}` : null
+  => { "task"?: @task, items: @items, records: @records.flat(), "title"?: @title, journal: @journal,
        edit: @edit, ack: @ack, steer: @steer }
 ]
 

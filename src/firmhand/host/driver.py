@@ -691,6 +691,9 @@ class Driver:
             entries.append({"text": message.shared or message.text, "before": message.context_before, "images": images})
         plan = self.history.submit(entries, prefix, initial=initial, restart=self.restart,
                                    state=self.edit_state(), followup=followup)
+        if "task" in plan:
+            suffix = "\n" if self.diagnostic else ""
+            (self.host.h / "task.md").write_text(plan["task"] + suffix, encoding="utf-8")
         if "title" in plan:
             session.set_title(self.host.h, plan["title"])
         self.host.items.extend(plan["items"])
@@ -1166,9 +1169,7 @@ def run_session(args, link, binary, screen):
             project_ready(cwd, False, link.store)
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary), fit_reasoning=False)
         text = message.text
-        context = native_context(binary, cwd, project=session.trust(cwd) is True)
-        task = context + text + "\n"
-        (directory / "task.md").write_text(task, encoding="utf-8")
+        context = session.context_facts(cwd, project=session.trust(cwd) is True)
         initial = context, Message(text + "\n", message.images, context_before=message.context_before)
         message = None
         if screen:
@@ -1333,8 +1334,7 @@ def live_check(store, preset, model, effort, task):
         link = Connection.select(store, model=model, effort=effort, binary=binary, preset=preset, cwd=work)
         cfg = dict(link.cfg, **link.overrides(binary), workdir=str(work), max_turns=6)
         shutil.copyfile(Path(__file__).resolve().parents[1] / "prompt.md", directory / "prompt.md")
-        prefix = native_context(binary, work, project=False)
-        (directory / "task.md").write_text(prefix + task + "\n", encoding="utf-8")
+        prefix = session.context_facts(work, project=False)
         agent.write_json(directory / "config.json", cfg)
         agent.write_json(directory / "session.json", dict(id=directory.name, cwd=str(work)))
         run = Driver(directory, link, initial=(prefix, as_message(task)), cwd=work, diagnostic=True)

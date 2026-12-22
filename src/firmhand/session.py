@@ -1044,6 +1044,7 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
     folder the person does not trust, whose AGENTS.md and skills are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
+    from firmhand import mcp
     facts = context_facts(cwd, max_chars, project, mcp_names)
     parts = [f"<environment>\n{facts['environment']}\n</environment>"]
     for entry in facts["files"]:
@@ -1051,13 +1052,13 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
         if entry["truncated"]:
             text += f"\n…[truncated; full file: {f}]"
         parts.append(f'<{tag} path="{f}">\n{text.strip()}\n</{tag}>')
-    listed = facts["skills"]
+    listed = [s for s in facts["skills"] if s["model_invocation"]]
     if listed:
         rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "
                      f"file when your task matches its description.\n{rows}\n</skills>")
     if facts["mcp"]:
-        parts.append(facts["mcp"])
+        parts.append(mcp.note(**facts["mcp"]))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"
 
 
@@ -1069,12 +1070,11 @@ def context_facts(cwd: Path, max_chars: int = 40000, project: bool = True,
             (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
         text = f.read_text(encoding="utf-8", errors="replace")
         files.append(dict(tag=tag, path=str(f), text=text[:max_chars], truncated=len(text) > max_chars))
-    listed = [{key: s[key] for key in ("name", "description", "path")}
-              for s in skills(cwd, project) if s["model_invocation"]]
+    listed = skills(cwd, project)
     from firmhand import mcp
     names = list(mcp.servers(load_settings())) if mcp_names is None else mcp_names
     return dict(environment=environment(cwd), files=files, skills=listed,
-                mcp=mcp.note(names, own_command() + " mcp") if names else None)
+                mcp=dict(names=names, command=own_command() + " mcp") if names else None)
 
 
 def own_command() -> str:

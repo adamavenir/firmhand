@@ -727,8 +727,7 @@ class SessionHost:
             p.write_bytes(raw)
         if self.structured_notes:
             self.prompt_facts = dict(text=raw.decode("utf-8"), path=str(self.h / "transcript.json"),
-                                     image=self.provider.image_part, enabled=self.cfg.get("progress_updates") is True,
-                                     progress=_progress.PROMPT)
+                                     image=self.provider.image_part, enabled=self.cfg.get("progress_updates") is True)
             return
         # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
         # the API whose format transcript.json is in.

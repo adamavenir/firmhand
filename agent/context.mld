@@ -1,16 +1,29 @@
->> Trusted file discovery, truncation bounds and skill visibility stay with the host.
+>> The host authorizes project roots and bounds file reads before crossing the interpreter boundary.
+exe @servers(mcp) = [
+  let @command = @mcp.command
+  let @list = @mcp.names.map(`- ${@item}`).join("\n")
+  let @tick = "`"
+  let @tools = `${@tick}${@command} tools <server>${@tick} lists a server's tools, `
+  let @detail = `${@tick}${@command} tools <server> <tool>${@tick} shows one with its input schema, and `
+  let @call = `${@tick}${@command} call <server> <tool> '<JSON arguments>'${@tick} calls it.`
+  let @intro = "MCP servers the person has set up, reached from bash: "
+  => `<mcp_servers>\n${@intro}${@tools}${@detail}${@call}\n${@list}\n</mcp_servers>`
+]
+
 exe @contextBlock(facts) = [
   let @env = `<environment>\n${@facts.environment}\n</environment>`
-  let @blocks = for @file in @facts.files [
+  let @personal = @facts.files.filter(@item.tag == "user_instructions")
+  let @workspaceFiles = @facts.files.filter(@item.tag == "project_instructions")
+  let @blocks = for @file in [...@personal, ...@workspaceFiles] [
     let @tag = @file.tag
     let @body = @file.truncated ? `${@file.text}\n…[truncated; full file: ${@file.path}]` : @file.text
     => `<${@tag} path="${@file.path}">\n${@body.trim()}\n</${@tag}>`
   ]
-  let @skills = for @s in @facts.skills => `- ${@s.name}: ${@s.description} (${@s.path})`
+  let @skills = for @s in @facts.skills if @s.model_invocation => `- ${@s.name}: ${@s.description} (${@s.path})`
   let @intro = "Instructions the person keeps for particular kinds of task, one file each."
   let @read = "Read a file when your task matches its description."
   let @listed = @skills.length ? [`<skills>\n${@intro} ${@read}\n${@skills.join("\n")}\n</skills>`] : []
-  let @parts = [@env, ...@blocks, ...@listed, ...(@facts.mcp ? [@facts.mcp] : [])]
+  let @parts = [@env, ...@blocks, ...@listed, ...(@facts.mcp ? [@servers(@facts.mcp)] : [])]
   => `<context>\n${@parts.join("\n")}\n</context>\n\n`
 ]
 
@@ -18,7 +31,9 @@ exe @instructions(prompt) = [
   if !@prompt.isObject() [ => @prompt ]
   >> Split and join literally: a transcript path can include replacement syntax like $&.
   let @body = @prompt.text.split("{transcript_path}").join(@prompt.path).split("{image_part}").join(@prompt.image)
-  => @prompt.enabled ? `${@body}${@prompt.progress}` : @body
+  if !@prompt.enabled [ => @body ]
+  let @progress = <./progress.md>
+  => `${@body}${@progress}`
 ]
 
 exe @shellText(value) = [

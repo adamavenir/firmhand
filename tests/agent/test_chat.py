@@ -184,3 +184,13 @@ def test_context_and_prompt_templates_match_host(launch, tmp_path, monkeypatch, 
     result = dict(command="printf x", output="x", exit=7)
     assert provider_call("shellText", module="./context.mld", value=result) == (
         "I ran this command myself:\n$ printf x\nx\n[exit 7]")
+
+
+def test_initial_context_composes_task_and_records(provider_call):
+    facts = dict(environment="here", files=[], skills=[
+        dict(name="private", description="test", path="x", model_invocation=False)])
+    plan = provider_call("submission", module="./recording.mld", prefix=facts, state=dict(edited=False, pending=False),
+                         messages=[dict(text="initial\n", before=[], images=[])], initial=True, restart=False,
+                         followup=False)
+    assert plan["task"] == "<context>\n<environment>\nhere\n</environment>\n</context>\n\ninitial\n"
+    assert plan["records"][0]["text"] == plan["task"]
