@@ -64,6 +64,68 @@ def test_cli_switch_preserves_context_and_accounting(launch, tmp_path, monkeypat
     assert after["model_calls"] == 4 and after["input_tokens"] > before["input_tokens"]
 
 
+def test_effort_ranking_matches_catalog_levels(provider_call):
+    from firmhand import modelmetadata
+
+    levels = modelmetadata.LEVELS
+    for offered in ([], ["none"], ["none", "high"], ["max", "high", "low"], ["none", "low", "xhigh"]):
+        for value in (*levels, "unknown", None):
+            plan = provider_call("resolveEffort", module="./settings.mld", model={"effort": value},
+                                 levels=levels, fallback=run.agent.DEFAULT_CONFIG["reasoning_effort"], offered=offered,
+                                 saved=None, current=None, requested=None)
+            assert plan == {"effort": run.session.fit_effort(value, offered)}, (value, offered)
+
+
+def test_model_commands_reconcile_against_destination(launch, tmp_path, agent_mlld):
+    server, store = launch
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    efforts = {"first": "low medium high", "other": "low high", "toggle": "none high", "fixed": ""}
+    (home / "models.json").write_text(json.dumps({"efforts": {"api.openai.com": efforts}}))
+    link = run.Connection.select(store, model="first", effort="low", binary=agent_mlld)
+    assert link.choose("/model", "other").cfg["reasoning_effort"] == "low"
+    assert link.choose("/provider", link.provider, "other").cfg["reasoning_effort"] == "high"
+    toggle = link.choose("/model", "toggle")
+    assert toggle.cfg["reasoning_effort"] == "high"
+    assert toggle.choose("/effort", "off").cfg["reasoning_effort"] == "none"
+    assert toggle.choose("/effort", "on").cfg["reasoning_effort"] == "high"
+    with pytest.raises(run.Stop, match="Choose a reasoning effort: low, medium, high"):
+        link.choose("/effort", "on")
+    with pytest.raises(run.Stop, match="does not support reasoning effort"):
+        link.choose("/model", "fixed").choose("/effort", "high")
+    options = {"other": {"reasoning_effort": "medium", "context_window": 16384}}
+    (home / "config.json").write_text(json.dumps({"model_options": options}))
+    target = link.choose("/model", "other")
+    assert target.cfg["reasoning_effort"] == "high" and target.cfg["context_window"] == 16384
+    assert not server.requests and not (home / "sessions").exists()
+
+
+def test_start_and_resume_fit_against_selected_model(launch, tmp_path, monkeypatch):
+    server, store = launch
+    server.script = [[fakes.say("Initial")], [fakes.say("Resumed")], [fakes.say("Transferred")]]
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    settings = {"model": "default", "reasoning_effort": "low",
+                "model_options": {"other": {"reasoning_effort": "xhigh"}}}
+    (home / "config.json").write_text(json.dumps(settings))
+    cache = home / "models.json"
+    cache.write_text(json.dumps({"efforts": {"api.openai.com": {"default": "low", "other": "low high max"}}}))
+    monkeypatch.setattr(run.session, "fit_effort", Mock(side_effect=AssertionError("legacy effort fitting")))
+    assert run.main(["--model", "other", "-p", "First"]) == 0
+    directory, = (home / "sessions").iterdir()
+    assert json.loads((directory / "config.json").read_text())["reasoning_effort"] == "max"
+    args = ["--resume", directory.name, "-p", "Next"]
+    # The checkpoint outranks changed defaults, but must still fit the new catalog.
+    del settings["model_options"]
+    (home / "config.json").write_text(json.dumps(settings))
+    cache.write_text(json.dumps({"efforts": {"api.openai.com": {"default": "low", "other": "low high"}}}))
+    assert run.main(args) == 0
+    store.load.return_value["active"] = "second"
+    assert run.main([*args, "--allow-account-change"]) == 0
+    assert [(r["model"], r["reasoning"]["effort"]) for r in server.requests] == [
+        ("other", "max"), ("other", "high"), ("default", "low")]
+
+
 def test_resume_effort_uses_checkpoint_model(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("Initial")], [fakes.say("Changed")]]

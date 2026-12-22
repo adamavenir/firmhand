@@ -413,7 +413,7 @@ class Inbox(queue.Queue):
 class Terminal(ui.PasteBuffer):
     BROWSE = object()
 
-    def __init__(self, sessions, *, resuming=False, provider="ChatGPT", store=None):
+    def __init__(self, sessions, *, resuming=False, provider="ChatGPT", store=None, config=None):
         super().__init__(Path.cwd())
         self.store = store
         self.needs_login = False
@@ -453,7 +453,7 @@ class Terminal(ui.PasteBuffer):
         self.provider = provider
         self.model, self.usage = "", ""
         self.level = self.window = None
-        self.cfg = session.new_config(Path.cwd(), interactive=False)
+        self.cfg = config if config is not None else session.new_config(Path.cwd(), interactive=False)
         if not resuming:
             self.configure(self.cfg["model"], self.cfg.get("reasoning_effort"), self.cfg.get("context_window"))
         self.busy = self.stopping = False

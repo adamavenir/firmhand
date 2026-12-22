@@ -771,7 +771,8 @@ def fork_session(binary, source, turn):
 
 
 def save_branch(source, temporary, data):
-    target = session.create(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES})
+    target = session.create(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES},
+                            fit_reasoning=False)
     try:
         info = agent.read_json(target / "session.json", {})
         branch = data["branch"]
@@ -953,7 +954,8 @@ def run_command(args, binary):
     store = auth.Store()
 
     def configured():
-        return Connection.select(store, args.provider, args.model, args.effort, resuming=args.resume is not None)
+        return Connection.select(store, args.provider, args.model, args.effort, binary=binary,
+                                 resuming=args.resume is not None)
 
     try:
         link = configured()
@@ -981,7 +983,7 @@ def run_command(args, binary):
                     return 0
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
                 with Terminal(lambda: list_sessions(binary), provider=link.label, store=store,
-                              resuming=args.resume is not None) as screen:
+                              resuming=args.resume is not None, config=link.cfg) as screen:
                     rc = run_session(args, link, binary, screen)
                 if not screen.switch:
                     return rc
@@ -1017,7 +1019,7 @@ def run_session(args, link, binary, screen):
                     screen.needs_login = link.key() != link.access
                 if command == "/logout":
                     return "Signed out. Choose /login to continue." if screen.needs_login else "Credential removed."
-                candidate = Connection.select(link.store)
+                candidate = Connection.select(link.store, binary=binary)
             else:
                 candidate = link.choose(command, *values)
             candidate.pin()
@@ -1075,7 +1077,7 @@ def run_session(args, link, binary, screen):
     if args.resume is None:
         if not screen:
             project_ready(cwd, False, link.store)
-        directory = session.create(cwd, interactive=False, overrides=link.overrides(binary))
+        directory = session.create(cwd, interactive=False, overrides=link.overrides(binary), fit_reasoning=False)
         # Use the original prompt before adding project context or applying any future transcript edits.
         text = message.text
         first = " ".join(text.splitlines()[0].split()) if text else ""

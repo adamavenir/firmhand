@@ -8,10 +8,11 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from firmhand import session
+from firmhand import modelmetadata, session
 from firmhand.runtime import agent, copilot, providers
 
-from . import copy_project
+from . import copy_project, project
+from .history import History, HistoryError
 
 
 class Stop(Exception):
@@ -24,7 +25,7 @@ class SetupNeeded(Stop):
 
 class Connection:
     @classmethod
-    def select(cls, store, provider=None, model=None, effort=None, *, resuming=False):
+    def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None):
         if provider and provider not in providers.PROVIDERS:
             raise Stop("Choose a provider: " + ", ".join(providers.PROVIDERS))
         if model is not None and (not model or not model.isprintable() or any(c.isspace() for c in model)):
@@ -32,46 +33,49 @@ class Connection:
         overrides = {k: v for k, v in (("provider", provider), ("model", model)) if v}
         try:
             settings = session.read_settings()
-            cfg = session.new_config(Path.cwd(), interactive=False, overrides=overrides)
+            cfg = session.new_config(Path.cwd(), interactive=False, overrides=overrides, fit_reasoning=False)
             cfg["stream"] = settings.get("stream", True)
             if not cfg.get("model") or not cfg.get("api_base"):
                 raise SetupNeeded("Set a model and api_base for this provider in config.json.")
-            if effort is not None and not resuming:
-                cfg["reasoning_effort"] = cls.effort(cfg, effort)
+            if not resuming:
+                # No conversation exists yet. Run the pure selector in the pinned project, not the workspace.
+                with contextlib.closing(History(binary, project())) as planner:
+                    cls.resolve_effort(planner, cfg, effort, current=current)
             target = cls(store, cfg)
+        except HistoryError as exc:
+            raise Stop("Cannot select reasoning effort with mlld serve live.") from exc
         except (ValueError, session.SettingsError) as exc:
             raise Stop("Invalid provider configuration.") from exc
         if target.plan and not store.has_login():
             raise SetupNeeded("No ChatGPT subscription login. Run `firmhand login`.")
-        target.requested = {"model": model, "effort": effort}
+        target.binary = binary
+        target.requested = {"model": model, "effort": effort, "defaultModel": cfg["model"]}
         target.explicit_provider = provider
         return target
 
     @staticmethod
-    def effort(cfg, value):
-        offered = session.model_efforts(cfg)
-        if not offered:
-            raise Stop("This model does not support reasoning effort.")
-        if value == "off":
-            value = "none"
-        elif value == "on" and offered == ["none", "high"]:
-            value = "high"
-        if value not in offered:
-            raise Stop("Choose a reasoning effort: " + ", ".join(offered))
-        return value
+    def resolve_effort(planner, cfg, requested, *, current=None, saved=None):
+        # Send catalog facts, not the full connection or its per-model request options.
+        model = {"provider": cfg["provider"], "options": bool(cfg.get("model_options")),
+                 "effort": cfg.get("reasoning_effort")}
+        plan = planner.pure("settings.mld", "resolveEffort", model=model, offered=session.model_efforts(cfg),
+                            levels=modelmetadata.LEVELS, fallback=agent.DEFAULT_CONFIG["reasoning_effort"],
+                            requested=requested, current=current, saved=saved)
+        if not isinstance(plan, dict) or "effort" not in plan:
+            if isinstance(plan, dict) and plan.get("error"):
+                raise Stop(plan["error"])
+            raise Stop("Missing reasoning effort selection.")
+        cfg["reasoning_effort"] = plan["effort"]
 
     def choose(self, command, *args):
         if len(args) != 1 and not (command == "/provider" and len(args) == 2):
             raise Stop("Use /model ID, /provider NAME [MODEL] or /effort LEVEL.")
         if command == "/provider":
-            return self.select(self.store, *args)
-        model = args[0] if command == "/model" else self.cfg["model"]
-        effort = args[0] if command == "/effort" else None
-        target = self.select(self.store, self.explicit_provider, model, effort)
-        if effort is None and not target.cfg.get("model_options") and self.provider == target.provider:
-            target.cfg["reasoning_effort"] = session.fit_effort(self.cfg.get("reasoning_effort"),
-                                                                 session.model_efforts(target.cfg))
-        return target
+            return self.select(self.store, *args, binary=self.binary)
+        if command == "/effort":
+            return self.select(self.store, self.explicit_provider, self.cfg["model"], args[0], binary=self.binary)
+        current = {"provider": self.provider, "effort": self.cfg.get("reasoning_effort")}
+        return self.select(self.store, self.explicit_provider, args[0], binary=self.binary, current=current)
 
     def pin(self):
         if self.plan:
@@ -99,16 +103,13 @@ class Connection:
     def restore(self, history, previous, transfer):
         plan = history.pure("settings.mld", "transition", previous=previous, requested=self.requested,
                             transfer=transfer)
-        model = plan["model"] or self.cfg["model"]
-        if not isinstance(model, str) or not model.isprintable() or any(c.isspace() for c in model):
+        model = plan["model"]
+        if not isinstance(model, str) or not model or not model.isprintable() or any(c.isspace() for c in model):
             raise Stop("Invalid saved model.")
         # A saved choice may select model parameters, never a gateway route or credential.
         if model != self.cfg["model"]:
-            self.cfg.update(session.model_changes(self.cfg, model), model=model)
-        if self.requested["effort"] is not None:
-            self.cfg["reasoning_effort"] = self.effort(self.cfg, plan["effort"])
-        elif plan["effort"]:
-            self.cfg["reasoning_effort"] = session.fit_effort(plan["effort"], session.model_efforts(self.cfg))
+            self.cfg.update(session.model_parameters(self.cfg, model), model=model)
+        self.resolve_effort(history, self.cfg, self.requested["effort"], saved=plan["effort"])
         return plan["convert"]
 
     @property

@@ -15,7 +15,7 @@ from firmhand.host import driver as run
 from .support import configure_api, history_events, terminal_client
 
 
-def test_credential_cli_uses_one_home(tmp_path, monkeypatch, capsys):
+def test_credential_cli_uses_one_home(tmp_path, monkeypatch, capsys, agent_mlld):
     from firmhand.host import accounts
     monkeypatch.setenv("HOME", str(tmp_path))
     custom = tmp_path / "custom"
@@ -34,7 +34,7 @@ def test_credential_cli_uses_one_home(tmp_path, monkeypatch, capsys):
     assert "Provider of new sessions: openai-responses" in out
     assert value not in out + err + (custom / "config.json").read_text()
     store = run.auth.Store()
-    link = run.Connection.select(store)
+    link = run.Connection.select(store, binary=agent_mlld)
     assert not link.plan and link.access == value
     assert accounts.command(["logout", "openai"]) == 0
     assert not store.api_keys()

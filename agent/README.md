@@ -214,9 +214,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 ## Implementation
 
 - `agent.mld` owns the loop and live conversation. It decides which calls to dispatch and whether to continue.
-- `settings.mld` builds driver settings from selected model options, pricing data and host session facts. It
-  normalizes reasoning and cache settings, and prefers session pricing over the
-  built-in or cached model rates. The host keeps credentials and sandbox configuration out of these inputs.
+- `settings.mld` restores model choices and reconciles reasoning effort on startup, switches and resume. Explicit
+  levels must be supported; saved or configured levels use the nearest offered level, preferring higher on ties.
+  It builds driver settings from model options, pricing and host session facts. The host supplies catalog levels
+  and keeps credentials, endpoint selection and sandbox configuration out of the selection calls.
 - `providers/transport.mld` handles HTTP requests with host-scoped key injection. `providers/chat.mld` and
   `providers/chat_options.mld` handle   Chat Completions, tool-call fragments, reasoning controls and vendor
   signatures. `providers/anthropic.mld` handles Messages,   signed thinking, tool blocks and prompt caching.

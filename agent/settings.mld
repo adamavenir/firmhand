@@ -28,10 +28,44 @@ exe @settings(options, prices, host) = [
 >> An explicit choice wins. A new connection starts with its own defaults.
 exe @transition(previous, requested, transfer) = [
   let @saved = @transfer ? {} : @previous
-  let @model = @requested.model ?? @saved.model
+  let @model = @requested.model ?? (@saved.model ? @saved.model : @requested.defaultModel)
   let @changed = @transfer || (@previous.model && @model != @previous.model)
   let @effort = @requested.effort ?? (@changed ? null : @saved.effort)
   => { model: @model, effort: @effort, convert: @changed ? true : false }
 ]
 
-export { @settings, @transition }
+>> Keep thinking enabled when approximating a saved/configured level. A tie favors the higher level,
+>> regardless of the order in the local catalog.
+exe @fitEffort(value, offered, levels, fallback) = [
+  if !@offered || @offered.includes(@value) [ => @value ]
+  let @at = @levels.indexOf(@levels.includes(@value) ? @value : @fallback)
+  let @choices = for @level in @offered if @level != "none" [
+    let @delta = @levels.indexOf(@level) - @at
+    => { level: @level, distance: @delta < 0 ? 0 - @delta : @delta, delta: @delta }
+  ]
+  if !@choices [ => "none" ]
+  => @choices.minBy([@item.distance, 0 - @item.delta]).level
+]
+
+>> Only /model carries the live choice forward. A provider change or per-model settings reset it.
+>> Explicit choices, including aliases, must be supported by the final model, never approximated.
+exe @resolveEffort(model, offered, levels, fallback, requested, saved, current) = [
+  if @requested != null [
+    if !@offered [ => { error: "This model does not support reasoning effort." } ]
+    let @choice = match [
+      @requested == "off" => "none"
+      @requested == "on" && @offered == ["none", "high"] => "high"
+      * => @requested
+    ]
+    if !@offered.includes(@choice) [ => { error: `Choose a reasoning effort: ${@offered.join(", ")}` } ]
+    => { effort: @choice }
+  ]
+  let @value = match [
+    @saved => @saved
+    @current && @current.provider == @model.provider && !@model.options => @current.effort
+    * => @model.effort
+  ]
+  => { effort: @fitEffort(@value, @offered, @levels, @fallback) }
+]
+
+export { @settings, @transition, @resolveEffort }

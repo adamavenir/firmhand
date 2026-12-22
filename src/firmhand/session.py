@@ -275,9 +275,8 @@ def fit_effort(effort: Any, efforts: list[str]) -> Any:
     return min(choices, key=lambda e: (abs(levels.index(e) - at), -levels.index(e)))
 
 
-def model_changes(config: dict[str, Any], model: str) -> dict[str, Any]:
-    """Only explicitly configured per-model options override connection defaults. An effort the model does not take
-    becomes the nearest one it does."""
+def model_parameters(config: dict[str, Any], model: str) -> dict[str, Any]:
+    """Read per-model parameters without choosing a supported reasoning level."""
     # Copilot auto is a router, not the unrelated model named "auto" in a shared catalog.
     routed = config.get("provider") == providers.COPILOT and model == "auto"
     options = config.get("model_options") or {}
@@ -292,6 +291,12 @@ def model_changes(config: dict[str, Any], model: str) -> dict[str, Any]:
         changed.update({k: v for k, v in (options.get(model) or {}).items() if v is not None})
         if not routed and not changed.get("context_window"):
             changed["context_window"] = context_window(model)
+    return changed
+
+
+def model_changes(config: dict[str, Any], model: str) -> dict[str, Any]:
+    """Legacy clients also reconcile the configured level here; the canonical agent does that in settings.mld."""
+    changed = model_parameters(config, model)
     effort = changed.get("reasoning_effort", config.get("reasoning_effort"))
     fitted = fit_effort(effort, model_efforts({**config, **changed}, model))
     if fitted != effort:
@@ -535,7 +540,8 @@ def model_metadata(model: str, *, cache: dict[str, Any] | None = None) -> dict[s
     return modelmetadata.clean(metadata)
 
 
-def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None,
+               fit_reasoning: bool = True) -> dict[str, Any]:
     """The config.json a session started in *cwd* now would get: the settings, the gateway's route, the overrides."""
     settings = load_settings()
     gw = settings.get("gateway")
@@ -568,17 +574,19 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
                                 ("reasoning_effort", "context_window", "max_output_tokens", "image_max_bytes",
                                  "request_extra", "service_tier")}
     model = str((overrides or {}).get("model") or config.get("model") or "")
-    config.update(model_changes(config, model))
+    config.update(model_changes(config, model) if fit_reasoning else model_parameters(config, model))
     config.update(overrides or {})
     config.setdefault("context_window", context_window(str(config["model"])) if config.get("model") else None)
-    config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
+    if fit_reasoning:
+        config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
     # Last, once the address is settled: the provider's own key only goes to the provider's own address.
     config["api_key_env"] = providers.key_env(config, providers.get(config.get("provider")))
     return config
 
 
 def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | None = None,
-           project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False) -> Path:
+           project: bool = True, worktree: dict[str, Any] | None = None, web: bool = False,
+           fit_reasoning: bool = True) -> Path:
     sid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     d = sessions_dir() / sid
     d.mkdir(parents=True)
@@ -590,7 +598,7 @@ def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | N
     prompt = PROMPT.read_text(encoding="utf-8")
     prompt += DISPLAY_NOTE if web else ""
     (d / "prompt.md").write_text(prompt + (INTERACTIVE_NOTE if interactive else ""), encoding="utf-8")
-    config = new_config(cwd, interactive=interactive, overrides=overrides)
+    config = new_config(cwd, interactive=interactive, overrides=overrides, fit_reasoning=fit_reasoning)
     # Decided once, when the session starts: a folder the person has not said they trust keeps its AGENTS.md and
     # project skills out of the context, wherever the session was started from.
     # a worktree of a project (its own branch and folder) is trusted as the project's main folder is
