@@ -161,6 +161,26 @@ def test_chat_gateway_fallback_without_key(launch, tmp_path, monkeypatch):
         assert all("authorization" not in h for h in api.headers)
 
 
+def test_provider_refusals_share_usage_only_plan(provider_call):
+    marker = "discarded-provider-data"
+    chat = {"choices": [{"message": {"content": marker}, "finish_reason": "content_filter"}]}
+    anthropic = {"content": [fake.text(marker)], "stop_reason": "refusal", "stop_details": {"category": marker}}
+    sdk = {"status": "completed", "output": {"content": marker}, "refusal": {"type": "content_filter"}}
+    replies = [
+        provider_call("assembleChat", module="./providers/chat.mld", body=chat),
+        provider_call("assembleAnthropic", module="./providers/anthropic.mld", body=anthropic),
+        provider_call("sdkReply", module="./providers/copilot.mld", result=sdk),
+    ]
+    for reply in replies:
+        plan = provider_call("responsePlan", module="./response.mld", reply=reply, cfg={"model": "test"},
+                             totals={}, request=None, previousBlanks=2,
+                             balance={"cost_usd": 0, "cost_known": True, "model_latency_s": 0})
+        batch = plan["batch"]
+        assert batch["disposition"] == "refused" and "reply" not in batch and not batch["more"]
+        assert not plan["calls"] and marker not in json.dumps(plan)
+        assert batch["usage"]["totals"]["model_calls"] == 1
+
+
 def test_chat_rejects_partial_calls_and_refusals(provider_call):
     msg = {"tool_calls": [{"function": {"name": "mlld", "arguments": "{}"}}]}
     for reason in ["length", "content_filter", None]:

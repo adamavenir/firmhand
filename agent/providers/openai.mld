@@ -174,8 +174,7 @@ exe @digest(reply) = [
   >> A refusal anywhere vetoes the entire turn, including calls that arrived before it.
   let @parts = @messages.map(@item.content).flat()
   if @reply.refusal != null || @parts.some(@item.isObject() && @item.type == "refusal") [
-    let @refused = { ...@reply, refusal: @reply.refusal ?? { type: "refusal" } }
-    => { reply: @refused, calls: [], answer: "" }
+    => { refused: true, discarded_blocks: @output.length, calls: [], answer: "" }
   ]
   let @items = for @it in @output if @replayable(@it) => @transcriptItem(@it)
   let @calls = for @call in @items if @call.type == "function_call" [

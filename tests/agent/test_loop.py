@@ -8,6 +8,7 @@ import pytest
 
 import fakes
 from firmhand.host import driver as run
+from .support import history_events
 
 
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
@@ -209,6 +210,52 @@ def test_refused_reply_never_runs_its_tools(launch, tmp_path):
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert [item.get("role") for item in fakes.transcript(directory)] == ["user"]
     assert fakes.meta(directory)["input_tokens"] == 1000
+
+
+def test_refusal_crosses_bridge_as_usage_only_and_resumes(launch, tmp_path, monkeypatch, capsys):
+    server, _ = launch
+    marker = "discarded-provider-data"
+    original = fakes.send_sse
+    begin = run.Driver.begin
+    batches = []
+
+    def send(handler, events):
+        frames = list(events)
+        if len(server.requests) == 1:
+            frames[-1]["response"].update(refusal={"category": marker, "detail": marker}, model=marker,
+                                          incomplete_details={"reason": marker})
+        original(handler, frames)
+
+    def record(self, batch):
+        batches.append(batch)
+        return begin(self, batch)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    monkeypatch.setattr(run.Driver, "begin", record)
+    monkeypatch.setattr(run.agent.SessionHost, "handle_refusal", Mock(side_effect=AssertionError("Python refusal")))
+    summary = {"type": "reasoning", "summary": [{"type": "summary_text", "text": marker}]}
+    server.script = [[summary, fakes.say(marker), fakes.call("mlld", 1, source=marker)], [fakes.say("Resumed.")]]
+    assert run.main() == 1 and len(server.requests) == 1
+    batch, = batches
+    assert batch["disposition"] == "refused" and "reply" not in batch
+    assert batch["calls"] == batch["summaries"] == [] and not batch["more"]
+    assert batch["entry"] == {"kind": "refusal", "discarded_blocks": 4}
+    out, err = capsys.readouterr()
+    assert "declined" in err and marker not in out + err + json.dumps(batch)
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+    rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
+    kinds = [r["kind"] for r in rows if r["kind"] in ("model_call", "assistant", "refusal")]
+    assert kinds == ["model_call", "refusal"]
+    events = history_events(directory)
+    assert not any(e["type"] in ("assistant_turn", "tool_call", "firmhand.batch") for e in events)
+    checkpoint, = [e["payload"]["data"] for e in events if e["type"] == "firmhand.context"]
+    assert checkpoint["usage"]["totals"]["input_tokens"] == 1000
+    (directory / "transcript.json").unlink()
+    assert run.main(["--resume", directory.name, "-p", "Continue"]) == 0
+    assert [item["role"] for item in server.requests[1]["input"]] == ["user", "user"]
+    meta = fakes.meta(directory)
+    assert meta["turn"] == meta["model_calls"] == 2 and meta["input_tokens"] == 2001
 
 
 def test_subscription_sse_without_content_type(launch, monkeypatch, updates):

@@ -222,8 +222,11 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   signatures. `providers/anthropic.mld` handles Messages,   signed thinking, tool blocks and prompt caching.
   `providers/copilot.mld` speaks to the official SDK via the host bridge.
 - `providers/openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
-  host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls. A refusal
-  stops the turn before any tools run. mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
+  host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls.
+  mlld 2.2 buffers the response (5 MiB limit), so tokens are not displayed live.
+- `response.mld` plans the batch for every provider, including empty retries, commentary, final replies and journal
+  entries. A refusal stops the turn before dispatch. Only accounting, checkpoint metadata and a discarded block count
+  reach the host, never the refused output, summaries or raw refusal details.
 - `retry.mld` parses `Retry-After` (seconds or HTTP date) and calculates the next delay and retry counters.
   Providers classify errors. The shared loop emits a `retry` event with the delay and sanitized status for the TUI.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result

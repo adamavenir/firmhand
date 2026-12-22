@@ -1,0 +1,46 @@
+import { @digest, @tokenUsage } from "./providers/openai.mld"
+import { @summaries } from "./transcript.mld"
+import { @account } from "./usage.mld"
+
+>> The host needs ordered call IDs. Keep the dispatch list and the empty-response counter in the loop.
+exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
+  let @response = @digest(@reply)
+  let @tokens = @tokenUsage(@reply.usage)
+  >> Refusals still cost tokens. Do not copy provider diagnostics, model names or incomplete details to the journal.
+  let @usageOnly = {
+    model: @cfg.model, status: @reply.status, usage: { cost_usd: @reply.usage.cost_usd }, _latency_s: @reply._latency_s
+  }
+  let @billing = @response.refused ? @usageOnly : @reply
+  let @accounting = @account(@totals, @tokens, @cfg, @billing, @balance, @request)
+  if @response.refused [
+    >> Without a reply, recording.mld writes just the context checkpoint, never an assistant record.
+    let @entry = { kind: "refusal", discarded_blocks: @response.discarded_blocks }
+    let @batch = { ...@accounting, disposition: "refused", entry: @entry, calls: [], summaries: [], more: false }
+    => { batch: @batch, calls: [], blanks: 0 }
+  ]
+  let @calls = @response.calls.map(@item.call_id)
+  let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
+  let @empty = !@unfinished && @response.answer.trim().length == 0
+  let @blanks = @empty ? (@previousBlanks ?? 0) + 1 : 0
+  >> Literal answers like "0" and "false" are falsy in mlld but still belong in the journal and UI.
+  let @spoken = !@empty && @response.answer.length > 0
+  let @disposition = match [
+
+    @empty => "empty"
+    !@unfinished => "final"
+    @spoken => "commentary"
+    * => "continue"
+  ]
+  >> An empty completion must not add its reasoning to the next request, or discard new user input.
+  let @output = @response.reply.output
+  let @kept = @empty ? @output.filter(@item.role == "user") : @output
+  let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
+  let @batch = {
+    ...@accounting, disposition: @disposition, entry: @entry, calls: @calls,
+    reply: { model: @reply.model, status: @reply.status, output: @kept, incomplete_details: @reply.incomplete_details },
+    summaries: @summaries(@reply.output ?? []), more: @unfinished || (@empty && @blanks < 3)
+  }
+  => { batch: @batch, calls: @response.calls, blanks: @blanks }
+]
+
+export { @responsePlan }

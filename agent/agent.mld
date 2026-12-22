@@ -1,10 +1,10 @@
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
-import { @complete, @digest, @tokenUsage, @toolResult } from "./providers/openai.mld"
+import { @complete, @toolResult } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
-import { @account } from "./usage.mld"
-import { @advance, @summaries, @turnRoute } from "./transcript.mld"
+import { @responsePlan } from "./response.mld"
+import { @advance, @turnRoute } from "./transcript.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -128,41 +128,29 @@ const @result = loop(endless) [
     >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
     continue { ...@prior, retries: @plan.state }
   ]
-  let @response = @digest(@reply)
-  let @tokens = @tokenUsage(@reply.usage)
-  let @accounting = @account(@prior.totals, @tokens, @cfg, @reply, @balance, @start.request)
-  let @calls = for @call in @response.calls => @call.call_id
-  let @unfinished = @calls.length > 0 || @reply.status == "incomplete"
-  let @empty = !@unfinished && @response.reply.refusal == null && @response.answer.trim().length == 0
-  let @blanks = @empty ? (@prior.blanks ?? 0) + 1 : 0
-  >> An empty completion still costs tokens, but its reasoning must not change the next request.
-  let @output = @response.reply.output
-  let @kept = @empty ? @output.filter(@item.role == "user") : @output
-  let @more = @unfinished || (@empty && @blanks < 3)
-  let @batch = {
-    selection: { model: @cfg.model, effort: @cfg.effort },
-    turn: @turn, reply: { ...@response.reply, output: @kept }, calls: @calls, ...@accounting,
-    summaries: @summaries(@reply.output ?? []),
-    more: @more, empty: @empty, answer: @empty ? "" : @response.answer
-  }
+  let @response = @responsePlan(@reply, @cfg, @prior.totals, @balance, @start.request, @prior.blanks)
+  let @selection = { model: @cfg.model, effort: @cfg.effort }
+  let @batch = { ...@response.batch, turn: @turn, selection: @selection }
   @bridge.set({ batch: @batch })
-  if @response.reply.refusal != null => done { status: "refused" }
+  if @batch.disposition == "refused" => done { status: "refused" }
   let @results = @dispatch(@turn, @response.calls)
-  if @blanks >= 3 => done { status: "empty" }
+  let @empty = @batch.disposition == "empty"
+  let @more = @batch.more
+  if @empty && !@more => done { status: "empty" }
   let @route = @turnRoute(@more, @cfg.chat, @empty, false)
-  if @route == "stop" => done { status: "done", answer: @response.answer }
+  if @route == "stop" => done { status: "done", answer: @batch.entry.text }
   let @message = @route == "prompt" ? @prompt() : null
-  if !@more && @message == null => done { status: "done", answer: @response.answer }
+  if !@more && @message == null => done { status: "done", answer: @batch.entry.text }
   let @ack = @more ? @committed() : @bridge.ack
   if @ack.turn != @turn => bail "Unexpected turn receipt"
   >> Steering arrives at a tool boundary, after every requested call has an outcome.
   let @messages = @more ? (@ack.steer ?? []) : [@message]
-  let @context = @advance(@items, @kept, @results, @ack, @messages)
+  let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)
   let @continuing = @messages.length == 0
   if @empty && @continuing [ let @delay = run cmd { /bin/sleep 0.2 } ]
   continue {
-    items: @context, turn: @turn, totals: @accounting.usage.totals, balance: @accounting.balance,
-    no_options: @prior.no_options, blanks: @continuing ? @blanks : 0,
+    items: @context, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+    no_options: @prior.no_options, blanks: @continuing ? @response.blanks : 0,
     turns: @continuing ? @spent + 1 : 0,
     refreshed: @continuing && @prior.refreshed
   }

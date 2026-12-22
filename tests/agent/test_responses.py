@@ -116,9 +116,7 @@ def test_native_refusal_discards_pending_calls(provider_call, top_level):
     else:
         reply["output"].append({"type": "message", "content": [{"type": "refusal"}]})
     result = provider_call("digest", reply=reply)
-    assert result["reply"]["refusal"] == reply.get("refusal", {"type": "refusal"})
-    assert result["calls"] == []
-    assert result["answer"] == ""
+    assert result == {"refused": True, "discarded_blocks": len(reply["output"]), "calls": [], "answer": ""}
 
 
 @pytest.mark.parametrize("rates", [
@@ -171,6 +169,33 @@ def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
     notes = fakes.developer_texts(fakes.transcript(directory))
     assert "total in 2,001 (cached 1,800) out 100" in notes[1]
     assert (" | $" in notes[-1]) == bool(rates)
+
+
+def test_response_plan_routes_answer_and_counts_only_consecutive_blanks(provider_call):
+    def plan(output, blanks, status="completed"):
+        return provider_call("responsePlan", module="./response.mld", reply={"status": status, "output": output},
+                             cfg={"model": "test"}, totals={}, request=None, previousBlanks=blanks,
+                             balance={"cost_usd": 0, "cost_known": True, "model_latency_s": 0})
+
+    user = {"type": "message", "role": "user", "content": "new input"}
+    for previous in range(3):
+        result = plan([fakes.say("  "), user], previous)
+        batch = result["batch"]
+        assert batch["disposition"] == "empty" and batch["entry"] is None
+        assert batch["reply"]["output"] == [user] and result["blanks"] == previous + 1
+        assert batch["more"] is (previous < 2)
+    call = fakes.call("mlld", 1, source="show 1")
+    assert plan([call], 2)["batch"]["disposition"] == "continue"
+    assert plan([fakes.say("0")], 0)["batch"]["entry"]["text"] == "0"
+    assert plan([fakes.say("false"), call], 0)["batch"]["disposition"] == "commentary"
+
+    for status, extra, expected in (("completed", [call], "commentary"), ("incomplete", [], "commentary"),
+                                    ("completed", [], "final")):
+        result = plan([fakes.say("Hello"), *extra], 2, status)
+        batch = result["batch"]
+        assert batch["disposition"] == expected and result["blanks"] == 0
+        assert batch["entry"] == {"kind": "assistant", "text": "Hello"}
+        assert batch["more"] is (expected == "commentary")
 
 
 def test_native_balance_and_journal_match_python(tmp_path, provider_call):

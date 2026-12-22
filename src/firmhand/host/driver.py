@@ -327,24 +327,24 @@ class Driver:
         turn = self.host.meta["turn"] = batch["turn"]
         self.host.edited_pending = False
         self.rollback = None
-        reply = batch["reply"]
+        entry = batch["entry"]
         self.host.meta.update(batch["usage"]["totals"])
         self.host.meta.update(batch["balance"])
         self.host.context_est = None
         self.host.journal(**batch["journal"])
-        if reply.get("refusal") is not None:
-            # Keep usage resumable without recording any assistant output or tool calls from a refusal.
-            summary = self.host.handle_refusal(reply)
-            self.history.checkpoint({key: batch[key] for key in ("turn", "usage", "selection")}, [],
-                                    self.host.items, self.account_tag(self.history))
-            raise Stop(summary)
+        if entry:
+            self.host.journal(**entry)
+        if batch["disposition"] == "refused":
+            self.host.trace.note(self.host._req, **entry)
+            self.host.log(f"classifier refusal on {self.host.cfg['model']}: stopped")
+            self.history.checkpoint(batch, [], self.host.items, self.account_tag(self.history))
+            raise Stop("the model's safety classifier declined this turn; nothing from that response was kept or run")
         self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
         for text in batch.get("summaries", []):
             self.host.observe("summary", text=text)
-        if batch["answer"] and batch["more"]:
-            self.host.observe("commentary", text=batch["answer"])
-        if batch["answer"]:
-            self.host.journal("assistant", text=batch["answer"])
+        if batch["disposition"] == "commentary":
+            self.host.observe("commentary", text=entry["text"])
+        reply = batch["reply"]
         self.host.items.extend(reply["output"])
         if reply["status"] == "incomplete":
             detail = json.dumps(reply.get("incomplete_details"))
@@ -361,7 +361,8 @@ class Driver:
         self.load_transcript_if_edited(when="mid-turn")
         plan = self.history.finish_turn(edited=self.host.edited_pending, pending=self.replace_pending,
                                         roles=[item.get("role") for item in reply["output"]],
-                                        notices=self.host.notes, status=self.host.status_line(), empty=batch["empty"],
+                                        notices=self.host.notes, status=self.host.status_line(),
+                                        empty=batch["disposition"] == "empty",
                                         more=batch["more"], chat=self.next_prompt is not None,
                                         interrupted=self.interrupted)
 
@@ -556,7 +557,7 @@ class Driver:
                         deadline = time.monotonic() + 3600
                     committed = ack
                 else:
-                    pending = batch["answer"], ack
+                    pending = batch["entry"]["text"], ack
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
