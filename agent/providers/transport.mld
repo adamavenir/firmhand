@@ -52,9 +52,15 @@ exe @apiComplete(cfg, items) = [
   let @reply = match [
     @claude => @assembleAnthropic(@r.body)
     @chat => @assembleChat(@r.body)
-    * => @assemble(@r.body)
+    * => @assemble(@r.body, @cfg.diagnostic)
   ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
+  if @cfg.diagnostic && (@claude || @chat) && @r.body.isString() [
+    let @frames = @r.body.replaceAll("\r\n", "\n").split("\n").filter(@item.startsWith("data:"))
+    let @counts = { completed: @reply.status == "completed" ? 1 : 0,
+                    items: @reply.output.length, count: @frames.length }
+    => { ...@reply, _events: @counts, _latency_s: @elapsed > 0 ? @elapsed : 0 }
+  ]
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 

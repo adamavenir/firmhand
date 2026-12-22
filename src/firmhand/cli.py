@@ -8,9 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +16,6 @@ from firmhand import __version__, safepath
 from firmhand.runtime import agent as runtime
 from firmhand.runtime import auth, providers
 
-PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DIST = "firmhand"                 # the distribution name; the command and the package are called firmhand
 CHECK_MODEL = "gpt-6.1-sol"          # live checks use this model by default, not the benchmark model (gpt-6-astra)
 # `firmhand login <service>` saves an API key under the variable the provider reads it from.
@@ -428,16 +425,6 @@ def cmd_models(args: argparse.Namespace) -> int:
     return 0
 
 
-def _tool_outputs(items: list[dict[str, Any]], prov_name: str) -> list[str]:
-    if prov_name == providers.RESPONSES:
-        return [str(i.get("output") or "") for i in items if i.get("type") == "function_call_output"]
-    if prov_name == providers.ANTHROPIC:
-        return [str(b.get("content") or "") for i in items
-                if i.get("role") == "user" and isinstance(i.get("content"), list)
-                for b in i["content"] if isinstance(b, dict) and b.get("type") == "tool_result"]
-    return [str(i.get("content") or "") for i in items if i.get("role") == "tool"]
-
-
 def cmd_check(args: argparse.Namespace) -> int:
     """Live check of a provider or the ChatGPT sign-in: model list, then a tiny agent run that streams, calls mlld,
     carries reasoning and harness status messages across requests, and finishes."""
@@ -487,7 +474,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         model = model_arg or (CHECK_MODEL if CHECK_MODEL in slugs else (slugs[0] if slugs else None))
         if not model:
             return 1
-        run_cfg: dict[str, Any] = {"model": model, "reasoning_effort": args.effort, "auth": "chatgpt", "max_turns": 6}
+        overrides["auth"] = "chatgpt"
     else:
         problem = sess.credentials_problem(cfg)
         if problem:
@@ -514,31 +501,22 @@ def cmd_check(args: argparse.Namespace) -> int:
         if not model:
             print("Pass --model MODEL (none configured and model list returned none).", file=sys.stderr)
             return 1
-        run_cfg = {**cfg, "model": model, "reasoning_effort": args.effort, "max_turns": 6}
 
+    from firmhand.host import driver
     print(f"  model for the run: {model} (reasoning effort {args.effort})")
-    events: Counter[str] = Counter()
-    with tempfile.TemporaryDirectory(prefix="firmhand-check-") as td:
-        sdir, work = Path(td) / "session", Path(td) / "work"
-        sdir.mkdir()
-        work.mkdir()
-        (work / "check_token.txt").write_text("ok\n", encoding="utf-8")
-        shutil.copyfile(PROMPT, sdir / "prompt.md")
-        (sdir / "task.md").write_text(sess.context_block(work, project=False) + CHECK_TASK + "\n", encoding="utf-8")
-        (sdir / "config.json").write_text(json.dumps({**run_cfg, "workdir": str(work)}), encoding="utf-8")
-        agent = runtime.Agent(sdir)
-        agent.log_to_stderr = False
-        agent.stream_listener = lambda kind, data: events.update([kind])
-        rc = agent.run()
-        meta = json.loads((sdir / ".state" / "meta.json").read_text(encoding="utf-8"))
-        items = json.loads((sdir / "transcript.json").read_text(encoding="utf-8"))["items"]
+    try:
+        with driver.pinned_project(driver.AGENT_DIR):
+            rc, meta, items, events = driver.live_check(store, overrides, model, args.effort, CHECK_TASK)
+    except (driver.Stop, driver.HistoryError, OSError) as exc:
+        report(False, str(exc))
+        return 1
 
     done = meta["status"] == "done"
     report(done, f"agent run: status {meta['status']} after {meta['model_calls']} model calls"
            + ("" if done else f" — {str(meta.get('finish_summary'))[:600]}"))
-    report(events["response.completed"] >= 1 and events["response.output_item.done"] >= 1,
-           f"streaming: {events['response.completed']} completed responses, {sum(events.values())} events")
-    outputs = _tool_outputs(items, prov_name)
+    report(events["completed"] >= 1 and events["items"] >= 1,
+           f"streaming: {events['completed']} completed responses, {events['count']} events")
+    outputs = [i["output"] for i in items if i.get("type") == "function_call_output"]
     report(any("firmhand-check" in o for o in outputs), "function tool call (mlld) accepted and executed")
     if use_chatgpt:
         try:

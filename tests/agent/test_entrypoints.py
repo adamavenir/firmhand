@@ -107,3 +107,20 @@ def test_positional_prompt_uses_native_terminal_once(launch, tmp_path, monkeypat
     assert json.dumps(request["input"]).count("!literal prompt") == 1
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert run.has_history(directory)
+
+
+def test_live_check_exercises_real_native_loop_in_temporary_workspace(launch, tmp_path, monkeypatch, capsys):
+    from firmhand import cli
+    from unittest.mock import Mock
+    server, store = launch
+    store.active.return_value = {"subject": "test", "refresh_token": True}
+    monkeypatch.setattr(cli.auth, "list_models", lambda *_: [{"slug": "gpt-5"}])
+    monkeypatch.setattr(cli, "plan_line", lambda: "test")
+    monkeypatch.setattr(cli, "reasoning_round_trip", lambda *_: (True, "OK"))
+    monkeypatch.setattr(run.agent, "Agent", Mock(side_effect=AssertionError("legacy agent")))
+    server.script = [[fakes.call("mlld", 1, source='show "firmhand-check"\nshow <check_token.txt>')],
+                     [fakes.say("Done.")]]
+    assert cli.main(["check"]) == 0
+    assert "streaming: 2 completed responses" in capsys.readouterr().out
+    assert "firmhand-check" in json.dumps(server.requests[-1]["input"])
+    assert not (tmp_path / ".firmhand" / "sessions").exists()

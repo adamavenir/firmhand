@@ -47,7 +47,10 @@ def attach_images(ack, messages):
 
 
 class Driver:
-    def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False):
+    def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False,
+                 cwd=None, diagnostic=False):
+        self.cwd = cwd or Path.cwd()
+        self.diagnostic = diagnostic
         self.host = agent.SessionHost(directory)
         self.host.structured_notes = True
         self.target = store if isinstance(store, Connection) else None
@@ -95,7 +98,8 @@ class Driver:
         resumed = self.load_state()
         self.load_config()
         self.host.prepare()
-        hooks.attach(self.host, self.host.h, Path.cwd())
+        if not self.diagnostic:
+            hooks.attach(self.host, self.host.h, self.cwd)
         self.show_session(self.host.meta["turn"])
         return resumed
 
@@ -126,7 +130,7 @@ class Driver:
             return existing
         # The host holds the session lock here. Check the tape before writing or running any tools.
         info = agent.read_json(self.host.h / "session.json", {})
-        if info.get("cwd") != str(Path.cwd()):
+        if info.get("cwd") != str(self.cwd):
             raise Stop("Resume from the original working directory.")
         meta = agent.read_json(self.host.state_dir / "meta.json", {})
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
@@ -247,7 +251,7 @@ class Driver:
     def load_config(self):
         if self.followup is not None:
             # Never let a saved config redirect the credentialed driver or change the workspace sandbox.
-            self.host.cfg.update(self.pins, workdir=str(Path.cwd()))
+            self.host.cfg.update(self.pins, workdir=str(self.cwd))
         if self.target:
             self.apply_model()
 
@@ -365,6 +369,8 @@ class Driver:
             self.host.log(f"classifier refusal on {self.host.cfg['model']}: stopped")
             self.history.checkpoint(batch, [], self.host.items, self.account_tag(self.history))
             raise Stop("the model's safety classifier declined this turn; nothing from that response was kept or run")
+        if self.diagnostic:
+            self.host.observe("diagnostic", **batch["events"])
         self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
         for text in batch.get("summaries", []):
             self.host.observe("summary", text=text)
@@ -454,7 +460,7 @@ class Driver:
             "host": {"id": self.host.meta["session_id"], "user": self.host.user,
                      "prompt": self.host.prompt_facts or self.host.prompt,
                      "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
-                     "timeout": self.host.cfg.get("bash_timeout_s"),
+                     "timeout": self.host.cfg.get("bash_timeout_s"), "diagnostic": self.diagnostic,
                      "connection": self.link.inputs() if self.link else {}},
         }
 
@@ -673,11 +679,11 @@ class Driver:
         return plan
 
     def post_turn(self, status):
-        if self.turn_started is None:
+        if self.diagnostic or self.turn_started is None:
             return
         elapsed = time.monotonic() - self.turn_started
         self.turn_started = None
-        cwd = Path.cwd()
+        cwd = self.cwd
         hooks.run_event("post_turn", {"session": self.host.h.name, "cwd": str(cwd), "status": status,
                                       "elapsed_s": round(elapsed, 1)}, cwd=cwd, blocking=False)
 
@@ -1282,3 +1288,34 @@ def launch(args, *, default_tui=False):
 
 if __name__ == "__main__":
     sys.exit(console())
+
+
+def live_check(store, preset, model, effort, task):
+    from collections import Counter
+
+    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
+    if not binary:
+        raise Stop("mlld is not installed")
+    events = Counter()
+
+    def observe(kind, data):
+        if kind == "diagnostic":
+            events.update(data)
+
+    with tempfile.TemporaryDirectory(prefix="firmhand-check-") as td:
+        directory, work = Path(td) / "20000101-000000-000000", Path(td) / "work"
+        directory.mkdir()
+        work.mkdir()
+        (work / "check_token.txt").write_text("ok\n", encoding="utf-8")
+        link = Connection.select(store, model=model, effort=effort, binary=binary, preset=preset, cwd=work)
+        cfg = dict(link.cfg, **link.overrides(binary), workdir=str(work), max_turns=6)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "prompt.md", directory / "prompt.md")
+        prefix = native_context(binary, work, project=False)
+        (directory / "task.md").write_text(prefix + task + "\n", encoding="utf-8")
+        agent.write_json(directory / "config.json", cfg)
+        agent.write_json(directory / "session.json", dict(id=directory.name, cwd=str(work)))
+        run = Driver(directory, link, initial=(prefix, as_message(task)), cwd=work, diagnostic=True)
+        run.host.log_to_stderr = False
+        run.host.observer = observe
+        rc = run.run()
+        return rc, run.host.meta, run.host.items, events

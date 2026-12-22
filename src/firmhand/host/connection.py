@@ -52,15 +52,17 @@ class Connection:
         return base
 
     @classmethod
-    def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None):
+    def select(cls, store, provider=None, model=None, effort=None, *, binary, resuming=False, current=None,
+               preset=None, cwd=None):
         if provider and provider not in providers.PROVIDERS:
             raise Stop("Choose a provider: " + ", ".join(providers.PROVIDERS))
         if model is not None and (not model or not model.isprintable() or any(c.isspace() for c in model)):
             raise Stop("Enter a model ID without spaces.")
-        overrides = {k: v for k, v in (("provider", provider), ("model", model)) if v}
+        overrides = dict(preset or {})
+        overrides.update({k: v for k, v in (("provider", provider), ("model", model)) if v})
         try:
             settings = session.read_settings()
-            cfg = session.new_config(Path.cwd(), interactive=False, overrides=overrides, fit_reasoning=False)
+            cfg = session.new_config(cwd or Path.cwd(), interactive=False, overrides=overrides, fit_reasoning=False)
             cfg["stream"] = settings.get("stream", True)
             if not cfg.get("model") or not cfg.get("api_base"):
                 raise SetupNeeded("Set a model and api_base for this provider in config.json.")
