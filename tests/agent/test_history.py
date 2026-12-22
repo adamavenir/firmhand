@@ -22,6 +22,7 @@ def test_native_history_survives_context_edit_and_refresh(launch, tmp_path, monk
         original(handler, events)
 
     def tool(self, args, number):
+        self.tool_status = "ok"
         if self.host.meta["turn"] == 2:
             (self.host.h / "transcript.json").write_text('{"items": []}')
             return "remaining result"
@@ -175,6 +176,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     monkeypatch.setattr(run.History, "request", check)
 
     def tool(self, args, number):
+        self.tool_status = "ok"
         self.tool_security = {"secret": True} if edit else {"labels": [".secret"]}
         if edit:
             (self.host.h / "transcript.json").write_text('{"items": []}')
@@ -208,6 +210,7 @@ def test_live_edit_cannot_restore_withheld_output(launch, tmp_path, monkeypatch,
         return request(self, method, **params)
 
     def tool(self, args, number):
+        self.tool_status = "ok"
         if self.host.meta["turn"] == 1:
             self.tool_security = {"secret": True}
             return "protected result"
@@ -263,6 +266,7 @@ def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
         return result
 
     def tool(self, args, number):
+        self.tool_status = "ok"
         if self.host.meta["turn"] == 2:
             (self.host.h / "transcript.json").write_text('{"items": []}')
         return "completed script"
