@@ -543,7 +543,7 @@ class Driver:
                         raise Stop("Unexpected SDK question from agent.mld")
                     response = self.link.call_sdk(sdk_body)
                     limit = response.get("_provider_context_window")
-                    if limit is not None:
+                    if self.auxiliary is None and limit is not None:
                         self.apply_window({"model": self.host.cfg["model"], "limit": limit})
                     update(response, "sdk_reply")
                     reply = {"chosen": "1"}
@@ -1249,7 +1249,6 @@ def sessions_command(argv):
 
     parser = argparse.ArgumentParser(prog="firmhand sessions")
     cli.session_arguments(parser)
-    parser.add_argument("first", nargs="?", help="initial message for the interactive terminal")
     args = parser.parse_args(argv)
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary and args.action != "rm":

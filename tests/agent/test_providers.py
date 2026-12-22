@@ -530,3 +530,20 @@ def test_copilot_window_rechecks_model_and_ceiling(provider_call):
     assert window(200000, model="previous") is None
     for bad in (0, -2, True, 0.5, "123"):
         assert window(bad) is None
+
+
+def test_auxiliary_copilot_has_no_conversation_or_tools(launch, tmp_path, monkeypatch):
+    bridge = setup_sdk(tmp_path, monkeypatch)
+
+    def sdk(operation, body=None):
+        if operation == "status":
+            return {"authenticated": True, "login": "fixture-user"}
+        return {"model": "gpt-5", "messages": [{"content": "Title"}],
+                "_provider_context_window": 12345, "usage": {"inputTokens": 50}}
+
+    bridge.request.side_effect = sdk
+    cfg = dict(provider="copilot", auth="auto", model="gpt-5", api_base="https://api.githubcopilot.com")
+    assert run.auxiliary(cfg, "Provide a title", "Example") == "Title"
+    assert bridge.request.call_args.args[1]["tools"] == []
+    assert not (tmp_path / ".firmhand" / "sessions").exists()
+    bridge.close.assert_called_once()
