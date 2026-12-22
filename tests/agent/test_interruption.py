@@ -122,10 +122,10 @@ def test_interrupt_while_recording_result_keeps_it(launch, tmp_path, monkeypatch
     server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)], [fakes.say("Done.")]]
     record = run.History.result
 
-    def interrupt(self, item, failed, security):
-        if item["call_id"] == "call_mlld_1":
+    def interrupt(self, call, status, output, security):
+        if call["call_id"] == "call_mlld_1":
             signal.raise_signal(signal.SIGINT)
-        record(self, item, failed, security)
+        return record(self, call, status, output, security)
 
     monkeypatch.setattr(run.History, "result", interrupt)
     tool = Mock(return_value="Saved.")

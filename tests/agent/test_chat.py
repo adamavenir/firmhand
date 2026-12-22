@@ -40,7 +40,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
     assert answers == ["1", "1", "1", "Second?", "1", "1", "1", "Third?", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
-    assert receipts[1]["output"].startswith("one\n") and receipts[3]["output"].startswith("two\n")
+    assert receipts[1]["item"]["output"].startswith("one\n") and receipts[3]["item"]["output"].startswith("two\n")
     assert all(len(u["append"]) == 1 for u in updates)
     assert all("replace" not in u for u in updates)
     items = server.requests[-1]["input"]

@@ -256,7 +256,7 @@ class Driver:
         if (result.get("error") or {}).get("code") == "INVALID_REQUEST":
             raise Stop("Model-authored workspace sessions require mlld with host_session.author support.")
         self.tool_security = result.get("security") or {}
-        self.tool_failed = result["status"] != "ok"
+        self.tool_status = result["status"]
         return result
 
     def show_session(self, turn):
@@ -300,43 +300,36 @@ class Driver:
             raise KeyboardInterrupt
 
     def tool(self, call):
-        if "skip" in call:
-            item = {**call["result"], "output": call["error"]}
-            self.history.result(item, True, {})
-            self.host.observe("skipped", reason=call["skip"])
-            return item
-        self.history.call(call)
-        self.tool_id = call["result"]["call_id"]
+        self.tool_id = call["call_id"]
         self.tool_security = {}
-        self.tool_failed = "error" in call
-        self.host.meta["tool_calls"] += 1
-        if "error" in call:
-            result = call["error"]
-        else:
+        self.tool_status = None
+        output = None
+        if "skip" not in call:
+            self.history.call(call)
+            self.host.meta["tool_calls"] += 1
+        if "args" in call:
             args = call["args"]
             title = args.get("description") or "Run mlld script"
             if self.host.observer:
-                self.host.observe("script", id=call["result"]["call_id"], title=title, source=args["source"])
+                self.host.observe("script", id=self.tool_id, title=title, source=args["source"])
             else:
                 print(title, file=sys.stderr)
             try:
                 self.executing = True
                 if self.interrupted:
                     raise KeyboardInterrupt
-                result = self.tool_mlld(args, call["number"])
+                self.tool_status = "ok"
+                output = self.tool_mlld(args, call["number"])
             except KeyboardInterrupt:
                 self.interrupted = True
-                self.tool_failed = True
-                result = "Interrupted by the user. No result available; workspace files may have changed."
+                self.tool_status = "interrupted"
             finally:
                 self.executing = False
-        item = {**call["result"], "output": result}
-        self.history.result(item, self.tool_failed, self.tool_security)
-        # The same item feeds disk, the renderer and the next model request, including full context replacements.
-        if item["call_id"] in self.history.withheld:
-            item["output"] = "[withheld: secret]"
-        if self.host.observer:
-            self.host.observe("outcome", id=item["call_id"], failed=self.tool_failed, output=item["output"])
+        item, failed = self.history.result(call, self.tool_status, output, self.tool_security)
+        if "skip" in call:
+            self.host.observe("skipped", reason=call["skip"])
+        elif self.host.observer:
+            self.host.observe("outcome", id=self.tool_id, failed=failed, output=item["output"])
         return item
 
     def begin(self, batch):
@@ -551,12 +544,13 @@ class Driver:
                 number = value["number"]
                 if (value["turn"] != active["turn"] or number != dispatched + 1
                         or number > len(active["calls"])
-                        or value["result"]["call_id"] != active["calls"][number - 1]):
+                        or value.get("call_id") != active["calls"][number - 1]
+                        or len(value.keys() & {"args", "error", "skip"}) != 1):
                     raise Stop("Unexpected tool dispatch from agent.mld")
                 dispatched = number
                 item = self.tool(value)
                 self.host.items.append(item)
-                receipt = {"turn": active["turn"], "number": number, "output": item["output"]}
+                receipt = {"turn": active["turn"], "number": number, "item": item}
                 return
             elif not (path == "commit" and active and value == active["turn"] and dispatched == len(active["calls"])):
                 raise Stop("Unexpected state write from agent.mld")

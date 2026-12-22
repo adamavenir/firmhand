@@ -233,8 +233,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   Providers classify errors. The shared loop emits a `retry` event with the delay and sanitized status for the TUI.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result
   in its original position without starting a workspace script.
-- `results.mld` truncates the visible output by Unicode code point and adds status and labels. Python withholds
-  protected results and supplies bounded windows from the log, never the omitted middle of a large result.
+- `results.mld` truncates the visible output by Unicode code point and adds status and labels. It builds the
+  transcript item, failure flag and corresponding tape record for each completed, rejected, skipped or interrupted
+  call. Python withholds protected results before either module call and supplies only bounded windows of large logs.
 - `usage.mld` tracks tokens, cumulative cost and model latency, and builds each model-call journal entry.
   The host supplies the saved cost and latency when starting or refreshing the driver, timestamps journal entries
   and persists them locally. Tape checkpoints keep only per-call tokens, token totals and the unrounded call cost.
@@ -304,8 +305,8 @@ It leaves workspace files untouched, even when they differ from what the earlier
 
 Each turn starts with a `batch` event containing usage, model output and ordered call IDs. `agent.mld`
 checks for steering and interruption before each call to the one `mlld` tool. It sends one `dispatch` at a time:
-a validated script, validation error or skipped outcome. The host runs at most one script per dispatch, mirrors
-its result and returns it via untrusted external state. A fixed `match ask` signal wakes the driver without
+a validated script, validation error or skip reason. The host runs at most one script per dispatch, records the
+outcome and returns the same transcript item via untrusted external state. A fixed `match ask` wakes the driver without
 polling; neither tool output nor script text travels through the chat input channel. The host checks turn,
 sequence number and call ID before executing. After the last receipt, mlld emits `commit` and appends the ordered
 results to its own conversation. A turn receipt wakes the loop after the host saves the checkpoint.

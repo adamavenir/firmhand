@@ -119,7 +119,7 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
     assert fakes.meta(directory)["input_tokens"] == 4006
 
 
-@pytest.mark.parametrize("fault", ["duplicate", "question"])
+@pytest.mark.parametrize("fault", ["duplicate", "question", "mixed"])
 def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatch, tmp_path, fault):
     server, _ = launch
     server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
@@ -130,6 +130,8 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     if fault == "duplicate":
         dispatch = next(line for line in source.splitlines() if "@bridge.set({ dispatch:" in line)
         source = source.replace("    let @next = @receipt()", "    let @next = @receipt()\n" + dispatch)
+    elif fault == "mixed":
+        source = source.replace("...@action } })", '...@action, skip: "interrupted" } })')
     else:
         source = source.replace('match ask "Workspace receipt"', 'match ask "Unrelated question"')
     script.write_text(source)

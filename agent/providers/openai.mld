@@ -153,8 +153,6 @@ exe @messageText(parts) = [
   => @parts.filter(@item.isObject() && @types.includes(@item.type)).map(@item.text ?? "").join("")
 ]
 
-exe @toolResult(id) = { type: "function_call_output", call_id: @id }
-
 exe @count(value) = [
   let @n = @value ?? 0
   => @n - (@n % 1)
@@ -241,4 +239,4 @@ exe @complete(cfg, items) = [
 ]
 
 export { @failure, @event, @deployment, @inputText, @messageText, @pick,
-  @complete, @assemble, @body, @digest, @tokenUsage, @toolResult }
+  @complete, @assemble, @body, @digest, @tokenUsage }

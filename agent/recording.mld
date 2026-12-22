@@ -25,7 +25,7 @@ exe @submission(messages, prefix) = [
 ]
 
 exe @callRecord(call) = [
-  => [{ kind: "tool_call", tool: @tool, toolUseId: @call.result.call_id, args: @call.args ?? {} }]
+  => [{ kind: "tool_call", tool: @tool, toolUseId: @call.call_id, args: @call.args ?? {} }]
 ]
 
 exe @resultRecord(id, labels, failed, output) = [

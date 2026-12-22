@@ -1,5 +1,5 @@
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
-import { @complete, @toolResult } from "./providers/openai.mld"
+import { @complete } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
@@ -34,15 +34,11 @@ exe @dispatch(turn, calls) = [
       @gate.redirected => "redirected"
       * => null
     ]
-    let @action = match [
-      @skip != null => { skip: @skip, error: `Not started: the user ${@skip} this batch.` }
-      * => @prepareTool(@call)
-    ]
-    let @template = @toolResult(@call.call_id)
-    @bridge.set({ dispatch: { turn: @turn, number: @index + 1, result: @template, ...@action } })
+    let @action = @skip != null ? { skip: @skip } : @prepareTool(@call)
+    @bridge.set({ dispatch: { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action } })
     let @next = @receipt()
-    let @item = { ...@template, output: @next.output }
-    continue { receipt: @next, items: [...@previous.items, @item] }
+    if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
+    continue { receipt: @next, items: [...@previous.items, @next.item] }
   ]
   @bridge.set({ commit: @turn })
   => @results

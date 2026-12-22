@@ -1,3 +1,5 @@
+import { @resultRecord } from "./recording.mld"
+
 >> The host bounds each window by the configured character budget. Python counts Unicode code points,
 >> whereas native string slices count UTF-16 units. Only split a window if it contains a surrogate pair.
 exe @edge(window, start, end) = [
@@ -29,4 +31,24 @@ exe @result(text, last, chars, limit, path, exit, duration, timeout, security) =
   => [@shown.replace(/\n+$/, ""), @tail].join("\n")
 ]
 
-export { @result }
+>> The renderer, live loop and tape must agree even when the script never ran. A protected result arrives
+>> without its text; keep the marker in the conversation only, not as a value on the tape.
+exe @outcome(id, skip, error, status, output, security, withheld) = [
+  let @failed = @skip != null || @error != null || @status != "ok"
+  let @text = match [
+    @withheld => "[withheld: secret]"
+    @skip != null => `Not started: the user ${@skip} this batch.`
+    @error != null => @error
+    @status == "interrupted" => "Interrupted by the user. No result available; workspace files may have changed."
+    * => @output
+  ]
+  let @labels = @security.labels ?? []
+  let @marks = for @flag in ["influenced", "untrusted"] if @security[@flag] => `.${@flag}`
+  let @flags = @withheld ? [".secret", ...@marks] : @marks
+  let @extra = @flags.filter(!@labels.includes(@item))
+  let @item = { type: "function_call_output", call_id: @id, output: @text }
+  let @records = @resultRecord(@id, [...@labels, ...@extra], @failed, @text)
+  => { item: @item, failed: @failed, records: @records }
+]
+
+export { @result, @outcome }

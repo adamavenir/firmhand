@@ -92,10 +92,10 @@ def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
         monkeypatch.setattr(history, "record", writes.append)
         history.submit([{"text": "hello", "before": [], "images": []}], "")
         history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
-        history.call({"result": {"call_id": "id"}})
-        history.result({"call_id": "id", "output": "rejected"}, True, {"untrusted": True})
+        history.call({"call_id": "id"})
+        history.result({"call_id": "id"}, "denied", "rejected", {"untrusted": True})
         history.checkpoint(batch, [], [], "account")
-        history.result({"call_id": "other", "output": ""}, False, {})
+        history.result({"call_id": "other"}, "ok", "", {})
     user, (assistant, intent), call, failure, end, success = writes
     assert user == [{"kind": "user", "conversation": "main", "text": "hello"}]
     assert json.loads(assistant.pop("message")) == output
@@ -165,7 +165,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
         if method == "call":
             assert params["noEffects"] is True
             assert "private example output" not in json.dumps(params["args"])
-            if Path(params["module"]).name == "recording.mld":
+            if Path(params["module"]).name in ("recording.mld", "results.mld"):
                 functions.append(params["function"])
         return request(self, method, **params)
 
@@ -181,7 +181,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["submission", "checkpoint", "callRecord", "resultRecord", "checkpoint", "checkpoint"]
+    assert functions == ["submission", "checkpoint", "callRecord", "outcome", "checkpoint", "checkpoint"]
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
         assert "private example output" not in json.dumps(items)
@@ -321,6 +321,50 @@ def test_history_only_accepts_local_session_ids(launch, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["firmhand", "--history", value])
         with pytest.raises(run.Stop, match="Unknown session"):
             run.main()
+
+
+def test_mlld_outcomes_pair_transcript_and_record(launch, tmp_path, monkeypatch):
+    marks = {"labels": [".custom", ".untrusted"], "influenced": True, "untrusted": True}
+    writes = []
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        monkeypatch.setattr(history, "record", writes.append)
+        for call, status, text, expected in [
+            ({}, "ok", "", ""),
+            ({}, "timeout", "partial", "partial"),
+            ({}, "error", "failed", "failed"),
+            ({}, "interrupted", None,
+             "Interrupted by the user. No result available; workspace files may have changed."),
+            ({"error": "bad arguments"}, None, None, "bad arguments"),
+            ({"skip": "redirected"}, None, None, "Not started: the user redirected this batch."),
+        ]:
+            item, failed = history.result({"call_id": "id", **call}, status, text, marks)
+            assert item == {"type": "function_call_output", "call_id": "id", "output": expected}
+            assert failed is (status != "ok")
+            record, = writes.pop()
+            assert record["labels"] == [".custom", ".untrusted", ".influenced"]
+            assert record["error" if failed else "value"] == item["output"]
+
+
+def test_reused_protected_id_never_sends_text_to_outcome_planner(launch, tmp_path, monkeypatch):
+    with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
+        request = history.request
+
+        def check(method, **params):
+            assert "private marker" not in json.dumps(params)
+            if method == "tape:record":
+                record, = params["records"]
+                assert ".secret" in record["labels"] and "value" not in record and "error" not in record
+                return
+            return request(method, **params)
+
+        monkeypatch.setattr(history, "request", check)
+        for call, status, security in [
+            ({}, "error", {"labels": [".secret:example"], "detail": "private marker"}),
+            ({}, "ok", {}),
+            ({"error": "private marker"}, None, {}),
+        ]:
+            item, failed = history.result({"call_id": "id", **call}, status, "private marker", security)
+            assert item["output"] == "[withheld: secret]" and failed is (status != "ok")
 
 
 def test_mlld_tool_output_parity(launch, tmp_path, monkeypatch):

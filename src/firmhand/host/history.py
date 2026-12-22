@@ -70,7 +70,7 @@ class History:
 
     def tool_output(self, key, text, limit, path, rc, duration, timeout, security):
         # Neither raw protected output nor the large middle of a tool log should cross the RPC boundary.
-        if key in self.withheld or security.get("secret") or ".secret" in (security.get("labels") or []):
+        if key in self.withheld or mlldlive._secret(security):
             return "[withheld: secret]"
         last = None
         chars = len(text)
@@ -82,19 +82,24 @@ class History:
             raise HistoryError("Missing tool output")
         return result
 
-    def result(self, item, failed, security):
-        key = item["call_id"]
-        labels = list(security.get("labels") or [])
-        for flag in ("secret", "influenced", "untrusted"):
-            if security.get(flag) and f".{flag}" not in labels:
-                labels.append(f".{flag}")
-        if key in self.withheld and ".secret" not in labels:
-            labels.append(".secret")
-        if ".secret" in labels:
+    def result(self, call, status, output, security):
+        key = call["call_id"]
+        # Mask before the module call, including validation errors for a reused protected ID.
+        if mlldlive._secret(security):
             self.withheld.add(key)
-        # Withhold before the module call, not just before the tape write.
-        self.write("resultRecord", id=key, labels=labels, failed=failed,
-                   output=None if key in self.withheld else item["output"])
+        hidden = key in self.withheld
+        marks = {k: security[k] for k in ("labels", "influenced", "untrusted") if k in security}
+        plan = self.pure("results.mld", "outcome", id=key, skip=call.get("skip"), status=status,
+                         error=None if hidden else call.get("error"), output=None if hidden else output,
+                         security=marks, withheld=hidden)
+        item = plan.get("item") if isinstance(plan, dict) else None
+        if (not isinstance(item, dict) or item.get("call_id") != key or item.get("type") != "function_call_output"
+                or not isinstance(item.get("output"), str) or not isinstance(plan.get("failed"), bool)
+                or not isinstance(plan.get("records"), list) or len(plan["records"]) != 1
+                or not isinstance(plan["records"][0], dict) or plan["records"][0].get("toolUseId") != key):
+            raise HistoryError("Invalid tool outcome")
+        self.record(plan["records"])
+        return item, plan["failed"]
 
     def redact(self, items):
         # An external edit can restore the original text of a previously withheld call.
