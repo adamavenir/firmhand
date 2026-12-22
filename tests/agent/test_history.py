@@ -407,7 +407,8 @@ def test_native_status_and_edit_notices_match_host(tmp_path, provider_call, monk
     host = worker.host
     monkeypatch.setattr(run.agent, "now", lambda: host.meta["t0"] + 93)
     host.meta.update(turn=7, cost_usd=1.125, last_context_tokens=12000, input_tokens=2000000, output_tokens=4000)
-    for known, window in ((True, 200000), (False, None)):
+    for known, window, cost in ((True, 200000, 1.125), (True, 12, 2.675), (True, None, 0), (False, None, 0)):
+        host.meta["cost_usd"] = cost
         host.cfg["context_window"] = window
         host.meta["cost_known"] = known
         assert provider_call("statusLine", module="./transcript.mld", stats=worker.status_facts()) == host.status_line()

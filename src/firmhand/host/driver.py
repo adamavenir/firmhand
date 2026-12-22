@@ -52,9 +52,9 @@ def status_facts(host, copilot=None):
     m = host.meta
     window, estimate = host.cfg.get("context_window"), host.context_est
     return dict(turn=m["turn"], used=m["last_context_tokens"], input=m["input_tokens"],
-                cached=m["cached_tokens"], output=m["output_tokens"], cost=f"{m['cost_usd']:.2f}",
+                cached=m["cached_tokens"], output=m["output_tokens"], cost=m["cost_usd"],
                 known=m.get("cost_known", True), window=int(window) if window else None,
-                copilot=copilot, estimate=estimate, minutes=f"{(agent.now() - m['t0']) / 60:.1f}")
+                copilot=copilot, estimate=estimate, minutes=(agent.now() - m["t0"]) / 60)
 
 
 class Driver:

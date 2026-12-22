@@ -1,4 +1,15 @@
->> Retain the host's exact decimal rounding for elapsed time and billed dollars.
+import { @rounded } from "./usage.mld"
+
+>> Dollar and elapsed-time fields use the same ties-to-even rule as the usage journal.
+exe @fixed(value, places) = [
+  let @amount = @rounded(@value, @places == 2 ? 100 : 10)
+  let @formatted = `${@amount}`
+  let @parts = @formatted.split(".")
+  let @fraction = @parts[1] ?? ""
+  let @sign = @value < 0 && @amount == 0 ? "-" : ""
+  => `${@sign}${@parts[0]}.${@fraction.padEnd(@places, "0")}`
+]
+
 exe @groupDigits(n) = [
   let @digits = `${@n}`
   => @digits.replaceAll(/\B(?=(\d{3})+(?!\d))/g, ",")
@@ -8,12 +19,12 @@ exe @statusLine(stats) = [
   if @stats.isString() [ => @stats ]
   let @used = @stats.copilot ? (@stats.estimate ?? @stats.used) : @stats.used
   let @window = @stats.window ? ` / ${@groupDigits(@stats.window)}` : ""
-  let @cost = @stats.known ? ` | $${@stats.cost}` : ""
+  let @cost = @stats.known ? ` | $${@fixed(@stats.cost, 2)}` : ""
   let @context = `[harness] turn ${@stats.turn} | context ${@groupDigits(@used)}${@window} tokens`
   let @inputCount = @groupDigits(@stats.input)
   let @cached = @groupDigits(@stats.cached)
   let @totals = `total in ${@inputCount} (cached ${@cached}) out ${@groupDigits(@stats.output)}${@cost}`
-  => `${@context} | ${@totals} | ${@stats.minutes} min elapsed`
+  => `${@context} | ${@totals} | ${@fixed(@stats.minutes, 1)} min elapsed`
 ]
 
 exe @notice(fact) = [
