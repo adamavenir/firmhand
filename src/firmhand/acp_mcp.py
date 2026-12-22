@@ -239,7 +239,11 @@ class Broker:
         self.sock: socket.socket | None = None
         try:
             old = binding(directory, reconnect=True) or {}
-            self.root = Path(tempfile.mkdtemp(prefix="firmhand-acp-", dir="/tmp"))
+            # Prefer a short socket path; sandboxed clients may only write to their private TMPDIR.
+            try:
+                self.root = Path(tempfile.mkdtemp(prefix="firmhand-acp-", dir="/tmp"))
+            except PermissionError:
+                self.root = Path(tempfile.mkdtemp(prefix="firmhand-acp-"))
             self.path = self.root / "mcp.sock"
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             self.sock.bind(str(self.path))

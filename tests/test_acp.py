@@ -525,3 +525,23 @@ def test_retry_notice_separates_repeated_partial_text_without_echoing_errors(tmp
     text = "".join(m["params"]["update"]["content"]["text"] for m in messages)
     assert "retry" in text.lower() and "private-provider-credential" not in text
     assert text.startswith("partial") and text.endswith("replacement")
+
+
+def test_acp_uses_private_temp_when_shared_tmp_denied(tmp_path, monkeypatch):
+    from firmhand import acp_mcp
+    import tempfile
+
+    make = tempfile.mkdtemp
+
+    def restricted(*args, **kwargs):
+        if kwargs.get("dir") == "/tmp":
+            raise PermissionError
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", restricted)
+    directory = session.create(tmp_path, interactive=True, overrides={})
+    broker = acp_mcp.Broker(directory, {})
+    try:
+        assert broker.path.is_socket()
+    finally:
+        broker.close()
