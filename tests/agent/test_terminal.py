@@ -266,6 +266,41 @@ def test_tui_requires_terminal(monkeypatch, capsys):
     assert "use --chat" in capsys.readouterr().err
 
 
+def test_tui_theme_reports_cannot_echo_onto_shell_screen(launch, monkeypatch):
+    from contextlib import contextmanager
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    echo = True
+    writes = []
+
+    @contextmanager
+    def raw_mode():
+        nonlocal echo
+        previous, echo = echo, False
+        try:
+            yield
+        finally:
+            echo = previous
+
+    class Output(DummyOutput):
+        def write_raw(self, data):
+            if data.startswith("\x1b[?2031"):
+                writes.append((data, echo))
+            if data == "\x1b[?2031$p":
+                keys.send_text("\x1b[?2031;2$y")
+
+    with create_pipe_input() as keys, create_app_session(input=keys, output=Output()):
+        monkeypatch.setattr(keys, "raw_mode", raw_mode)
+        with Terminal(list) as client:
+            keys.send_text("\x04")
+            assert client.closed.wait(3)
+    assert writes == [("\x1b[?2031$p", False), ("\x1b[?2031h", False), ("\x1b[?2031l", False)]
+    assert echo
+
+
 def test_tui_exit_without_message(launch, tmp_path):
     server, store = launch
     with terminal_client():

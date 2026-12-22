@@ -876,8 +876,9 @@ class Terminal(ui.PasteBuffer):
     def _run(self):
         # The agent must stay on the main thread for SIGINT. Only the editor reads the tty.
         try:
+            # A fast theme reply can echo onto the shell screen before app.run() enters raw mode.
             self.terminal_theme = TerminalTheme(self.app.input, self.app.output, self._appearance)
-            try:
+            with self.app.input.raw_mode(), contextlib.closing(self.terminal_theme):
                 self.terminal_theme.set_auto(self.theme_setting == "auto")
                 while True:
                     action = self.app.run(pre_run=self.ready.set, handle_sigint=False, set_exception_handler=False)
@@ -888,8 +889,6 @@ class Terminal(ui.PasteBuffer):
                         self.messages.put((action,))
                     else:
                         self.loading = False
-            finally:
-                self.terminal_theme.close()
         except EOFError:
             pass
         except Exception as exc:
