@@ -512,7 +512,7 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = receipt = committed = sdk_body = repair = None
+        pending = active = receipt = committed = sdk_body = repair = pause = None
         dispatched = 0
         stack = contextlib.ExitStack()
 
@@ -522,10 +522,17 @@ class Driver:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def receive(frame):
-            nonlocal deadline, pending, active, receipt, committed, dispatched, sdk_body, repair
+            nonlocal deadline, pending, active, receipt, committed, dispatched, sdk_body, repair, pause
             if frame["type"] == "guard_ask":
                 ask = frame["guard_ask"]
-                if repair is not None:
+                if pause is not None:
+                    if not self.expected_ask(ask, "Delay elapsed", "Ready", free_text=False):
+                        raise Stop("Unexpected clock request from agent.mld")
+                    time.sleep(min(pause, max(0, deadline - time.monotonic())))
+                    check_timeout(None, None)
+                    pause = None
+                    reply = {"chosen": "1"}
+                elif repair is not None:
                     if not self.expected_ask(ask, "Context repair", "Ready", free_text=False):
                         raise Stop("Unexpected context question from agent.mld")
                     update(self.repair(repair), "repaired")
@@ -569,7 +576,7 @@ class Driver:
             if frame["type"] != "state:write":
                 return
             path, value = frame["write"]["path"], frame["write"]["value"]
-            if any(x is not None for x in (pending, receipt, committed, sdk_body, repair)):
+            if any(x is not None for x in (pending, receipt, committed, sdk_body, repair, pause)):
                 raise Stop("Unexpected state write from agent.mld")
             if path == "sdk_request" and active is None and self.link and self.link.sdk:
                 if set(value) != {"model", "prompt", "events", "tools", "effort"}:
@@ -580,6 +587,9 @@ class Driver:
                 raise Stop("Unexpected state write in one-shot request")
             if path == "repair" and active is None:
                 repair = value
+                return
+            if path == "pause" and active is None and type(value) in (float, int) and 0 <= value < 3600:
+                pause = value
                 return
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)

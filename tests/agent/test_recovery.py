@@ -13,10 +13,20 @@ def test_empty_retries_preserve_history_and_reset_after_tool(launch, tmp_path, m
     server, _ = launch
     tool = Mock(return_value="finished")
     monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    sleeps = []
+    real_sleep = time.sleep
+
+    def sleep(seconds):
+        if seconds == 0.2:
+            sleeps.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(run.time, "sleep", sleep)
     server.script = [[], [fakes.say("  ")], [fakes.call("mlld", 1, source="show 1")], [], [], [fakes.say("Done.")]]
     assert run.main() == 0
     tool.assert_called_once()
     assert len(server.requests) == 6
+    assert len(sleeps) == 4
     for offset in (0, 3):
         first, second, third = server.requests[offset:offset + 3]
         assert first == second == third

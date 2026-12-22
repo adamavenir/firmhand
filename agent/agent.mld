@@ -11,7 +11,7 @@ import { @prepareTool } from "./tools.mld"
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = {
   sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?,
-  retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
+  pause: number?, retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
 }
 
 >> Block on a fixed host-only question instead of polling while a workspace script is running.
@@ -83,7 +83,11 @@ exe @copilot(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-exe @pause(seconds) = cmd { /bin/sleep "$seconds" }
+>> Waiting is a host clock operation, not a workspace script or a shell inside the pinned project.
+exe @pause(seconds) = [
+  @bridge.set({ pause: @seconds })
+  => match ask "Delay elapsed" [ "Ready" => true ]
+]
 
 >> Optional UI predictions are isolated: no tools, transcript, loop retries or workspace receipts.
 exe @auxiliary(reply) = [
@@ -155,7 +159,7 @@ const @result = loop(endless) [
   let @messages = @more ? (@ack.steer ?? []) : [@message]
   let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)
   let @continuing = @messages.length == 0
-  if @empty && @continuing [ let @delay = run cmd { /bin/sleep 0.2 } ]
+  if @empty && @continuing [ let @delay = @pause(0.2) ]
   continue {
     items: @context, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
     no_options: @prior.no_options, blanks: @continuing ? @response.blanks : 0,
