@@ -386,8 +386,9 @@ class Driver:
             raise Stop("the model's safety classifier declined this turn; nothing from that response was kept or run")
         if self.diagnostic:
             self.host.observe("diagnostic", **batch["events"])
-        self.host.observe("usage", turn=turn, **batch["usage"]["totals"], **self.display_stats(self.host.meta))
         for event in batch["display"]:
+            if event["kind"] == "usage":
+                event = {**self.display_stats(self.host.meta), **event, "turn": turn}
             self.host.observe(**event)
         reply = batch["reply"]
         self.host.items.extend(reply["output"])
@@ -436,9 +437,9 @@ class Driver:
                 self.check_login()
                 messages = [as_message(value) for value in steering]
                 submitted = self.submit(messages)
-                ack["steer"] = submitted["steer"]
-                for message, text in zip(messages, ack["steer"]):
-                    self.host.observe("steered", text=text, labels=message.labels)
+                ack["steer"] = [event["text"] for event in submitted["steer"]]
+                for message, event in zip(messages, submitted["steer"]):
+                    self.host.observe(**event, labels=message.labels)
                 attach_images(ack, messages)
         return plan["route"], ack
 

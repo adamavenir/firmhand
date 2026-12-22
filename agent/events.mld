@@ -29,4 +29,19 @@ exe @resultEvent(id, failed, text, skip) = [
   => { kind: "outcome", id: @id, failed: @failed, output: @text ?? "[result unavailable]" }
 ]
 
-export { @assistantEvents, @replayAssistant, @scriptEvent, @resultEvent }
+exe @usageEvent(totals, balance) = [
+  => { kind: "usage", ...@totals, cost_usd: @balance.cost_usd, cost_known: @balance.cost_known }
+]
+
+exe @steered(text) = { kind: "steered", text: @text }
+
+exe @editMarker(data) = [
+  >> Recovery can also replace the working prefix. Only an adopted edit generates this harness note.
+  let @notes = @data.notes.map(@item.content).flat()
+  if @notes.some(@item.text.startsWith("[harness] loaded your edited transcript.json")) [
+    => { kind: "transcript_edit", turn: @data.turn }
+  ]
+  => null
+]
+
+export { @usageEvent, @steered, @editMarker, @assistantEvents, @replayAssistant, @scriptEvent, @resultEvent }

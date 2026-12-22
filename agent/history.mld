@@ -1,4 +1,4 @@
-import { @replayAssistant, @scriptEvent, @resultEvent } from "./events.mld"
+import { @editMarker, @replayAssistant, @scriptEvent, @resultEvent } from "./events.mld"
 import { @userItem } from "./transcript.mld"
 import { @branchTitle } from "./titles.mld"
 import { @rounded } from "./usage.mld"
@@ -176,11 +176,7 @@ exe @display(event, replies, next) = [
     => @resultEvent(@entry.tool_use_id, @event.type == "tool_failed", @result[0].output, null)
   ]
   if @event.type == "firmhand.context" [
-    >> Recovery can also replace the working prefix. Only an adopted edit generates this harness note.
-    let @notes = @entry.data.notes.map(@item.content).flat()
-    if @notes.some(@item.text.startsWith("[harness] loaded your edited transcript.json")) [
-      => { kind: "transcript_edit", turn: @entry.data.turn }
-    ]
+    => @editMarker(@entry.data)
   ]
   => null
 ]

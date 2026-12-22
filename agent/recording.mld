@@ -1,4 +1,5 @@
 >> Pure constructors for the conversation tape read by history.mld. Only the host can append these records.
+import { @steered } from "./events.mld"
 import { @shellText, @contextBlock } from "./context.mld"
 import { @editTransition } from "./edits.mld"
 import { @userItem } from "./transcript.mld"
@@ -31,7 +32,7 @@ exe @submission(messages, prefix, initial, restart, state, followup) = [
   ]
   let @edit = @editTransition("submit", @state, { followup: @followup })
   let @before = @messages[0].before.map(@shellText(@item))
-  let @steer = @messages.map(@shellText(@item.text))
+  let @steer = @messages.map(@steered(@shellText(@item.text)))
   let @ack = @followup && !@edit.replace && @before.length ? { before: @before } : {}
   let @task = @initial && !@restart ? `${@context}${@messages[0].text}` : null
   => { "task"?: @task, items: @items, records: @records.flat(), "title"?: @title, journal: @journal,

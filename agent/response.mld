@@ -1,5 +1,5 @@
 import { @digest, @tokenUsage } from "./providers/openai.mld"
-import { @assistantEvents } from "./events.mld"
+import { @assistantEvents, @usageEvent } from "./events.mld"
 import { @account } from "./usage.mld"
 
 exe @completion(calls, incomplete, spoken, previous) = [
@@ -33,7 +33,6 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   >> Literal answers like "0" and "false" are falsy in mlld but still belong in the journal and UI.
   let @spoken = !@empty && @response.answer.length > 0
   let @disposition = match [
-
     @empty => "empty"
     !@plan.unfinished => "final"
     @spoken => "commentary"
@@ -44,12 +43,13 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   let @kept = @empty ? @output.filter(@item.role == "user") : @output
   let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
   let @comment = @disposition == "commentary" ? @response.answer : null
+  let @usage = @usageEvent(@accounting.usage.totals, @accounting.balance)
   let @display = @assistantEvents(@reply.output ?? [], "commentary", @comment)
   let @batch = {
     "events"?: @cfg.diagnostic ? (@reply._events ?? { completed: 0, items: 0, count: 0 }) : null,
     ...@accounting, disposition: @disposition, entry: @entry, calls: @calls, pending: @calls.length > 0,
     reply: { model: @reply.model, status: @reply.status, output: @kept, incomplete_details: @reply.incomplete_details },
-    display: @display, more: @plan.more
+    display: [@usage, ...@display], more: @plan.more
   }
   => { batch: @batch, calls: @response.calls, blanks: @plan.blanks }
 ]

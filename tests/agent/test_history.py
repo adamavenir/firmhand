@@ -74,6 +74,7 @@ def test_submission_records_shared_context_and_snapshots_atomically(launch, tmp_
         plan = history.submit(messages, "context\n", initial=True)
     items = plan["items"]
     assert plan["title"] == "first"
+    assert plan["steer"] == [{"kind": "steered", "text": t} for t in ("first", "second")]
     assert plan["journal"][2] == {"kind": "user", "text": "first", "images": 1}
     records, = writes
     assert [r["kind"] for r in records] == ["user", "user", "user", "event", "user"]
@@ -426,3 +427,39 @@ def test_resume_transfer_converts_without_restoring_hidden_fallback(provider_cal
         "old", "low", False, "restore")
     move = provider_call("resumePlan", module="./resume.mld", transfer=True, **args)
     assert move["model"] == "new" and move["convert"] and move["edit"]["rollback"] == "clear"
+
+
+def test_summary_and_tool_events_match_live_and_replayed_without_a_terminal(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    step = {"type": "reasoning", "id": "step", "encrypted_content": "opaqueExample",
+            "summary": [{"type": "summary_text", "text": "Public summary"}],
+            "content": [{"type": "reasoning_text", "text": "unrelatedPayload"}]}
+    server.script = [[step, fakes.say("Working"), fakes.call("mlld", 1, source="show 1")], [fakes.say("Final")]]
+    live = []
+
+    def observe(kind, fields):
+        if kind in ("usage", "summary", "commentary", "script", "outcome"):
+            live.append(dict(kind=kind, **fields))
+
+    def tool(self, args, number):
+        self.tool_status = "ok"
+        return "1"
+
+    begin = run.Driver.begin
+
+    def attach(self, batch):
+        self.host.observer = observe
+        return begin(self, batch)
+
+    monkeypatch.setattr(run.Driver, "begin", attach)
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    rows = replay_screen(directory)["timeline"]
+    assert [e["kind"] for e in live] == ["usage", "summary", "commentary", "script", "outcome", "usage"]
+    assert live[0]["turn"] == 1 and live[0]["input_tokens"] == 1000 and live[-1]["turn"] == 2
+    assert live[1] == rows[1] == {"kind": "summary", "text": "Public summary"}
+    assert live[2]["text"] == rows[2]["text"] == "Working"
+    assert live[3:5] == rows[3:5]
+    assert rows[-1] == {"kind": "assistant", "text": "Final"}
+    assert not any(hidden in json.dumps([live, rows]) for hidden in ("opaqueExample", "unrelatedPayload"))
