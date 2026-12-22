@@ -1,0 +1,45 @@
+import { @prepareTool } from "./tools.mld"
+import { @outcome } from "./results.mld"
+
+exe @executeCall(harness, call, options) = [
+  let @action = @prepareTool(@call, @options.bash_timeout_s)
+  let @id = @call.call_id
+  if @action.error [ => @outcome(@id, null, @action.error, "error", null, {}, false) ]
+  let @args = { source: @action.args.source, timeout_s: @action.timeout, description: @action.args.description ?? "" }
+  let @before = @now.parseTime()
+  let @dispatch = @harness.dispatch("mlld", @args, { toolUseId: @id })
+  let @after = @now.parseTime()
+  if !@dispatch.ok [
+    let @error = @dispatch.denied ? "mlld: policy denied; the script was not run" : "mlld: tool dispatch failed"
+    => @outcome(@id, null, @error, "error", null, {}, false)
+  ]
+  let @run = @dispatch.value
+  let @security = @run.outputSecurity
+  if !@security.labels.isArray() [ bail "Missing workspace output security" ]
+  let @status = @run.ok ? "ok" : "error"
+  if @security.secret || @security.labels.some(@item == ".secret" || @item.startsWith(".secret:")) [
+    => @outcome(@id, null, null, @status, null, @security, true)
+  ]
+  let @elapsed = (@after.seconds - @before.seconds) * 10 + (@after.nanos - @before.nanos) / 100000000 + 0.5
+  let @tenths = @elapsed - (@elapsed % 1)
+  let @duration = `${(@tenths - (@tenths % 10)) / 10}.${@tenths % 10}`
+  >> Failure messages may include child data without the output labels of a successful run.
+  let @timeout = @run.error.code == "TIMEOUT" ? @action.timeout : null
+  let @text = @run.ok || @timeout ? @run.output : `mlld: ${@run.error.code}`
+  let @chars = @text.match(/[\u{10000}-\u{10ffff}]/u) ? @text.match(/[\s\S]/gu).length : @text.length
+  let @output = {
+    text: @text, last: @text, chars: @chars, limit: @options.tool_output_max_chars,
+    exit: @run.ok ? 0 : 1, duration: @duration, timeout: @timeout
+  }
+  => @outcome(@id, null, null, @status, @output, @security, false)
+]
+
+exe @executeCalls(harness, calls, options) = [
+  let @items = for @call in @calls [
+    let @result = @executeCall(@harness, @call, @options)
+    => @result.item
+  ]
+  => @items
+]
+
+export { @executeCalls }

@@ -1,0 +1,7 @@
+const @workspace = @input.env.MLLD_FIRMHAND_WORKSPACE
+const @prompts = @input.cli.conversation == true ? @input.stdin.value : null
+const @data = { args: @input.cli, workspace: @workspace, prompts: @prompts }
+const @binding = { workspace: @workspace, author: "model", maxTimeoutMs: 86400000 }
+const @params = { filepath: `${@root}/workspace.mld`, payload: @data, workspaceRun: @binding, tape: false }
+const @request = { method: "execute", id: 1, params: @params }
+=> @request

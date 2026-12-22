@@ -1,0 +1,5 @@
+const @frame = @input.stdin
+if @frame.error [ bail @frame.error.message ]
+if @frame.id != 1 || !@frame.result.output [ bail "Standalone workspace launch failed" ]
+const @answer = @frame.result.output | @parse.strict
+=> @answer

@@ -1,0 +1,17 @@
+import { @process } from @mlld/run
+import { @direct } from "./bootstrap.mld"
+import { @drive } from "./loop.mld"
+
+>> The launcher pins the workspace. Model arguments can only narrow the execution timeout.
+exe .op:tool:w @script(source, timeout_s, description) = @process(@source, { timeoutMs: @timeout_s * 1000 })
+tools @scripts = { mlld: { call: @script, description: "Run an mlld script" } }
+
+const @start = @direct(@input.sdk.args, @input.sdk.workspace, @input.sdk.prompts)
+if @start.host.connection.directKey [ bail "Use firmhand -p for workspace execution with an API key" ]
+
+llm @firmhand(prompt, config) = [
+  let @harness = @mx.llm.harness
+  => @drive(@start, @harness)
+]
+const @result = @firmhand(@start.questions[0], { tools: [@scripts] })
+=> @result

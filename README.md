@@ -8,8 +8,9 @@ Firmhand has not been benchmarked.
 
 The [agent](agent/README.md) runs the conversation loop, calls providers, dispatches tools and reconstructs
 sessions from mlld tapes. The [Python host](src/firmhand/host/) supplies the terminal, credentials, storage and
-workspace execution. The project is bundled in the Python wheel; running `agent/agent.mld` by itself is not yet
-supported. Web, desktop and ACP use the mlld streaming loop with the Python provider stream reader and their
+workspace execution. The project is bundled in the Python wheel. An experimental
+[standalone launcher](agent/README.md#standalone-workspace-execution) runs without Python for unkeyed endpoints.
+Web, desktop and ACP use the mlld streaming loop with the Python provider stream reader and their
 existing editable session format. The standalone benchmark runtime still uses the Python agent.
 
 ## Running

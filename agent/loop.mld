@@ -1,0 +1,246 @@
+import { @scriptEvent } from "./events.mld"
+import { @executeCalls } from "./direct.mld"
+import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
+import { @complete, @digest } from "./providers/openai.mld"
+import { @apiComplete } from "./providers/transport.mld"
+import { @settings } from "./settings.mld"
+import { @retryPlan } from "./retry.mld"
+import { @responsePlan } from "./response.mld"
+import { @advance, @turnRoute, @userItem } from "./transcript.mld"
+import { @callRecord } from "./recording.mld"
+import { @prepareTool } from "./tools.mld"
+
+>> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
+>> One outstanding turn at a time: state:update is a slot, not an event queue.
+state external .untrusted @bridge = {
+  sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?,
+  pause: number?, retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
+}
+
+>> Block on a fixed host-only question instead of polling while a workspace script is running.
+exe @receipt() = match ask "Workspace receipt" [
+  "Ready" => @bridge.receipt
+]
+
+exe @dispatch(turn, calls, timeout) = [
+  if !@calls.length [ => [] ]
+  let @first = @receipt()
+  let @results = loop(endless) [
+    let @previous = @input ?? { receipt: @first, items: [] }
+    let @gate = @previous.receipt
+    let @index = @previous.items.length
+    if @gate.turn != @turn || @gate.number != @index => bail "Unexpected workspace receipt"
+    if @index == @calls.length => done @previous.items
+    let @call = @calls[@index]
+    let @skip = match [
+      @gate.interrupted => "interrupted"
+      @gate.redirected => "redirected"
+      * => null
+    ]
+    let @action = @skip != null ? { skip: @skip } : @prepareTool(@call, @timeout)
+    let @intent = { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action }
+    let @records = @skip == null ? @callRecord(@intent) : []
+    let @display = @scriptEvent(@call.call_id, @action.args, false, true)
+    @bridge.set({ dispatch: { ...@intent, records: @records, "display"?: @display } })
+    let @next = @receipt()
+    if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
+    continue { receipt: @next, items: [...@previous.items, @next.item] }
+  ]
+  @bridge.set({ commit: @turn })
+  => @results
+]
+
+>> A tool receipt precedes the checkpoint. Wait for the host to persist the turn before continuing.
+exe @committed() = match ask "Turn receipt" [
+  "Ready" => @bridge.ack
+]
+
+>> Wait for the next message without polling external state while the user is thinking.
+exe @prompt() = match ask "Next message" [
+  "End chat" => null
+  * => @mx.answer.text
+]
+
+>> The host holds snapshot references and the unedited prefix. Keep data out of the ask channel.
+exe @repaired() = match ask "Context repair" [
+  "Ready" => @bridge.repaired
+]
+
+exe @tryRepair(turn, reason) = [
+  @bridge.set({ repair: { turn: @turn, ...@reason } })
+  => @repaired()
+]
+
+exe @sdkResponse() = match ask "Copilot response" [
+  "Ready" => @bridge.sdk_reply
+]
+
+exe @copilot(cfg, items) = [
+  let @request = @sdkBody(@cfg, @items)
+  >> Invalid edited history follows the same repair path as a rejected SDK import, without opening a session.
+  if @request == null [ => @sdkReply({ http: 400 }) ]
+
+  let @startTime = @now.parseTime()
+  @bridge.set({ sdk_request: @request })
+  let @received = @sdkResponse()
+  let @end = @now.parseTime()
+  let @elapsed = @end.seconds - @startTime.seconds + (@end.nanos - @startTime.nanos) / 1000000000
+  let @reply = @sdkReply(@received)
+  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
+]
+
+>> The direct CLI has no host timer. Pace two local ticks, rounding up to whole milliseconds.
+>> Check elapsed time too: a runtime without pacing must stop rather than retry a rate-limited request early.
+exe @pause(seconds, standalone) = [
+  if @standalone [
+    let @ms = @seconds * 1000
+    let @delay = @ms - (@ms % 1) + 1
+    let @pace = `${@delay}ms`
+    let @before = @now.parseTime()
+    let @ticks = for parallel(2, @pace) @tick in [1, 2] => @tick
+    let @after = @now.parseTime()
+    let @elapsed = (@after.seconds - @before.seconds) * 1000 + (@after.nanos - @before.nanos) / 1000000
+    => @ticks == [1, 2] && @elapsed >= @ms
+  ]
+  @bridge.set({ pause: @seconds })
+  => match ask "Delay elapsed" [ "Ready" => true ]
+]
+
+>> Optional UI predictions are isolated: no tools, transcript, loop retries or workspace receipts.
+exe @auxiliary(reply) = [
+  if @reply.status != "completed" [ => { status: "failed" } ]
+  let @answer = @digest(@reply)
+  let @text = @answer.calls.length || @answer.refused ? "" : @answer.answer
+  => { status: "done", answer: @text }
+]
+
+>> The host restarts with its saved transcript and a new environment, never with a credential in SDK state.
+exe @renew(prior) = [
+  let @saved = {
+    turn: @prior.turn ?? 0, totals: @prior.totals, blanks: @prior.blanks,
+    retries: @prior.retries, turns: @prior.turns ?? 0, refreshed: true
+  }
+  => { status: "refresh", checkpoint: @saved }
+]
+
+exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
+  let @answers = @prior.answers ?? []
+  let @final = @batch.disposition == "final"
+  let @accepted = @final ? [...@answers, @batch.entry.text] : @answers
+  let @next = @start.questions[@accepted.length]
+  let @blank = @batch.disposition == "empty" && @batch.more
+  let @running = @harness != null && @batch.more && !@blank
+  if @running || @blank || (@final && @next != null) [
+    if @blank [
+      let @slept = @pause(0.2, true)
+      if !@slept [ => { status: "empty", usage: @batch.usage, balance: @batch.balance } ]
+    ]
+    let @results = @running ? @executeCalls(@harness, @response.calls, @start.options) : []
+    let @follow = @final ? [@next] : []
+    let @history = @advance(@items, @batch.reply.output, @results, { append: [] }, @follow)
+    => { resume: true, state: {
+      items: @history, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+      no_options: @prior.no_options, answers: @accepted, blanks: @response.blanks,
+      turns: @final ? 0 : @spent + 1
+    } }
+  ]
+  let @status = match [
+    @final => "done"
+    @batch.disposition == "refused" => "refused"
+    @batch.disposition == "empty" => "empty"
+    @batch.pending => "requires_workspace"
+    * => "incomplete"
+  ]
+  >> Validate the same plan as the workspace would, but never expose script text or arguments in CLI output.
+  let @checks = for @tool in @response.calls [
+    let @action = @prepareTool(@tool, @start.options.bash_timeout_s)
+    => @action.error ? { valid: false } : { valid: true, timeout_s: @action.timeout }
+  ]
+  => {
+    status: @status, answer: @batch.entry.text, usage: @batch.usage, balance: @batch.balance,
+    "answers"?: @start.series ? @accepted : null, "tools"?: @batch.pending ? @checks : null
+  }
+]
+
+exe @drive(start, harness) = [
+  let @cfg = @settings(@start.options, @start.prices, @start.host)
+  let @result = loop(endless) [
+    >> Turn and usage are session-wide. The turn limit and login retry belong to one user prompt.
+    let @prior = @input ?? @start.checkpoint ?? @start.previous
+    let @turn = (@prior.turn ?? 0) + 1
+    >> A retry consumes a request, not a completed turn. Cost follows the session across prompts.
+    let @spent = @prior.turns ?? 0
+    let @balance = @prior.balance ?? @start.balance
+    if @cfg.max_turns && @spent >= @cfg.max_turns => done { status: "stopped_max_turns" }
+    if @cfg.max_cost_usd && @balance.cost_usd >= @cfg.max_cost_usd => done { status: "stopped_max_cost" }
+    >> A persistent chat or slow tool can outlive the access token acquired when this process started.
+    let @canRenew = !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
+    if @canRenew && @start.refresh_at != null [
+      let @clock = @now.parseTime()
+      if @clock.seconds >= @start.refresh_at => done @renew(@prior)
+    ]
+    let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
+    let @options = { ...@cfg, no_options: @prior.no_options }
+    let @reply = match [
+      @cfg.provider == "copilot" => @copilot(@cfg, @items)
+      @cfg.provider => @apiComplete(@options, @items)
+      * => @complete(@cfg, @items)
+    ]
+    if @cfg.auxiliary => done @auxiliary(@reply)
+    if @reply.status == "unsupported_options" && !@prior.no_options [
+      continue { ...@prior, no_options: true }
+    ]
+    if @canRenew && (@reply.http == 401 || @reply.status == "login_rejected") => done @renew(@prior)
+    let @failed = @reply.status != "completed" && @reply.status != "incomplete"
+    let @fix = @failed && !@start.standalone && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
+    if @fix && @fix.turn == @turn && @fix.changed == true [
+      continue { ...@prior, items: @fix.items }
+    ]
+    let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
+    if @failed && !@plan => done @reply
+    if @plan && !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
+    if @plan && @plan.event.wait_s > 0 [
+      let @wait = @pause(@plan.event.wait_s, @start.standalone)
+      if !@wait => done @reply
+    ]
+    if @plan [
+      >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
+      continue { ...@prior, retries: @plan.state }
+    ]
+    let @response = @responsePlan(@reply, @cfg, @prior.totals, @balance, @start.request, @prior.blanks)
+    let @selection = { model: @cfg.model, effort: @cfg.effort }
+    let @batch = { ...@response.batch, turn: @turn, selection: @selection }
+    let @step = match [
+      @start.standalone => @directStep(@harness, @start, @prior, @batch, @response, @items, @turn, @spent)
+      * => null
+    ]
+    if @step.resume => continue @step.state
+    if @start.standalone => done @step
+    @bridge.set({ batch: @batch })
+    if @batch.disposition == "refused" => done { status: "refused" }
+    let @results = @dispatch(@turn, @response.calls, @start.host.timeout)
+    let @empty = @batch.disposition == "empty"
+    let @more = @batch.more
+    if @empty && !@more => done { status: "empty" }
+    let @route = @turnRoute(@more, @cfg.chat, @empty, false)
+    if @route == "stop" => done { status: "done", answer: @batch.entry.text }
+    let @message = @route == "prompt" ? @prompt() : null
+    if !@more && @message == null => done { status: "done", answer: @batch.entry.text }
+    let @ack = @more ? @committed() : @bridge.ack
+    if @ack.turn != @turn => bail "Unexpected turn receipt"
+    >> Steering arrives at a tool boundary, after every requested call has an outcome.
+    let @messages = @more ? (@ack.steer ?? []) : [@message]
+    let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)
+    let @continuing = @messages.length == 0
+    if @empty && @continuing [ let @delay = @pause(0.2, false) ]
+    continue {
+      items: @context, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+      no_options: @prior.no_options, blanks: @continuing ? @response.blanks : 0,
+      turns: @continuing ? @spent + 1 : 0,
+      refreshed: @continuing && @prior.refreshed
+    }
+  ]
+  => @result
+]
+
+export { @drive }

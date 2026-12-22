@@ -125,7 +125,7 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
     execute = Mock(return_value="Done.")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
-    script = run.AGENT_DIR / "agent.mld"
+    script = run.AGENT_DIR / "loop.mld"
     source = script.read_text()
     if fault == "duplicate":
         dispatch = next(line for line in source.splitlines() if "@bridge.set({ dispatch:" in line)

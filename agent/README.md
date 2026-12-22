@@ -220,7 +220,8 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 
 ## Implementation
 
-- `agent.mld` owns the loop and live conversation. It decides which calls to dispatch and whether to continue.
+- `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and decides which calls
+  to dispatch and whether to continue. Only `workspace.mld` registers a native tool with the mlld harness.
 - `settings.mld` restores model choices and reconciles reasoning effort on startup, switches and resume. Explicit
   levels must be supported; saved or configured levels use the nearest offered level, preferring higher on ties.
   It builds driver settings from model options, pricing and host session facts. The host supplies catalog levels
@@ -314,7 +315,7 @@ The policy history, unlike the conversation, is **not** rolled back. The origina
 **TODO:** Revisit workspace snapshots and file restoration in a future release. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
-Each turn starts with a `batch` event containing usage, model output and ordered call IDs. `agent.mld`
+Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. `loop.mld`
 checks for steering and interruption before each call to the one `mlld` tool. It sends one `dispatch` at a time:
 a validated script, validation error or skip reason. The host runs at most one script per dispatch, records the
 outcome and returns the same transcript item via untrusted external state. A fixed `match ask` wakes the driver without
@@ -426,7 +427,33 @@ All prompts are validated first. The agent keeps context in memory and sends eac
 previous prompt has a final answer. On completion `answers` lists the replies in order and `answer` is the last.
 
 The same loop returns JSON with `status`, `answer`, `usage` and `balance` for a completed reply. Check `status`:
-`requires_workspace` means a tool was requested but **not** executed. Use `firmhand -p` for workspace execution,
-editable context and durable sessions. Standalone execution must not inherit model script access to
-provider credentials or rely on script-recorded history until [mlld #719](https://github.com/mlld-lang/mlld/pull/719)
-provides the isolation and recording guarantees needed here.
+`requires_workspace` means the plain file invocation validated a proposed tool batch but did **not** execute it.
+
+### Standalone workspace execution
+
+With a build including [mlld #719](https://github.com/mlld-lang/mlld/pull/719) (tested at `bc9aea9901`),
+use the POSIX launcher from the directory where you want scripts to run:
+
+```sh
+sh /absolute/path/to/agent/direct.sh --task "Read README.md and summarize this repository."
+```
+
+This **executes model-authored scripts**. Use a trusted installation and an unkeyed `direct.json` as above.
+The same `--config`, `--model`, `--effort` and `--conversation` options work here. Set `FIRMHAND_MLLD_BIN`
+to select an absolute binary path instead of `mlld` on PATH. The launcher defaults to `MLLD_BOX=on`.
+The working directory anchors relative paths; it is not a guarantee of filesystem isolation.
+
+Plain `mlld agent/agent.mld` resolves `@root` to the installed agent, not the calling directory. Only live
+`workspaceRun` can pin an unrelated workspace. The launcher sends a single `execute` request with the physical
+working directory and model authorship. No Python host is involved. The mlld loop runs inside one `llm` call,
+dispatches validated calls in order through the harness and runs each script in a fresh `@mlld/run` child.
+`direct.mld` withholds protected output, clips long results and returns ordered results to the provider.
+The conversation stays in memory. There is no transcript editing, full output log or durable resume.
+
+Use `firmhand -p` instead for either of these cases:
+
+- **API keys.** On the tested build, child commands lose declared parent secrets but a child can resolve an
+  environment-backed source under a new declaration. The launcher starts the workspace interpreter with a
+  minimal environment and refuses keyed configurations before the first request.
+- **mlld projects.** If this directory or an ancestor contains `mlld-config.json`, the launcher stops rather
+  than skip the hosted write preflight and model-authored policy session.
