@@ -205,7 +205,7 @@ def test_tui_info_commands_do_not_steer(launch, screen):
     assert len(users) == 1 and users[0]["content"][0]["text"].endswith("Go.\n")
 
 
-def test_tui_toggle_live_and_resumed_tools(launch, tmp_path):
+def test_tui_inspect_live_and_resumed_tools(launch, tmp_path):
     server, _ = launch
     Path("first").write_text("firstValue")
     Path("second").write_text("secondValue")
@@ -216,14 +216,15 @@ def test_tui_toggle_live_and_resumed_tools(launch, tmp_path):
     with terminal_client() as (send, expect):
         send(b"Read both.\r")
         assert b"cat first" not in expect(b"Read first file")
-        send(b"\x0f")
-        expect(b"cat first")
-        expect(b"firstValue")
         expect(b"Read second file")
-        collapsed = expect(b"Both read.")
-        assert b"secondValue" not in collapsed and b"cat second" not in collapsed
-        send(b"\x0f")
+        summary = expect(b"Both read.")
+        assert b"secondValue" not in summary and b"cat second" not in summary
+        send(b"/tool\r")
         expect(b"secondValue")
+        send(b"\x1b[D")
+        expect(b"firstValue")
+        send(b"q")
+
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     before = history_events(directory)
     Path("first").unlink()
@@ -236,10 +237,11 @@ def test_tui_toggle_live_and_resumed_tools(launch, tmp_path):
         send(b"/tool 1\r")
         expect(b"cat first")
         expect(b"firstValue")
-        send(b"/tool 99\r")
+        send(b"q/tool 99\r")
         expect(b"Choose /tool")
         send(b"/tool 2\r")
         expect(b"secondValue")
+        send(b"q")
     assert len(server.requests) == 2
     assert history_events(directory) == before
 
@@ -256,10 +258,10 @@ run.Driver.tool_mlld = tool
     with terminal_client(setup=setup) as (send, expect):
         send(b"Start.\r")
         assert b"protectedValue" not in expect(b"OK.")
-        send(b"\x0f")
+        send(b"/tool\r")
         output = expect(b"withheld: secret")
         assert b"protectedValue" not in output and b"show 42" in output
-        send(b"/export protected.md\r")
+        send(b"q/export protected.md\r")
         expect(b"protected.md")
         body = Path("protected.md").read_text()
         assert "show 42" in body and "[withheld: secret]" in body and "protectedValue" not in body
@@ -268,7 +270,7 @@ run.Driver.tool_mlld = tool
         assert b"protectedValue" not in expect(b"End of saved history")
         send(b"/tool 1\r")
         assert b"protectedValue" not in expect(b"withheld: secret")
-        send(b"/export protected.html\r")
+        send(b"q/export protected.html\r")
         expect(b"protected.html")
         page = Path("protected.html").read_text()
         assert "show 42" in page and "[withheld: secret]" in page and "protectedValue" not in page
@@ -298,27 +300,30 @@ def test_consecutive_scripts_fold_without_losing_numbered_details(launch, replay
             screen.event("usage", dict(turn=2, input_tokens=10, output_tokens=5))
         script(3)
         script(4)
-        assert "1–4  Ran 4 mlld scripts" in visible()
-        assert "Read file" not in visible() and "result-" not in visible()
-        screen.expand_last()
-        for n in range(1, 5):
-            assert f"Read file {n}" in visible() and f"show {n}" in visible() and f"result-{n}" in visible()
-        screen.expand_last()
-        assert "Ran 4 mlld scripts" in visible() and "result-" not in visible()
+        assert "Ran 4 mlld scripts · 1–4" in visible()
+        assert all(f"Read file {n}" in visible() for n in range(1, 5))
+        assert "show " not in visible() and "result-" not in visible()
         screen.event("commentary", {"text": "Now for the next files."})
+        assert "Read file 3" in visible()
         script(5)
         script(6)
-        assert "5–6  Ran 2 mlld scripts" in visible()
-        screen._toggle_tool("3")
-        assert "show 3" in visible() and "result-3" in visible() and visible().count("result-") == 1
-        assert "5–6  Ran 2 mlld scripts" in visible()
-        screen._toggle_tool("3")
+        assert "Ran 2 mlld scripts · 5–6" in visible()
+        assert "Read file 3" not in visible() and "Read file 5" in visible()
+        screen.expand_last()
+        assert "Read file" not in visible()
+        screen._tool_command("1-4")
+        assert "Read file 3" in visible() and "Read file 5" not in visible()
+        screen._tool_command("1–4")
+        assert "Read file" not in visible()
+        screen.expand_last()
+        screen.event("commentary", {"text": "One more."})
+        script(7)
         screen.scrollback.reflow(60)
-        assert "1–4  Ran 4 mlld scripts" in visible() and "5–6  Ran 2 mlld scripts" in visible()
-        assert "show " not in visible()
+        assert "Read file 5" in visible() and "Read file 7" in visible()
+        assert "show " not in visible() and "result-" not in visible()
 
 
-def test_tool_entry_collapses_after_resize(monkeypatch):
+def test_only_completed_scripts_count_and_failures_keep_ids(monkeypatch):
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input
     from prompt_toolkit.output import DummyOutput
@@ -331,18 +336,84 @@ def test_tool_entry_collapses_after_resize(monkeypatch):
         def visible():
             return "\n".join(screen.log.plain(i) for i in range(len(screen.log.lines)))
 
+        before = visible()
         screen.event("script", {"id": "first", "title": "Check status", "source": "show 123"})
+        assert visible() == before
         screen.event("outcome", {"id": "first", "failed": True, "output": "[red]error\x1b]52;c;bogus\x07"})
+        assert "Ran 1 mlld script · 1 · failed" in visible()
+        before = visible()
         screen.event("script", {"id": "second", "title": "Try again", "source": "show 456"})
-        assert "Running 2 mlld scripts" in visible() and "1 failed" in visible()
+        assert visible() == before
         assert "Try again" in "".join(text for _, text in screen.activity())
-        assert "show 123" not in visible() and "error" not in visible()
-        screen._toggle_tool("1")
         screen.scrollback.reflow(35)
-        assert "show 123" in visible() and "[red]error" in visible()
-        assert "bogus" not in visible() and "show 456" not in visible()
-        screen._toggle_tool("1")
+        assert "Check status" in visible() and "Try again" not in visible()
         screen.scrollback.reflow(90)
-        assert "show 123" not in visible() and "error" not in visible()
         screen.event("outcome", {"id": "second", "failed": False, "output": "success"})
-        assert "Ran 2 mlld scripts · 1 failed" in visible() and "Try again" not in visible()
+        assert "Ran 2 mlld scripts · 1–2 · 1 failed: 1" in visible() and "Try again" in visible()
+        screen.event("script", {"id": "third", "title": "Check more", "source": "show 789"})
+        screen.event("outcome", {"id": "third", "failed": True, "output": "bad\n[exit 1, 0.2s]"})
+        assert "Ran 3 mlld scripts · 1–3 · 2 failed: 1, 3" in visible()
+        assert "0.2s · failed" in visible() and "show 123" not in visible() and "error" not in visible()
+        screen.expand_last()
+        assert "Try again" not in visible() and "2 failed: 1, 3" in visible()
+        screen.event("script", {"id": "fourth", "title": "Check last", "source": "show 0"})
+        screen.interrupted()
+        assert "outcome unknown" in visible() and "Check last" not in visible()
+
+
+def test_script_modal_keeps_draft_and_scrollback_live(launch, monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host.terminal import Terminal
+
+    copied = []
+    monkeypatch.setattr("firmhand.tui.copy_to_clipboard", lambda text, output: copied.append(text))
+    out = DummyOutput()
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=out), Terminal(list) as screen):
+        def frame():
+            view = screen.app.renderer.last_rendered_screen
+            if not view:
+                return ""
+            return "\n".join("".join(view.data_buffer[y][x].char for x in range(out.get_size().columns))
+                             for y in range(out.get_size().rows))
+
+        def expect(text):
+            wait_until(lambda: text in frame() or screen.closed.is_set(), timeout=3, what=text)
+            assert screen.error is None
+            assert text in frame()
+
+        screen.event("script", dict(id="a", title="Check one", source="show 123"))
+        output = "[red]error\x1b]52;c;bogus\x07\n" + "line\n" * 60 + "last line\n[exit 1, 0.3s]"
+        screen.event("outcome", dict(id="a", output=output, failed=True))
+        screen.event("commentary", {"text": "Trying again."})
+        screen.event("script", dict(id="b", title="Check two", source="show 456"))
+        for n in range(50):
+            screen.console.print(f"Later line {n}")
+        screen.log.scroll(10)
+        expect("10 newer lines")
+        before = screen.log.lines[:]
+        keys.send_text("/tool 1\r")
+        expect("Script 1 of 2")
+        assert "Failed · exit 1 · 0.3s" in frame() and "[red]error" in frame() and "bogus" not in frame()
+        keys.send_text("\x1b[F")
+        expect("last line")
+        keys.send_text("y")
+        expect("Copied")
+        assert "show 123" in copied[0] and "last line" in copied[0] and "bogus" not in copied[0]
+        keys.send_text("\x1b[C")
+        expect("show 456")
+        assert screen.log.lines == before and screen.log.offset == 10
+        screen.event("outcome", dict(id="b", output="[withheld: secret]", failed=False))
+        expect("[withheld: secret]")
+        keys.send_text("\x1b")
+        wait_until(lambda: screen.editor.viewer.entry is None, timeout=3)
+        assert not screen.tools[0].group.expanded
+        keys.send_text("draft in progress\x1bo")
+        expect("Script 2 of 2")
+        keys.send_text("\x1b[D")
+        expect("show 123")
+        keys.send_text("ignored\rq")
+        wait_until(lambda: screen.editor.viewer.entry is None, timeout=3)
+        assert screen.editor.buffer.text == "draft in progress" and screen.messages.empty()

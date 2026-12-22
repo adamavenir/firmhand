@@ -654,12 +654,13 @@ class Renderer:
         return (self.c.get_style("accent").render(frame, color_system=system) + " "
                 + self.c.get_style("dim").render(words, color_system=system))
 
-    def activity(self, turn_t0: float, stopping: bool, queued: list[str]) -> tui.Fragments:
+    def activity(self, turn_t0: float, stopping: bool, queued: list[str], *,
+                 result: tuple[str, str] | None = None) -> tui.Fragments:
         """While the model works: a dot that breathes in the accent; what the model is doing (the reasoning
         step by its title, writing, running a command) with a band of light running along it; how long the turn
         has taken, how much has streamed and the key that stops it (here, since a narrow footer has no room for
-        it). Under it the command that is running, with its own clock, and the messages waiting for the model's
-        next step."""
+        it). The script stays under it with its own clock, frozen while waiting for a response, above any
+        messages queued for the next step."""
         r, p, now, width = self, self.p, time.time(), self.c.width
         pulse = 0.5 + 0.5 * math.sin(now * 2 * math.pi / meter.BREATH)
         out: tui.Fragments = [(f"fg:{meter.tint(p['dim'], p['accent'], 0.35 + 0.65 * pulse)}", " " + DOT + " ")]
@@ -676,10 +677,13 @@ class Renderer:
         doing = tui.fit(doing, max(width - len(tail) - 6, 12))
         out += shimmer(doing if doing.endswith("…") else doing + "…", now, p, r.theme)
         out.append(("class:dim", tail))
-        tool, started = r.tool, r.phase_t0
+        tool = r.tool
         if tool and tool[0] == "mlld":
-            clock = " · " + tui.duration(now - started)
             first = (str(tool[1].get("source", "")).strip().splitlines() or [""])[0]
+            result = first, tui.duration(now - r.phase_t0)
+        if result:
+            first, elapsed = result
+            clock = " · " + elapsed
             out += [("class:rule", "\n" + PIPE + "  "), ("class:shell", "$ "),
                     ("", tui.fit(first, max(width - 8 - len(clock), 12))), ("class:dim", clock)]
             # the tail of what it has written so far (ctrl+o shows all of it, above)
@@ -708,7 +712,7 @@ class Renderer:
             return f"Waiting for {self.server} to answer"
         if self.phase == "results":
             if time.time() - self.phase_t0 > WAIT_NOTE_S:
-                return "Waiting for model after script"
+                return "Waiting for model response"
             return "Processing script results"
         return self.title or {"writing": "Writing"}.get(self.phase or "", "Thinking")
 

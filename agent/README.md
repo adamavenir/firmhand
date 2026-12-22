@@ -92,9 +92,12 @@ Between prompts, use these local commands to change conversations:
 Switching clears input recall. The same workspace and account checks apply as for `--resume`; an initial
 `--allow-account-change` does not apply to another selection. These commands never steer an active batch.
 
-Consecutive scripts share one line, for example `▸ 1–4  Ran 4 mlld scripts`. **Ctrl-O** or `/tool` toggles the
-latest group. `/tool 3` toggles just script 3, even in an earlier group. The activity line names the script
-while it runs. Expand it to see its source; its result appears when it finishes.
+Completed scripts share a summary, for example `Ran 4 mlld scripts · 1–4 · 1 failed: 3`. The latest group lists
+script descriptions and durations until a new group starts. **Ctrl-O** toggles the latest list; `/tool 1-4`
+toggles a specific group. The activity line names the running script and keeps its name while awaiting the model.
+
+**Alt-O** or `/tool` opens a viewer for the latest script. `/tool 3` opens script 3 without moving scrollback.
+Browse with ← and →, scroll with ↑ and ↓ or PgUp and PgDn, copy with `y`, and close with Esc.
 Entries show the result returned to the model, including any truncation, not a raw log. Secret results remain
 withheld. Resumed sessions use recorded source and results, never the current workspace. The controls are local
 and work during a batch without steering it.

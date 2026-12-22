@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import queue
+import re
 import signal
 import sys
 import threading
@@ -29,6 +30,7 @@ from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
 from . import accounts, export
+from .toolview import ScriptViewer
 
 
 def clean(value):
@@ -84,34 +86,51 @@ def context_line(item):
 
 
 class ToolGroup(ui.Deferred):
-    """Consecutive scripts share one scrollback block, but keep their own numbers and expansion state."""
+    """Only finished entries belong to scrollback. A manual choice survives newer groups."""
 
-    def __init__(self, console, block):
+    def __init__(self, console):
         super().__init__(self.render)
-        self.console, self.block = console, block
+        self.console = console
+        self.block = None
         self.entries = []
+        self.expanded = True
+        self.manual = False
+
+    def toggle(self):
+        self.expanded = not self.expanded
+        self.manual = True
+        self.changed()
 
     def render(self):
         entries = self.entries
-        if len(entries) > 1 and not any(entry.expanded for entry in entries):
-            numbers = f"{entries[0].number}–{entries[-1].number}"
-            summary = ui.summary_text([entry.source for entry in entries], active=entries[-1].status == "running")
-            text = Text.assemble((f"▸ {numbers}  ", "accent"), summary)
-            failed = sum(entry.status == "failed" for entry in entries)
-            if failed:
-                text.append(f" · {failed} failed", style="err")
-            if any(entry.status == "outcome unknown" for entry in entries):
-                text.append(" · outcome unknown", style="warn")
-            return ui.gutter(self.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
-
-        parts, row = [], 0
-        for entry in entries:
-            # /tool N should land on N even when earlier results wrap across several screens.
-            entry.row = row
-            part = entry.render()
-            parts.append(part)
-            row += part.plain.count("\n") + 1
-        return Text("\n").join(parts)
+        first, last = entries[0].number, entries[-1].number
+        numbers = str(first) if first == last else f"{first}–{last}"
+        text = ui.summary_text([entry.source for entry in entries], active=False)
+        text.append(f" · {numbers}", style="dim")
+        failed = [str(entry.number) for entry in entries if entry.status == "failed"]
+        if failed:
+            note = "failed" if first == last else f"{len(failed)} failed: {', '.join(failed)}"
+            text.append(f" · {note}", style="err")
+        if any(entry.status == "outcome unknown" for entry in entries):
+            text.append(" · outcome unknown", style="warn")
+        indent = Text(ui.PIPE + "  ", style="rule")
+        result = ui.gutter(self.console, Text(ui.BRANCH, style="rule"), text, indent)
+        if self.expanded:
+            digits = len(str(last))
+            available = self.console.width - len(indent) - digits - 4
+            meta = max(len(e.duration) + (3 + len(e.status) if e.status else 0) for e in entries)
+            column = min(max(tui.get_cwidth(e.title) for e in entries), max(1, available - meta))
+            for entry in entries:
+                result.append("\n")
+                result.append_text(indent)
+                result.append(f"{entry.number:>{digits}}  ", style="dim")
+                title = tui.fit(entry.title, column)
+                result.append(tui.pad(title, column) if entry.duration else title)
+                if entry.duration:
+                    result.append("  " + entry.duration, style="dim")
+                if entry.status:
+                    result.append(" · " + entry.status, style="err" if entry.status == "failed" else "warn")
+        return result
 
 
 class ToolEntry:
@@ -122,25 +141,19 @@ class ToolEntry:
         self.source = clean(data["source"])
         self.output = None
         self.status = "outcome unknown" if replay else "running"
-        self.expanded = False
+        self.started = None if replay else time.time()
+        self.duration = self.exit_status = ""
 
     def finish(self, data):
         self.output = clean(data["output"])
         self.status = "failed" if data["failed"] else ""
-        self.group.changed()
-
-    def render(self):
-        arrow = "▾" if self.expanded else "▸"
-        text = Text.assemble((f"{arrow} {self.number}  ", "accent"), self.title)
-        if self.status:
-            text.append("  · " + self.status, style="err" if self.status == "failed" else "dim")
-        if self.expanded:
-            text.append("\n    Source\n", style="dim")
-            text.append("    " + self.source.replace("\n", "\n    "), style="code")
-            if self.output is not None:
-                text.append("\n    Result\n", style="dim")
-                text.append("    " + self.output.replace("\n", "\n    "))
-        return ui.gutter(self.group.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
+        # The result trailer is also available on replay, where no local clock was running.
+        tail = self.output.rstrip().rpartition("\n")[2]
+        match = re.fullmatch(r"\[(exit -?\d+), (\d+(?:\.\d+)?s)(?:, .*)?\]", tail)
+        if match:
+            self.exit_status, self.duration = match.groups()
+        elif self.started is not None:
+            self.duration = f"{max(0, time.time() - self.started):.1f}s"
 
 
 class ResumeScreen:
@@ -243,13 +256,15 @@ class ResumeScreen:
 class Composer(tui.InputArea):
     """The shared editor stays open across submissions, including while a script is running."""
 
-    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("esc esc", "ctrl+r")]
+    shortcuts = [row for row in tui.SHORTCUTS if row[0] not in ("esc esc", "ctrl+r", "ctrl+o")]
+    shortcuts += [("ctrl+o", "toggle script group"), ("alt+o", "inspect script")]
+
     credentials = {"/login": "sign in or configure a provider", "/logout": "remove a saved credential",
                    "/accounts": "choose a saved account or provider"}
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
         ("Conversation", {"/context": "view the working transcript",
-                          "/tool": "toggle the latest group or /tool N for one script",
+                          "/tool": "inspect latest or /tool N · /tool N-M toggles a group",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
         ("Project", {"/skills": ui.COMMANDS["/skills"], "/mcp": "list configured MCP servers"}),
@@ -266,6 +281,7 @@ class Composer(tui.InputArea):
         super().__init__(host, vim=vim, commands=self.commands, files=inputs.FileIndex(Path.cwd()),
                          history=InMemoryHistory(), style=style.pt_style(host.palette), log=host.log)
         self.buffer.read_only = Condition(lambda: bool(host.loading or host.picker or host.switch))
+        self.viewer = ScriptViewer(self.app, host.tools)
 
     def _pane(self, log):
         chat, preview = log.window(), self.host.preview.window()
@@ -373,7 +389,7 @@ class Composer(tui.InputArea):
         elif text == "/context":
             host._toggle_context()
         elif command == "/tool":
-            host._toggle_tool(text.removeprefix("/tool").strip())
+            host._tool_command(text.removeprefix("/tool").strip())
         else:
             host.viewing = False
             host.waiting = False
@@ -448,6 +464,12 @@ class Composer(tui.InputArea):
         def model(event):
             if not host.picker and not host.shell:
                 host._choose("/model")
+
+        @keys.add("escape", "o", filter=typing)
+        @keys.add("escape", "O", filter=typing)
+        def inspect_script(event):
+            if not host.picker and not host.shell:
+                host._tool_command()
 
         running = Condition(lambda: bool(host.shell))
 
@@ -650,7 +672,11 @@ class Terminal(ui.PasteBuffer):
         self.app.invalidate()
 
     def activity(self):
-        return self.renderer.activity(self.turn_t0, self.stopping, [clean(text) for text in self.queued])
+        result = None
+        if self.renderer.phase == "results" and self.tools:
+            entry = self.tools[-1]
+            result = entry.title, entry.duration
+        return self.renderer.activity(self.turn_t0, self.stopping, [clean(t) for t in self.queued], result=result)
 
     def footer_parts(self):
         return self.model, self.level, ui.footer_cost(self.stats)
@@ -666,8 +692,12 @@ class Terminal(ui.PasteBuffer):
             return
         if self.renderer.last_output:
             self.renderer.expand_last()
-        else:
-            self._toggle_tool()
+            return
+        with self.scrollback.lock:
+            if self.tools and self.tools[-1].group.entries:
+                self.tools[-1].group.toggle()
+            else:
+                self.flash("No completed scripts in this group yet.")
 
     def interrupt(self):
         if not self.stopping:
@@ -1072,29 +1102,36 @@ class Terminal(ui.PasteBuffer):
                 self.replies.append(text)
             self.renderer.reply(clean(text))
 
-    def _toggle_tool(self, target=""):
-        self.viewing = False
-        if not self.tools:
-            self.console.print("No scripts in this conversation yet.", style="dim")
-            return
-        number = len(self.tools)
-        if target:
-            if not target.isdecimal() or len(target) > 9 or not 1 <= int(target) <= number:
-                self.console.print(f"Choose /tool 1 through /tool {number}.", style="dim")
-                return
-            number = int(target)
+    def _tool_command(self, target=""):
         with self.scrollback.lock:
-            entry = self.tools[number - 1]
+            count = len(self.tools)
+            if not count:
+                self.flash("No scripts in this conversation yet.")
+                return
+            match = re.fullmatch(r"([0-9]{1,9})(?:\s*[-–]\s*([0-9]{1,9}))?", target or str(count))
+            if not match or not 1 <= int(match[1]) <= count:
+                self.flash(f"Choose /tool 1 through /tool {count} or a group range.")
+                return
+            entry = self.tools[int(match[1]) - 1]
+            if not match[2]:
+                self.editor.viewer.open(entry)
+                return
             group = entry.group
-            if target:
-                entry.expanded = not entry.expanded
-            else:
-                expand = not all(item.expanded for item in group.entries)
-                for item in group.entries:
-                    item.expanded = expand
+            if not group.entries or entry is not group.entries[0] or int(match[2]) != group.entries[-1].number:
+                self.flash("Use the ID range shown beside a script group.")
+                return
+            group.toggle()
+            self.log.show_line(self.scrollback.starts[group.block])
+
+    def _publish_tool(self, entry):
+        group = entry.group
+        group.entries.append(entry)
+        if group.block is None:
+            self.renderer.gap("tool")
+            group.block = self.scrollback.mark()
+            self.console.print(group, no_wrap=True, crop=False)
+        else:
             group.changed()
-            row = entry.row if target and entry.expanded else 0
-            self.log.show_line(self.scrollback.starts[group.block] + row)
 
     def _tool_event(self, kind, data, replay=False):
         # Dispatch is serial. A skipped call has a result but no script; never attach it to a previous one.
@@ -1103,27 +1140,29 @@ class Terminal(ui.PasteBuffer):
             entry = self.tools[-1] if self.tools else None
             if kind == "script":
                 # Only visible prints split a run. A new model request alone doesn't start another block.
-                if entry and entry.group.block + 1 == self.scrollback.mark():
-                    group = entry.group
-                else:
-                    self.renderer.gap("tool")
-                    group = ToolGroup(self.console, self.scrollback.mark())
+                group = entry.group if entry else None
+                if group is None or group.block is None or group.block + 1 != self.scrollback.mark():
+                    if group and group.expanded and not group.manual:
+                        group.expanded = False
+                        group.changed()
+                    group = ToolGroup(self.console)
                 entry = ToolEntry(group, len(self.tools) + 1, data, replay)
-                group.entries.append(entry)
                 self.tools.append(entry)
-                if not replay:
-                    self.renderer.tool = ("mlld", {"source": entry.title})
-                    self.renderer.phase, self.renderer.phase_t0 = "tool", time.time()
-                if len(group.entries) == 1:
-                    self.console.print(group, no_wrap=True, crop=False)
+                if replay:
+                    # Interrupted histories can end without a matching outcome.
+                    self._publish_tool(entry)
                 else:
-                    group.changed()
+                    self.renderer.tool = ("mlld", {"source": entry.title})
+                    self.renderer.phase, self.renderer.phase_t0 = "tool", entry.started
                 return
             if entry and entry.call_id == data["id"] and entry.output is None:
                 entry.finish(data)
-                if not replay:
+                if replay:
+                    entry.group.changed()
+                else:
                     self.renderer.tool = None
                     self.renderer.phase, self.renderer.phase_t0 = "results", time.time()
+                    self._publish_tool(entry)
             elif data["output"].startswith("Not started:"):
                 self.console.print("    Script not started", style="warn")
             else:
@@ -1250,6 +1289,13 @@ class Terminal(ui.PasteBuffer):
     def interrupted(self):
         self._wait_stage(cut=True)
         self.viewing = False
+        with self.scrollback.lock:
+            if self.tools and self.tools[-1].status == "running":
+                # A cut connection may never deliver an outcome. Match how the incomplete tape replays.
+                entry = self.tools[-1]
+                entry.status = "outcome unknown"
+                self.renderer.tool = None
+                self._publish_tool(entry)
         if self.steering():
             self.console.print("Pending messages discarded. Send a new message to continue.", style="warn")
 

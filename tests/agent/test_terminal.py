@@ -89,11 +89,14 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert frame("Check files")[-3] == "› draft in progress"
         client.renderer.phase_t0 -= 60
         assert client.renderer.doing() == "Running"
-        client.event("outcome", {"id": "one", "output": "123", "failed": False})
+        client.event("outcome", {"id": "one", "output": "123\n[exit 0, 1.2s]", "failed": False})
         assert client.renderer.doing() == "Processing script results"
+        second = "".join(text for _, text in client.activity()).splitlines()[1]
+        assert "Check files · 1.2s" in second
+
         client.renderer.phase_t0 -= 60
-        assert client.renderer.doing() == "Waiting for model after script"
-        assert "Check files" not in "".join(text for _, text in client.activity())
+        assert client.renderer.doing() == "Waiting for model response"
+        assert "".join(text for _, text in client.activity()).splitlines()[1] == second
         out.columns = 100
         client.event("retry", {"wait_s": 45, "status": 429, "attempt": 1, "max_retries": 5, "layer": "stream"})
         rows = frame("Retrying in")
@@ -101,6 +104,8 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert any("Check files" in line for line in rows) and rows[-3] == "› draft in progress"
         client.event("usage", {"turn": 2, "input_tokens": 1000, "output_tokens": 1})
         assert client.renderer.retrying is None and client.renderer.doing() == "Thinking"
+        assert "Check files" not in "".join(text for _, text in client.activity())
+
         client.messages.put(None)
         client.prompt("**All done.**")
         out.columns = 100

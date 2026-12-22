@@ -58,11 +58,14 @@ Every setting is in [config.md](config.md).
 
 ## In a session
 
-The conversation scrolls up: your messages, the model's replies as rendered Markdown, a run of scripts as one line
-("Ran 4 mlld scripts"), and a line whenever the model edits its own context. The summary flags failures. Ctrl-O
-shows the latest group's scripts and results; `/tool 3` toggles just script 3.
-While the model works, a line above the input names the command that is running and for how long. Below sit the
-input and a footer with the model, context use and cost.
+The line above the input names the running script. Its timer stops when the script finishes, but the name stays
+visible while the model processes the result. Only finished scripts count toward a group in the conversation:
+`Ran 4 mlld scripts · 1–4 · 1 failed: 3`. The latest group lists descriptions and timings until another group
+starts. Ctrl-O toggles this list; `/tool 1-4` toggles a group by its range. Groups you open stay open.
+
+Use `/tool 3` to inspect script 3, or `/tool` or Alt-O for the latest script. The viewer shows source and output
+without moving the conversation. Use ← and → to browse scripts, ↑ and ↓ or PgUp and PgDn to scroll, `y` to copy
+source and output, and Esc to close. Alt-O works without clearing a draft.
 
 | Key | What it does |
 |---|---|
@@ -81,7 +84,8 @@ input and a footer with the model, context use and cost.
 | Esc, Ctrl-C | stop the turn (the model call and the running command); the model keeps what it had written |
 | Esc Esc | clear the input (↑ brings it back), or rewind to before one of your messages |
 | Ctrl-V | paste an image (or drag an image file in) |
-| Ctrl-O | show or hide the latest group of scripts and their results |
+| Ctrl-O | show or hide the latest script descriptions and timings |
+| Alt-O | inspect the latest script and its result |
 | PgUp, PgDn | scroll the conversation |
 | Ctrl-D | quit; the conversation stays in the terminal's scrollback (while the model works, a second Ctrl-D) |
 | `?` | list the shortcuts |
