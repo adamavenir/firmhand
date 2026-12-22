@@ -55,9 +55,9 @@ Every setting is in [config.md](config.md).
 
 ## In a session
 
-The conversation scrolls up: your messages, the model's replies as rendered Markdown, a run of commands as one line
-("Read 2 files, ran 3 shell commands"), and a line whenever the model edits its own context. A command that failed
-stays under that line with how it ended and the end of its output; Ctrl-O shows every command with all of its output.
+The conversation scrolls up: your messages, the model's replies as rendered Markdown, a run of scripts as one line
+("Ran 4 mlld scripts"), and a line whenever the model edits its own context. The summary flags failures. Ctrl-O
+shows the latest group's scripts and results; `/tool 3` toggles just script 3.
 While the model works, a line above the input names the command that is running and for how long. Below sit the
 input and a footer with the model, context use and cost.
 
@@ -78,7 +78,7 @@ input and a footer with the model, context use and cost.
 | Esc, Ctrl-C | stop the turn (the model call and the running command); the model keeps what it had written |
 | Esc Esc | clear the input (↑ brings it back), or rewind to before one of your messages |
 | Ctrl-V | paste an image (or drag an image file in) |
-| Ctrl-O | show the commands' output in full (a running one as it comes), and fold it again |
+| Ctrl-O | show or hide the latest group of scripts and their results |
 | PgUp, PgDn | scroll the conversation |
 | Ctrl-D | quit; the conversation stays in the terminal's scrollback (while the model works, a second Ctrl-D) |
 | `?` | list the shortcuts |

@@ -629,7 +629,7 @@ class Renderer:
         self.printed = False                 # anything on screen yet (items are separated by a line)
         self.in_turn = False                 # inside a turn: items hang off the thread, gaps are " │"
         self.last_kind: str | None = None
-        self.phase: str | None = None        # thinking | writing | tool, for the live activity line
+        self.phase: str | None = None        # thinking | writing | tool | results, for the live activity line
         self.phase_t0 = 0.0
         self.tool: tuple[str, dict[str, Any]] | None = None
         self.title: str | None = None        # the reasoning step under way, shown in the activity line until it ends
@@ -706,6 +706,10 @@ class Renderer:
             return f"Retrying in {left}s · {self.retrying}" if left > 0 else f"Retrying now · {self.retrying}"
         if self.phase == "thinking" and not self.heard and time.time() - self.phase_t0 > WAIT_NOTE_S:
             return f"Waiting for {self.server} to answer"
+        if self.phase == "results":
+            if time.time() - self.phase_t0 > WAIT_NOTE_S:
+                return "Waiting for model after script"
+            return "Processing script results"
         return self.title or {"writing": "Writing"}.get(self.phase or "", "Thinking")
 
     def live_tail(self, limit: int) -> list[str]:

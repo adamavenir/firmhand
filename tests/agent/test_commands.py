@@ -275,6 +275,49 @@ run.Driver.tool_mlld = tool
     assert len(server.requests) == 2
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_consecutive_scripts_fold_without_losing_numbered_details(launch, replay):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          Terminal(list) as screen):
+        def visible():
+            return "\n".join(screen.log.plain(i) for i in range(len(screen.log.lines)))
+
+        def script(number):
+            screen._tool_event("script", dict(id=str(number), title=f"Read file {number}", source=f"show {number}"),
+                               replay=replay)
+            screen._tool_event("outcome", dict(id=str(number), failed=False, output=f"result-{number}"), replay=replay)
+
+        script(1)
+        script(2)
+        if not replay:
+            screen.event("usage", dict(turn=2, input_tokens=10, output_tokens=5))
+        script(3)
+        script(4)
+        assert "1–4  Ran 4 mlld scripts" in visible()
+        assert "Read file" not in visible() and "result-" not in visible()
+        screen.expand_last()
+        for n in range(1, 5):
+            assert f"Read file {n}" in visible() and f"show {n}" in visible() and f"result-{n}" in visible()
+        screen.expand_last()
+        assert "Ran 4 mlld scripts" in visible() and "result-" not in visible()
+        screen.event("commentary", {"text": "Now for the next files."})
+        script(5)
+        script(6)
+        assert "5–6  Ran 2 mlld scripts" in visible()
+        screen._toggle_tool("3")
+        assert "show 3" in visible() and "result-3" in visible() and visible().count("result-") == 1
+        assert "5–6  Ran 2 mlld scripts" in visible()
+        screen._toggle_tool("3")
+        screen.scrollback.reflow(60)
+        assert "1–4  Ran 4 mlld scripts" in visible() and "5–6  Ran 2 mlld scripts" in visible()
+        assert "show " not in visible()
+
+
 def test_tool_entry_collapses_after_resize(monkeypatch):
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input
@@ -291,7 +334,8 @@ def test_tool_entry_collapses_after_resize(monkeypatch):
         screen.event("script", {"id": "first", "title": "Check status", "source": "show 123"})
         screen.event("outcome", {"id": "first", "failed": True, "output": "[red]error\x1b]52;c;bogus\x07"})
         screen.event("script", {"id": "second", "title": "Try again", "source": "show 456"})
-        assert "Check status" in visible() and "failed" in visible()
+        assert "Running 2 mlld scripts" in visible() and "1 failed" in visible()
+        assert "Try again" in "".join(text for _, text in screen.activity())
         assert "show 123" not in visible() and "error" not in visible()
         screen._toggle_tool("1")
         screen.scrollback.reflow(35)
@@ -300,4 +344,5 @@ def test_tool_entry_collapses_after_resize(monkeypatch):
         screen._toggle_tool("1")
         screen.scrollback.reflow(90)
         assert "show 123" not in visible() and "error" not in visible()
-        assert "failed" in visible() and "Try again" in visible()
+        screen.event("outcome", {"id": "second", "failed": False, "output": "success"})
+        assert "Ran 2 mlld scripts · 1 failed" in visible() and "Try again" not in visible()

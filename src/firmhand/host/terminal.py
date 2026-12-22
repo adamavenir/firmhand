@@ -82,13 +82,40 @@ def context_line(item):
     return role.title(), "\n".join(texts)
 
 
-class ToolEntry(ui.Deferred):
-    """A scrollback block that keeps its expansion state across redraws and terminal resizes."""
+class ToolGroup(ui.Deferred):
+    """Consecutive scripts share one scrollback block, but keep their own numbers and expansion state."""
 
-    def __init__(self, console, number, block, data, replay):
+    def __init__(self, console, block):
         super().__init__(self.render)
-        self.console = console
-        self.number, self.block = number, block
+        self.console, self.block = console, block
+        self.entries = []
+
+    def render(self):
+        entries = self.entries
+        if len(entries) > 1 and not any(entry.expanded for entry in entries):
+            numbers = f"{entries[0].number}–{entries[-1].number}"
+            summary = ui.summary_text([entry.source for entry in entries], active=entries[-1].status == "running")
+            text = Text.assemble((f"▸ {numbers}  ", "accent"), summary)
+            failed = sum(entry.status == "failed" for entry in entries)
+            if failed:
+                text.append(f" · {failed} failed", style="err")
+            if any(entry.status == "outcome unknown" for entry in entries):
+                text.append(" · outcome unknown", style="warn")
+            return ui.gutter(self.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
+
+        parts, row = [], 0
+        for entry in entries:
+            # /tool N should land on N even when earlier results wrap across several screens.
+            entry.row = row
+            part = entry.render()
+            parts.append(part)
+            row += part.plain.count("\n") + 1
+        return Text("\n").join(parts)
+
+
+class ToolEntry:
+    def __init__(self, group, number, data, replay):
+        self.group, self.number = group, number
         self.call_id = data["id"]
         self.title = " ".join(clean(data["title"]).split()) or "Run mlld script"
         self.source = clean(data["source"])
@@ -99,7 +126,7 @@ class ToolEntry(ui.Deferred):
     def finish(self, data):
         self.output = clean(data["output"])
         self.status = "failed" if data["failed"] else ""
-        self.changed()
+        self.group.changed()
 
     def render(self):
         arrow = "▾" if self.expanded else "▸"
@@ -112,7 +139,7 @@ class ToolEntry(ui.Deferred):
             if self.output is not None:
                 text.append("\n    Result\n", style="dim")
                 text.append("    " + self.output.replace("\n", "\n    "))
-        return ui.gutter(self.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
+        return ui.gutter(self.group.console, Text(ui.BRANCH, style="rule"), text, Text(ui.PIPE + "  ", style="rule"))
 
 
 class Composer(tui.InputArea):
@@ -123,7 +150,8 @@ class Composer(tui.InputArea):
                    "/accounts": "choose a saved account or provider"}
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
-        ("Conversation", {"/context": "view the working transcript", "/tool": "toggle the latest script or /tool N",
+        ("Conversation", {"/context": "view the working transcript",
+                          "/tool": "toggle the latest group or /tool N for one script",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
         ("Project", {"/skills": ui.COMMANDS["/skills"], "/mcp": "list configured MCP servers"}),
@@ -952,27 +980,45 @@ class Terminal(ui.PasteBuffer):
             number = int(target)
         with self.scrollback.lock:
             entry = self.tools[number - 1]
-            entry.expanded = not entry.expanded
-            entry.changed()
-            self.log.show_line(self.scrollback.starts[entry.block])
+            group = entry.group
+            if target:
+                entry.expanded = not entry.expanded
+            else:
+                expand = not all(item.expanded for item in group.entries)
+                for item in group.entries:
+                    item.expanded = expand
+            group.changed()
+            row = entry.row if target and entry.expanded else 0
+            self.log.show_line(self.scrollback.starts[group.block] + row)
 
     def _tool_event(self, kind, data, replay=False):
         # Dispatch is serial. A skipped call has a result but no script; never attach it to a previous one.
         with self.scrollback.lock:
             self.renderer.last_output = None
+            entry = self.tools[-1] if self.tools else None
             if kind == "script":
-                self.renderer.gap("tool")
-                entry = ToolEntry(self.console, len(self.tools) + 1, self.scrollback.mark(), data, replay)
+                # Only visible prints split a run. A new model request alone doesn't start another block.
+                if entry and entry.group.block + 1 == self.scrollback.mark():
+                    group = entry.group
+                else:
+                    self.renderer.gap("tool")
+                    group = ToolGroup(self.console, self.scrollback.mark())
+                entry = ToolEntry(group, len(self.tools) + 1, data, replay)
+                group.entries.append(entry)
+                self.tools.append(entry)
                 if not replay:
                     self.renderer.tool = ("mlld", {"source": entry.title})
-                    self.renderer.phase_t0 = time.time()
-                self.console.print(entry, no_wrap=True, crop=False)
-                self.tools.append(entry)
+                    self.renderer.phase, self.renderer.phase_t0 = "tool", time.time()
+                if len(group.entries) == 1:
+                    self.console.print(group, no_wrap=True, crop=False)
+                else:
+                    group.changed()
                 return
-            entry = self.tools[-1] if self.tools else None
             if entry and entry.call_id == data["id"] and entry.output is None:
                 entry.finish(data)
-                self.renderer.tool = None
+                if not replay:
+                    self.renderer.tool = None
+                    self.renderer.phase, self.renderer.phase_t0 = "results", time.time()
             elif data["output"].startswith("Not started:"):
                 self.console.print("    Script not started", style="warn")
             else:
@@ -1144,6 +1190,7 @@ class Terminal(ui.PasteBuffer):
         elif kind == "usage":
             self.stats.update(data)
             self.renderer.retrying = None
+            self.renderer.phase, self.renderer.heard = "thinking", True
             self.turn = data["turn"]
             if self.window:
                 self.level = min(1.0, (data.get("last_context_tokens") or 0) / self.window)
