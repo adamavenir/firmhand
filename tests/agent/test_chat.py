@@ -166,16 +166,24 @@ def test_chat_shared_context_matches_live_and_replayed_users(launch, tmp_path, m
     assert [e["payload"]["text"] for e in history_events(directory) if e["type"] == "message"] == users
 
 
-def test_context_and_prompt_templates_match_host(launch, tmp_path, monkeypatch, provider_call):
+def test_context_and_prompt_templates_match_host(launch, tmp_path, provider_call):
     from firmhand.runtime import progress
-    (tmp_path / "AGENTS.md").write_text("  Brief. 🎈\n  End.\n")
-    monkeypatch.setattr(run.session, "skills", lambda *a: [dict(name="s", description="info", path="s.md",
-                                                                 model_invocation=True)])
+    (tmp_path / "workspace" / "AGENTS.md").write_text("  Brief. 🎈\n  End.\n")
+    for root, name, desc, disabled in [
+        (".firmhand", "first", "user skill", ""), (".firmhand", "second", "second skill", ""),
+        (".agents", "first", "overridden", "YeS"), (".agents", "third", "project skill", ""),
+    ]:
+        base = tmp_path / root if root == ".firmhand" else tmp_path / "workspace" / root
+        path = base / "skills" / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: {name}\ndescription: {desc}\ndisable-model-invocation: {disabled}\n---\nBody")
     for trusted in (False, True):
         opts = dict(project=trusted, mcp_names=["test"], max_chars=10)
-        facts = run.session.context_facts(tmp_path, **opts)
+        facts = run.session.context_facts(tmp_path / "workspace", **opts)
         actual = provider_call("contextBlock", module="./context.mld", facts=facts)
-        assert actual == run.session.context_block(tmp_path, **opts)
+        assert actual == run.session.context_block(tmp_path / "workspace", **opts)
+        assert ("user skill" in actual) != trusted and ("project skill" in actual) == trusted
+        assert "overridden" not in actual and "Body" not in actual and "second skill" in actual
         assert ("Brief." in actual) == trusted
     prompt = dict(text="use {transcript_path} {image_part}", path="$&/tmp", image="input_image",
                   enabled=True, progress=progress.PROMPT)

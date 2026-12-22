@@ -1016,10 +1016,9 @@ def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
     return dirs
 
 
-def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
-    """Skills as the Agent Skills format has them: a directory with a SKILL.md that opens with a name and a
-    description. One entry per name; a later directory (the project's) replaces an earlier one (the person's)."""
-    found: dict[str, dict[str, str]] = {}
+def skill_entries(cwd: Path, project: bool) -> list[dict[str, str]]:
+    """Only pass metadata from approved roots, never skill bodies, into the agent."""
+    entries = []
     for root in skill_dirs(cwd, project):
         for f in sorted(root.glob("*/SKILL.md")) if root.is_dir() else []:
             try:
@@ -1027,8 +1026,19 @@ def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
             except OSError:
                 continue
             name = meta.get("name") or f.parent.name
-            found[name] = {"name": name, "description": " ".join((meta.get("description") or "").split())[:500],
-                           "path": str(f), "model_invocation": _model_invocation(meta.get("disable-model-invocation"))}
+            description = " ".join((meta.get("description") or "").split())[:500]
+            entries.append(dict(name=name, description=description, path=str(f),
+                                disabled=meta.get("disable-model-invocation", "")))
+    return entries
+
+
+def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
+    """Skills as the Agent Skills format has them: a directory with a SKILL.md that opens with a name and a
+    description. One entry per name; a later directory (the project's) replaces an earlier one (the person's)."""
+    found: dict[str, dict[str, str]] = {}
+    for entry in skill_entries(cwd, project):
+        visible = _model_invocation(entry.pop("disabled"))
+        found[entry["name"]] = dict(entry, model_invocation=visible)
     return list(found.values())
 
 
@@ -1045,7 +1055,7 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     folder the person does not trust, whose AGENTS.md and skills are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
     from firmhand import mcp
-    facts = context_facts(cwd, max_chars, project, mcp_names)
+    facts = context_facts(cwd, max_chars, project, mcp_names, for_agent=False)
     parts = [f"<environment>\n{facts['environment']}\n</environment>"]
     for entry in facts["files"]:
         tag, f, text = entry["tag"], entry["path"], entry["text"]
@@ -1063,14 +1073,14 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
 
 
 def context_facts(cwd: Path, max_chars: int = 40000, project: bool = True,
-                  mcp_names: list[str] | None = None) -> dict[str, Any]:
+                  mcp_names: list[str] | None = None, *, for_agent: bool = True) -> dict[str, Any]:
     files = []
     mine = user_file()
     for f, tag in ([(mine, "user_instructions")] if mine else []) + [
             (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
         text = f.read_text(encoding="utf-8", errors="replace")
         files.append(dict(tag=tag, path=str(f), text=text[:max_chars], truncated=len(text) > max_chars))
-    listed = skills(cwd, project)
+    listed = skill_entries(cwd, project) if for_agent else skills(cwd, project)
     from firmhand import mcp
     names = list(mcp.servers(load_settings())) if mcp_names is None else mcp_names
     return dict(environment=environment(cwd), files=files, skills=listed,

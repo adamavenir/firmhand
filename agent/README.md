@@ -405,6 +405,10 @@ from subscription settings: direct mode does not read account state or switch to
   select its wire format. The interpreter's private-host policy still applies.
 
 `--model` and `--effort` override the file. Direct mode does not load project instructions or session files.
+Use the hosted launcher for project context. The host restricts discovery to approved roots, and mlld
+selects the visible skills from their metadata. In particular, a manual-only override hides an earlier
+skill with the same name. Do not use a loaded file’s `mx.absolute` as proof of containment: for a file
+outside the script root it can report a symlink's requested path instead of the target.
 
 Direct mode shares the hosted request and stream retry budgets. Waits use mlld pacing. A failed attempt adds
 no usage, whereas an empty completion counts toward usage and stops after three consecutive blanks.

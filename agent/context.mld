@@ -10,6 +10,21 @@ exe @servers(mcp) = [
   => `<mcp_servers>\n${@intro}${@tools}${@detail}${@call}\n${@list}\n</mcp_servers>`
 ]
 
+>> An override can make an earlier skill manual-only. Resolve collisions before filtering,
+>> preserving the order in which names first appeared in the authorized directories.
+exe @visibleSkills(entries) = [
+  let @names = @entries.map(@item.name).unique()
+  let @byName = @entries.reduce({ ...@acc, [@item.name]: @item }, {})
+  let @hidden = ["true", "yes", "1"]
+  let @ordered = for @name in @names [
+    let @entry = @byName[@name]
+    let @flag = @entry.disabled ?? ""
+    let @visible = @entry.model_invocation ?? !@hidden.includes(@flag.trim().toLowerCase())
+    => { ...@entry, visible: @visible }
+  ]
+  => @ordered.filter(@item.visible)
+]
+
 exe @contextBlock(facts) = [
   let @env = `<environment>\n${@facts.environment}\n</environment>`
   let @personal = @facts.files.filter(@item.tag == "user_instructions")
@@ -19,7 +34,7 @@ exe @contextBlock(facts) = [
     let @body = @file.truncated ? `${@file.text}\n…[truncated; full file: ${@file.path}]` : @file.text
     => `<${@tag} path="${@file.path}">\n${@body.trim()}\n</${@tag}>`
   ]
-  let @skills = for @s in @facts.skills if @s.model_invocation => `- ${@s.name}: ${@s.description} (${@s.path})`
+  let @skills = for @s in @visibleSkills(@facts.skills) => `- ${@s.name}: ${@s.description} (${@s.path})`
   let @intro = "Instructions the person keeps for particular kinds of task, one file each."
   let @read = "Read a file when your task matches its description."
   let @listed = @skills.length ? [`<skills>\n${@intro} ${@read}\n${@skills.join("\n")}\n</skills>`] : []
