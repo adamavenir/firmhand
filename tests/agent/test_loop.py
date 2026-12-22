@@ -131,9 +131,10 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
         dispatch = next(line for line in source.splitlines() if "@bridge.set({ dispatch:" in line)
         source = source.replace("    let @next = @receipt()", "    let @next = @receipt()\n" + dispatch)
     elif fault == "mixed":
-        source = source.replace("...@action } })", '...@action, skip: "interrupted" } })')
+        source = source.replace("...@intent, records:", '...@intent, skip: "interrupted", records:')
     else:
         source = source.replace('match ask "Workspace receipt"', 'match ask "Unrelated question"')
+    assert source != script.read_text(), "fault was not injected"
     script.write_text(source)
     previous = signal.getsignal(signal.SIGINT)
     assert run.main() == 1
@@ -240,7 +241,7 @@ def test_refusal_crosses_bridge_as_usage_only_and_resumes(launch, tmp_path, monk
     assert run.main() == 1 and len(server.requests) == 1
     batch, = batches
     assert batch["disposition"] == "refused" and "reply" not in batch
-    assert batch["calls"] == batch["summaries"] == [] and not batch["more"]
+    assert batch["calls"] == batch["display"] == [] and not batch["more"]
     assert batch["entry"] == {"kind": "refusal", "discarded_blocks": 4}
     out, err = capsys.readouterr()
     assert "declined" in err and marker not in out + err + json.dumps(batch)
