@@ -51,12 +51,11 @@ def status_facts(host, copilot=None):
         copilot = host.cfg.get("provider") == providers.COPILOT
     m = host.meta
     window, estimate = host.cfg.get("context_window"), host.context_est
-    return dict(turn=m["turn"], used=f"{m['last_context_tokens']:,}", input=f"{m['input_tokens']:,}",
-                cached=f"{m['cached_tokens']:,}", output=f"{m['output_tokens']:,}", cost=f"{m['cost_usd']:.2f}",
-                known=m.get("cost_known", True), window=f"{int(window):,}" if window else None,
-                copilot=copilot,
-                estimate=f"{estimate:,}" if estimate is not None else None,
-                minutes=f"{(agent.now() - m['t0']) / 60:.1f}")
+    return dict(turn=m["turn"], used=m["last_context_tokens"], input=m["input_tokens"],
+                cached=m["cached_tokens"], output=m["output_tokens"], cost=f"{m['cost_usd']:.2f}",
+                known=m.get("cost_known", True), window=int(window) if window else None,
+                copilot=copilot, estimate=estimate, minutes=f"{(agent.now() - m['t0']) / 60:.1f}")
+
 
 class Driver:
     def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False,
@@ -408,31 +407,27 @@ class Driver:
         return status_facts(self.host, bool(self.link and self.link.sdk))
 
     def accept(self, batch):
-        turn, reply = batch["turn"], batch["reply"]
         self.load_transcript_if_edited(when="mid-turn")
-        plan = self.history.finish_turn(edited=self.host.edited_pending, pending=self.replace_pending,
-                                        roles=[item.get("role") for item in reply["output"]],
-                                        notices=self.host.notes, status=self.status_facts(),
-                                        empty=batch["disposition"] == "empty",
-                                        more=batch["more"], chat=self.next_prompt is not None,
-                                        interrupted=self.interrupted)
-
+        plan = self.history.finish_turn(
+            batch=batch, model=self.host.cfg["model"], account=self.account_tag(self.history), state=self.edit_state(),
+            notices=self.host.notes, status=self.status_facts(), chat=self.next_prompt is not None,
+            interrupted=self.interrupted, fallback=None if self.rollback is None else self.history.redact(self.rollback),
+        )
         self.host.items.extend(plan["notes"])
-        self.edit_transition("checkpoint", additions=plan["notes"])
+        self.apply_edit(plan["edit"], plan["notes"])
         self.host.notes = []
         if self.interrupted:
             self.host.meta["status"] = "interrupted"
         self.host.save_transcript()
         self.host.save_meta()
-        snapshot = self.host.items if plan["snapshot"] else None
-        self.history.checkpoint(batch, plan["notes"], snapshot, self.account_tag(self.history),
-                                model=self.host.cfg["model"], rollback=self.rollback)
+        self.history.commit(plan, self.host.items)
         self.show_context(self.host.items, self.host.meta)
         if plan["route"] == "stop":
             return None
         # outgoing() may return self.host.items itself. Freeze the prefix before appending new messages locally.
-        key = plan["update"]
-        ack = {"turn": turn, key: self.transcript()[:] if key == "replace" else plan["notes"]}
+        ack = plan["ack"]
+        if plan["update"] == "replace":
+            ack["replace"] = self.transcript()[:]
         if plan["steer"] and not self.interrupted:
             # Also catch input during the last tool. All calls must be paired before the new user messages.
             steering = self.redirects + self.steering()

@@ -1,11 +1,18 @@
->> The host supplies locale-independent numeric strings with the same decimal rounding as the UI.
+>> Retain the host's exact decimal rounding for elapsed time and billed dollars.
+exe @groupDigits(n) = [
+  let @digits = `${@n}`
+  => @digits.replaceAll(/\B(?=(\d{3})+(?!\d))/g, ",")
+]
+
 exe @statusLine(stats) = [
   if @stats.isString() [ => @stats ]
   let @used = @stats.copilot ? (@stats.estimate ?? @stats.used) : @stats.used
-  let @window = @stats.window ? ` / ${@stats.window}` : ""
+  let @window = @stats.window ? ` / ${@groupDigits(@stats.window)}` : ""
   let @cost = @stats.known ? ` | $${@stats.cost}` : ""
-  let @context = `[harness] turn ${@stats.turn} | context ${@used}${@window} tokens`
-  let @totals = `total in ${@stats.input} (cached ${@stats.cached}) out ${@stats.output}${@cost}`
+  let @context = `[harness] turn ${@stats.turn} | context ${@groupDigits(@used)}${@window} tokens`
+  let @inputCount = @groupDigits(@stats.input)
+  let @cached = @groupDigits(@stats.cached)
+  let @totals = `total in ${@inputCount} (cached ${@cached}) out ${@groupDigits(@stats.output)}${@cost}`
   => `${@context} | ${@totals} | ${@stats.minutes} min elapsed`
 ]
 

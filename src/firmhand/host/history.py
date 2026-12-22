@@ -147,13 +147,24 @@ class History:
         return len(gaps)
 
     def finish_turn(self, **args):
-        plan = self.pure("transcript.mld", "finishTurn", **args)
+        plan = self.pure("turn.mld", "commitPlan", **args)
         if (not isinstance(plan, dict) or not isinstance(plan.get("notes"), list)
                 or not all(isinstance(plan.get(flag), bool) for flag in ("steer", "snapshot"))
                 or plan.get("update") not in ("append", "replace")
                 or plan.get("route") not in ("continue", "prompt", "stop")):
             raise HistoryError("Cannot reconcile transcript notes")
+        self.validate_edit("checkpoint", plan["edit"])
+        end = plan["records"][-1]
+        if (end.get("type") != "firmhand.context" or end["data"]["turn"] != args["batch"]["turn"]
+                or plan["snapshot"] != ("replace" in end["data"])):
+            raise HistoryError("Invalid final checkpoint")
         return plan
+
+    def commit(self, plan, items):
+        records = plan["records"]
+        if plan["snapshot"]:
+            records[-1]["data"]["replace"] = self.redact(items)
+        self.record(records)
 
     def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False, model=None, rollback=None):
         if replacement is not None:

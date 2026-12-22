@@ -1,0 +1,20 @@
+import { @editTransition } from "./edits.mld"
+import { @checkpoint } from "./recording.mld"
+import { @finishTurn } from "./transcript.mld"
+
+>> Do not copy the entire working transcript across RPC. A replacement is filled from the frozen
+>> snapshot only after the host has captured local image references during save.
+exe @commitPlan(batch, model, account, state, notices, status, chat, interrupted, fallback) = [
+  let @roles = @batch.reply.output.map(@item.role)
+  let @empty = @batch.disposition == "empty"
+  let @end = @finishTurn(@state.edited, @state.pending, @roles, @notices, @status, @empty,
+                         @batch.more, @chat, @interrupted)
+  let @edit = @editTransition("checkpoint", @state, {})
+  let @rollback = @edit.rollback == "extend" ? [...@fallback, ...@end.notes] : null
+  let @replace = @end.snapshot ? [] : null
+  let @records = @checkpoint(@batch, @model, @end.notes, @replace, @account, false, @rollback)
+  let @ack = @end.update == "append" ? { turn: @batch.turn, append: @end.notes } : { turn: @batch.turn }
+  => { ...@end, records: @records, edit: @edit, ack: @ack }
+]
+
+export { @commitPlan }

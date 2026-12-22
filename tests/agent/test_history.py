@@ -169,7 +169,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
         if method == "call":
             assert params["noEffects"] is True
             assert "private example output" not in json.dumps(params["args"])
-            if Path(params["module"]).name in ("recording.mld", "results.mld"):
+            if Path(params["module"]).name in ("recording.mld", "results.mld", "turn.mld"):
                 functions.append(params["function"])
         return request(self, method, **params)
 
@@ -186,7 +186,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["submission", "checkpoint", "outcome", "checkpoint", "checkpoint"]
+    assert functions == ["submission", "checkpoint", "outcome", "commitPlan", "commitPlan"]
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
         assert "private example output" not in json.dumps(items)
@@ -239,7 +239,7 @@ def test_transcript_note_and_snapshot_parity(launch, tmp_path):
         def plan(**changes):
             args = dict(edited=False, pending=False, roles=[None, "assistant"], notices=["first", "second"],
                         status="[harness] status", empty=False, more=True, chat=True, interrupted=False)
-            return history.finish_turn(**{**args, **changes})
+            return history.pure("transcript.mld", "finishTurn", **{**args, **changes})
 
         warning = provider.note("first\nsecond")
         notes = [warning, provider.note("[harness] status")]
@@ -298,14 +298,14 @@ def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
 def test_history_rejects_corrupt_tape_and_ignores_unfinished_turn(launch, tmp_path, monkeypatch, capsys):
     server, _ = launch
     server.script = [[fakes.call("other", 1)], [fakes.say("Interrupted.")]]
-    checkpoint = run.History.checkpoint
+    commit = run.History.commit
 
-    def interrupted(self, batch, *args, **kwargs):
-        if batch["turn"] == 2:
+    def interrupted(self, plan, items):
+        if plan["ack"]["turn"] == 2:
             raise run.HistoryError("interrupted")
-        checkpoint(self, batch, *args, **kwargs)
+        commit(self, plan, items)
 
-    monkeypatch.setattr(run.History, "checkpoint", interrupted)
+    monkeypatch.setattr(run.History, "commit", interrupted)
     assert run.main() == 1
     capsys.readouterr()
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
