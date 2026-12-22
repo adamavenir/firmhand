@@ -6,6 +6,7 @@ import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
 import { @advance, @turnRoute, @userItem } from "./transcript.mld"
+import { @callRecord } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -36,7 +37,9 @@ exe @dispatch(turn, calls, timeout) = [
       * => null
     ]
     let @action = @skip != null ? { skip: @skip } : @prepareTool(@call, @timeout)
-    @bridge.set({ dispatch: { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action } })
+    let @intent = { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action }
+    let @records = @skip == null ? @callRecord(@intent) : []
+    @bridge.set({ dispatch: { ...@intent, records: @records } })
     let @next = @receipt()
     if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
     continue { receipt: @next, items: [...@previous.items, @next.item] }

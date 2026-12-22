@@ -41,6 +41,8 @@ exe @outcome(id, skip, error, status, output, security, withheld) = [
     @error != null => @error
     @status == "blocked" => `mlld: blocked by hook: ${@output}`
     @status == "interrupted" => "Interrupted by the user. No result available; workspace files may have changed."
+    @output.isObject() => @result(@output.text, @output.last, @output.chars, @output.limit, @output.path,
+                                  @output.exit, @output.duration, @output.timeout, @security)
     * => @output
   ]
   let @labels = @security.labels ?? []

@@ -96,7 +96,7 @@ def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
         monkeypatch.setattr(history, "record", writes.append)
         history.submit([{"text": "hello", "before": [], "images": []}], "")
         history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
-        history.call({"call_id": "id"})
+        history.write("callRecord", call={"call_id": "id"})
         history.result({"call_id": "id"}, "denied", "rejected", {"untrusted": True})
         history.checkpoint(batch, [], [], "account")
         history.result({"call_id": "other"}, "ok", "", {})
@@ -186,7 +186,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["submission", "checkpoint", "callRecord", "outcome", "checkpoint", "checkpoint"]
+    assert functions == ["submission", "checkpoint", "outcome", "checkpoint", "checkpoint"]
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
         assert "private example output" not in json.dumps(items)
@@ -377,13 +377,20 @@ def test_reused_protected_id_never_sends_text_to_outcome_planner(launch, tmp_pat
 def test_mlld_tool_output_parity(launch, tmp_path, monkeypatch):
     with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
         security = {"influenced": True, "untrusted": True, "labels": [".one", ".two"]}
+        monkeypatch.setattr(history, "record", lambda records: None)
+
+        def rendered(facts, flags):
+            item, _ = history.result({"call_id": "id"}, "error", facts, flags)
+            return item["output"]
+
         for text, limit in [("", 5), (" \n\t\x85", 1_000), ("\ufeff\n", -1), ("a\n\n", 3), ("x\r\n", 3),
                             ("🐳✨abcdef🐳", 5), ("a" * 100000, 10), ("🐳🐳", 1), ("a\nb\nc", 0)]:
             shown = run.agent.truncate_middle(text, limit, "log")
             body = shown.rstrip("\n") + "\n" if shown.strip() else ""
             result = history.tool_output("id", text, limit, "log", 1, "2.0", None, security)
-            assert result == body + "[exit 1, 2.0s, untrusted influenced, labels .one .two]"
-        assert history.tool_output("id", "line", 4, "log", 1, "1.0", 1, {}) == "line\n[killed after 1s timeout]"
+            assert rendered(result, security) == body + "[exit 1, 2.0s, untrusted influenced, labels .one .two]"
+        facts = history.tool_output("id", "line", 4, "log", 1, "1.0", 1, {})
+        assert rendered(facts, {}) == "line\n[killed after 1s timeout]"
         monkeypatch.setattr(history, "pure", Mock(side_effect=AssertionError("protected output reached mlld")))
         for flags in ({"secret": True}, {"labels": [".secret"]}, {}):
             if not flags:

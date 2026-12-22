@@ -68,7 +68,12 @@ class History:
         self.request("tape:record", tape=self.tape, records=records)
 
     def call(self, call):
-        self.write("callRecord", call=call)
+        records = call["records"]
+        if (not isinstance(records, list) or len(records) != 1 or not isinstance(records[0], dict)
+                or records[0].get("kind") != "tool_call" or records[0].get("toolUseId") != call["call_id"]
+                or records[0].get("tool") != "harness:firmhand/mlld" or records[0].get("args") != call.get("args", {})):
+            raise HistoryError("Invalid tool intent")
+        self.record(records)
 
     def tool_output(self, key, text, limit, path, rc, duration, timeout, security):
         # Neither raw protected output nor the large middle of a tool log should cross the RPC boundary.
@@ -78,11 +83,8 @@ class History:
         chars = len(text)
         if 0 < limit < chars:
             text, last = text[:limit], text[-limit:]
-        result = self.pure("results.mld", "result", text=text, last=last, chars=chars, limit=limit, path=path,
-                           exit=rc, duration=duration, timeout=timeout, security=security)
-        if not isinstance(result, str):
-            raise HistoryError("Missing tool output")
-        return result
+        return dict(text=text, last=last, chars=chars, limit=limit, path=path, exit=rc, duration=duration,
+                    timeout=timeout)
 
     def result(self, call, status, output, security):
         key = call["call_id"]
