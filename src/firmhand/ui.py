@@ -220,13 +220,14 @@ def context_share(agent: Agent) -> float | None:
     return min(1.0, used / window) if window and used else None
 
 
+def footer_cost(m: dict[str, Any]) -> str:
+    return session_cost(m, long=False) if m.get("cost_usd", 0) >= 0.01 else ""
+
+
 def footer_parts(agent: Agent) -> tuple[str, str]:
     """The footer around its context bar: model and effort before it, cost after."""
-    m, cfg = agent.meta, agent.cfg
-    after = []
-    if cost_text(agent, long=False) and m.get("cost_usd", 0) >= 0.01:
-        after.append(cost_text(agent, long=False))
-    return f"{cfg.get('model')} · {cfg.get('reasoning_effort')}", " · ".join(after)
+    cfg = agent.cfg
+    return f"{cfg.get('model')} · {cfg.get('reasoning_effort')}", footer_cost(agent.meta)
 
 
 def key_text(env: str) -> str:

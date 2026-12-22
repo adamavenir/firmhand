@@ -83,6 +83,7 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert not client.steering()
         rows = frame("› draft in progress")
         assert "Running" in "\n".join(rows) and "Check files" in "\n".join(rows)
+        assert "enter queues a message" in rows[-1]
         out.columns = 49
         client.app.invalidate()
         assert frame("Check files")[-3] == "› draft in progress"
@@ -102,6 +103,28 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert rows[-3] == "› draft in progress" and "Running" not in "\n".join(rows)
         assert any("├─ All done." in row for row in rows)
         assert sum("Check files" in row for row in rows) == 1
+
+
+def test_tui_footer_keeps_usage_details_out_of_the_status_bar(launch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          Terminal(list) as client):
+        client.configure("model", "high", 10_000)
+        usage = dict(turn=3, input_tokens=12000, output_tokens=900, last_context_tokens=4200, auth="chatgpt")
+        client.event("usage", dict(usage, cost_usd=0.009))
+        assert client.footer_parts() == ("model · high", 0.42, "")
+        client.event("usage", dict(usage, cost_usd=1.23))
+        footer = "".join(text for _, text in client.editor._footer()).strip()
+        assert footer.startswith("model · high   ? for shortcuts")
+        assert footer.endswith("42%   ≈$1.23")
+        assert "turn" not in footer and "12.0K" not in footer and "900" not in footer
+        assert client.turn == 3 and client.stats["input_tokens"] == 12000
+        client.event("usage", dict(usage, cost_usd=1.23, cost_known=False))
+        assert client.footer_parts()[-1] == ""
 
 
 def test_live_edit_animates_and_holds_scrollback(launch, monkeypatch):

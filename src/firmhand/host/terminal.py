@@ -170,10 +170,6 @@ class Composer(tui.InputArea):
             return [("class:dim", "Esc stops the shell · Ctrl-O shows more")]
         if self.host.viewing and not self.finding:
             return [("class:dim", "Esc back · snapshot frozen until closing")]
-        if self.vim and self.app.vi_state.input_mode != InputMode.INSERT:
-            return super()._hints()
-        if self.host.busy and not self.finding and not self.shell_mode():
-            return [("class:dim", "Enter steers · Ctrl-C stops")]
         return super()._hints()
 
     def _accept_menu(self):
@@ -451,7 +447,7 @@ class Terminal(ui.PasteBuffer):
         self.shell = None
         self.directory = None
         self.provider = provider
-        self.model, self.usage = "", ""
+        self.model = ""
         self.level = self.window = None
         self.held = []
         self.stage_closed = threading.Event()
@@ -526,7 +522,7 @@ class Terminal(ui.PasteBuffer):
         return self.renderer.activity(self.turn_t0, self.stopping, [clean(text) for text in self.queued])
 
     def footer_parts(self):
-        return self.model, self.level, self.usage
+        return self.model, self.level, ui.footer_cost(self.stats)
 
     def image_budget(self):
         return attachments.budget(self.cfg)
@@ -1151,8 +1147,6 @@ class Terminal(ui.PasteBuffer):
             self.turn = data["turn"]
             if self.window:
                 self.level = min(1.0, (data.get("last_context_tokens") or 0) / self.window)
-            self.usage = (f"turn {data['turn']}  ·  {ui.kfmt(data['input_tokens'])} in  "
-                          f"{ui.kfmt(data['output_tokens'])} out")
         elif kind in ("script", "outcome"):
             if kind == "script":
                 self.stats["tool_calls"] += 1
