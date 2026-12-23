@@ -422,7 +422,7 @@ tests the workspace runner can be a fake, but the loop itself needs the real int
 
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
-The turn loop issues ordered stage, stream, accept, tool and commit operations. `StreamTurn` validates each operation
+The turn loop issues ordered stream, accept, tool and commit operations. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
 partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
 On interpreters with host modules, `display.mld` reads Responses, Chat Completions and Anthropic Messages
@@ -434,6 +434,8 @@ response cap applies. Older interpreters, WebSocket steering, Vertex, Copilot an
 their previous transports.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
+Neither loop requests automatic summaries. A context overflow ends the turn with `context_full` and leaves
+history available for inspection and editing, even when an older session enabled compaction.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
 
 ## Direct headless mode

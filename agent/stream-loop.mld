@@ -19,13 +19,11 @@ exe @streamTurn(cfg, exchange) = [
     let @spent = @prior.turns
     if @cfg.limit && @spent >= @cfg.limit => done "stopped_max_turns"
     if @cfg.budget && @prior.cost >= @cfg.budget => done "stopped_max_cost"
-    let @stage = @exchange({ op: "stage", compacted: @prior.compacted ?? false })
-    if @cfg.budget && @stage.cost >= @cfg.budget => done "stopped_max_cost"
     let @turns = @spent + 1
     let @reply = @exchange({ op: "stream" })
     if @reply.failed => done "failed"
     if @reply.repaired [
-      continue { turns: @turns, cost: @reply.cost, blanks: @prior.blanks, compacted: @reply.compacted }
+      continue { turns: @turns, cost: @reply.cost, blanks: @prior.blanks }
     ]
     let @plan = @completion(@reply.calls, @reply.incomplete, @reply.spoken, @prior.blanks)
     let @action = { op: "empty", count: @plan.blanks, retry: @plan.more }

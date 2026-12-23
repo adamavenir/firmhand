@@ -5,7 +5,7 @@
     ["preview", "Web preview", "网页预览"], ["tasks", "Activity", "活动"], ["workspaces", "Workspaces", "工作空间"],
     ["usage", "Usage", "用量"], ["trash", "Trash", "废纸篓"],
     ["skills", "Skills", "技能管理"], ["appearance", "Appearance", "外观"],
-    ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"]];
+    ["health", "About", "关于"], ["shortcuts", "Shortcuts", "快捷键"]];
   const prefs = recall("firmhand.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
   // The active language may change after the startup preferences were loaded.
   const tr = (en, zh) => document.documentElement.lang === "zh-CN" ? zh || en : en;
@@ -26,7 +26,7 @@
   const filesAt = new Map();                          // the Files list's folder and options, per conversation
   // pages of the settings window (the workbench draws them there) and the settings tab each is on
   const settingsTab = { workspaces: "workspaces", usage: "usage", trash: "trash",
-    skills: "skills", appearance: "appearance", health: "about", compaction: "context", shortcuts: "shortcuts" };
+    skills: "skills", appearance: "appearance", health: "about", shortcuts: "shortcuts" };
   const button = (text, run, cls = "") => {
     const node = el("button", "btn " + cls, text);
     node.type = "button";
@@ -887,7 +887,7 @@
       };
       const doingText = (d) => !d ? tr("Working in another window", "在另一个窗口中运行")
         : { thinking: tr("Working", "工作中"), writing: tr("Writing a reply", "正在写回复"),
-          retrying: tr("Retrying…", "正在重试…"), compacting: tr("Compacting the context…", "正在压缩上下文…"),
+          retrying: tr("Retrying…", "正在重试…"),
           tool: tr(`Using ${d.text}…`, `正在使用 ${d.text}…`) }[d.kind] || d.text || tr("Working…", "运行中…");
       const statusText = (s) => ({ replied: tr("Done", "已完成"), error: tr("Failed", "失败"),
         failed: tr("Failed", "失败"), interrupted: tr("Interrupted", "已中断") })[s.status]
@@ -1218,70 +1218,6 @@
       if (!data.items.length) body.append(el("div", "card empty", tr("Trash is empty.", "废纸篓是空的。")));
       body.append(text(tr("Restoring brings back the history, attachments and snapshots. Deleting for good does not "
         + "touch the files a conversation changed.", "恢复会带回记录、附件与快照。永久删除不会改动会话改过的文件。")));
-    },
-    async compaction(body) {
-      const data = await request("advanced");
-      if (!active(body)) return;
-      const sid = view.session;
-      let defaults = data.values.compaction || {};
-      let scope = sid ? "current" : "defaults";
-      const draw = () => {
-        const current = scope === "current";
-        const saved = current ? view.state.compaction || {} : defaults;
-        let enabled = Boolean(saved.enabled);
-        const threshold = textBox(saved.threshold_tokens ?? "", "number", tr("Auto", "自动"));
-        const reserve = textBox(saved.reserve_tokens ?? 16384, "number");
-        const recent = textBox(saved.keep_recent_tokens ?? 20000, "number");
-        threshold.min = "1";
-        reserve.min = recent.min = "0";
-        threshold.setAttribute("aria-label", tr("Start at (tokens)", "触发阈值（tokens）"));
-        reserve.setAttribute("aria-label", tr("Headroom (tokens)", "预留空间（tokens）"));
-        recent.setAttribute("aria-label", tr("Keep recent (tokens)", "保留最近（tokens）"));
-        const overrides = field(tr("Per-model overrides (JSON)", "按模型覆盖（JSON）"),
-          saved.model_overrides ? JSON.stringify(saved.model_overrides, null, 2) : "", "textarea");
-        overrides.input.placeholder = '{ "model-name": { "threshold_tokens": 150000 } }';
-        const tuning = el("div", "settings-block");
-        tuning.append(el("h3", "", tr("When to summarize", "何时压缩")),
-          card(tr("Start at", "触发阈值"), tr("Tokens in context. Empty: the window, less the headroom",
-            "上下文中的 tokens。留空：窗口减去预留空间"), unit(threshold, "tokens")),
-          card(tr("Headroom", "预留空间"), tr("Kept free for the model's reply", "为模型回复预留"),
-            unit(reserve, "tokens")),
-          card(tr("Keep recent", "保留最近"), tr("The newest messages, kept word for word", "最新消息原样保留"),
-            unit(recent, "tokens")),
-          disclosure(tr("Per-model overrides", "按模型覆盖"), overrides.wrap));
-        tuning.hidden = !enabled;
-        const target = select([["defaults", tr("New conversations", "新会话")],
-          ...(sid ? [["current", tr("This conversation and new ones", "当前会话及新会话")]] : [])], scope,
-        (v) => { scope = v; draw(); });
-        target.setAttribute("aria-label", tr("Apply to", "应用于"));
-        const save = button(tr("Save", "保存"), async () => {
-          const next = { enabled, threshold_tokens: threshold.value.trim() ? Number(threshold.value) : null,
-            reserve_tokens: Number(reserve.value), keep_recent_tokens: Number(recent.value) };
-          if (overrides.input.value.trim()) next.model_overrides = JSON.parse(overrides.input.value);
-          if (current) {
-            const result = await api(`/api/sessions/${sid}/config`, { key: "compaction", value: next });
-            if (view.session === sid) setState(result.state);
-            toast(result.state.busy ? tr("Applies after the current turn", "将在当前轮次结束后生效")
-              : tr("Context settings saved", "上下文设置已保存"));
-          } else {
-            await post("advanced", { values: { compaction: next } });
-            defaults = next;
-            toast(tr("Defaults saved for new conversations", "已保存新会话默认值"));
-          }
-        }, "ink");
-        body.replaceChildren(
-          card(tr("Summarize automatically", "自动压缩"), tr("Off: the model manages its own context. On: older "
-            + "messages are summarized once the context fills up, and the original is archived.", "关闭：模型自主管理"
-            + "上下文。开启：上下文将满时总结较早消息，并归档原文。"), toggle(enabled, (on) => {
-            enabled = on; tuning.hidden = !on;
-          }, tr("Summarize automatically", "自动压缩"))),
-          ...(sid ? [card(tr("Apply to", "应用于"), "", target)] : []),
-          tuning,
-          actions("", save),
-          text(tr("A summary loses detail and costs tokens of its own. A start above the window, less the headroom, "
-            + "is capped there.", "摘要会丢失细节，并产生额外用量。超过“窗口减预留”的阈值会被截到该值。")));
-      };
-      draw();
     },
     // Models, as a newcomer meets it: what new conversations will use and whether it works, the connections as
     // rows that open in place (model from a list, effort from three steps, the key pasted where it is missing),

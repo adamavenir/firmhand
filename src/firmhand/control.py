@@ -40,7 +40,7 @@ IMAGES_MAX = attachments.IMAGES_MAX
 
 def doing(event: dict[str, Any], was: dict[str, Any] | None) -> dict[str, Any] | None:
     """What a turn is at after *event*: thinking, writing, running a command (its first line) or another tool,
-    retrying, compacting; None once it ended. Events that say nothing new keep *was*.
+    retrying; None once it ended. Events that say nothing new keep *was*.
 
     *label* is the description of the turn's latest step, kept while the model thinks between steps, as the
     conversation's own live line keeps it: what Activity shows, so it says what the conversation says."""
@@ -61,8 +61,6 @@ def doing(event: dict[str, Any], was: dict[str, Any] | None) -> dict[str, Any] |
                 else {"kind": "tool", "text": str(event.get("name") or ""), **label})
     if kind == "retry":
         return {"kind": "retrying", **label}
-    if kind == "compaction_start":
-        return {"kind": "compacting", **label}
     if kind in ("turn_end", "idle", "interrupt"):
         return None
     return was
@@ -307,7 +305,7 @@ class Controller:
                 "image_max_bytes": attachments.budget(cfg),
                 "model": cfg.get("model"), "reasoning_effort": cfg.get("reasoning_effort"),
                 "efforts": session.model_efforts(cfg, self.pending.get("model") or cfg.get("model")),
-                "compaction": cfg.get("compaction"), "progress_updates": cfg.get("progress_updates") is True,
+                "progress_updates": cfg.get("progress_updates") is True,
                 "next_question": cfg.get("next_question") is True, "suggestion_turn": self.suggestion_turn,
                 "provider": cfg.get("provider") or "openai-responses", "models_scope": ui.models_scope(cfg),
                 # which saved connection it runs on: the picker keeps recent and favorite models per connection
@@ -456,10 +454,6 @@ class Controller:
             failures = data.get("command_failures") or []
             self.emit({"type": "tool_end", "name": data["name"], "output": clip(output), "ok": ok,
                        "status": status + export.command_warning(failures), "command_failures": failures})
-        elif kind == "compaction_start":
-            self.emit({"type": kind})
-        elif kind in ("compaction", "compaction_failed"):
-            self.emit({"type": "compaction", "note": ui.compaction_note(data), "state": self.state()})
         elif kind == "transcript_edit":
             self.emit({**edit_event(data, data.get("when") == "between turns"), "state": self.state()})
         elif kind == "delivered":
@@ -1098,12 +1092,6 @@ class Controller:
         if key in ("progress_updates", "next_question"):
             if type(value) is not bool:
                 raise ControlError(f"{key} must be true or false.")
-        elif key == "compaction":
-            from firmhand.runtime.compaction import validate
-            try:
-                value = validate(value)
-            except ValueError as exc:
-                raise ControlError(str(exc)) from None
         elif key not in ("model", "reasoning_effort") or not isinstance(value, str) or not value:
             raise ControlError(f"{key} cannot be set here.")
         with self.lock:

@@ -7,7 +7,7 @@ import os
 import shutil
 import time
 
-from firmhand.runtime import agent, auth, compaction, mlldlive, progress, providers
+from firmhand.runtime import agent, auth, mlldlive, progress, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
@@ -42,7 +42,7 @@ class StreamTurn:
     def __init__(self, host, planner):
         self.host = host
         self.planner = planner
-        self.phase = "stage"
+        self.phase = "stream"
         self.failure = None
         self.progress = progress.Reminder() if host.cfg.get("progress_updates") is True else None
 
@@ -122,18 +122,17 @@ class StreamTurn:
 
     def stream(self):
         host = self.host
-        checkpoint = host.start_stream(self.progress)
+        host.stage_stream()
+        host.start_stream(self.progress)
         try:
             self.response = host.call_model()
         except agent.ModelError as exc:
-            self.failure = host.recover_stream(exc, self.compacted)
-            self.phase = "stage"
-            return dict(failed=bool(self.failure), repaired=not self.failure,
-                        compacted=self.compacted or compaction.overflow(exc))
+            self.failure = host.recover_stream(exc)
+            return dict(failed=bool(self.failure), repaired=not self.failure)
         except auth.NeedLogin as exc:
             self.failure = "error", str(exc)
             return {"failed": True}
-        received = host.receive_stream(self.response, checkpoint)
+        received = host.receive_stream(self.response)
         if isinstance(received, str):
             self.failure = "stopped_refusal", received
             return {"failed": True}
@@ -157,7 +156,7 @@ class StreamTurn:
                 error = host.empty_stream(self.items, int(count), action["retry"])
                 if error:
                     self.failure = "error", error
-                self.phase = "stage"
+                self.phase = "stream"
                 return {"ok": not error}
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress)
             self.index = 0
@@ -165,13 +164,7 @@ class StreamTurn:
             return {"ok": True}
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
-        if op == "stage":
-            if type(action.get("compacted")) is not bool:
-                raise HistoryError("Invalid streaming stage")
-            self.compacted = action["compacted"]
-            host.stage_stream(self.compacted)
-            self.phase = "stream"
-        elif op == "stream":
+        if op == "stream":
             return dict(self.stream(), cost=host.meta["cost_usd"])
         elif op == "tool":
             call = self.calls[self.index]
@@ -191,7 +184,7 @@ class StreamTurn:
                 self.phase = "commit"
         elif op == "commit":
             host.commit_stream(self.start, self.calls, self.status_line)
-            self.phase = "stage"
+            self.phase = "stream"
         else:
             raise HistoryError("Invalid stream receipt")
         return {"ok": True, "cost": host.meta["cost_usd"]}
@@ -251,6 +244,6 @@ class StreamTurn:
         if status in ("stopped_max_turns", "stopped_max_cost"):
             key = "max_turns" if status == "stopped_max_turns" else "max_cost_usd"
             return status, f"{key}={cfg[key]} reached"
-        if status != "replied" or self.phase != "stage":
+        if status != "replied" or self.phase != "stream":
             raise HistoryError("Unexpected streaming result")
         return status, self.text

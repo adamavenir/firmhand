@@ -1568,104 +1568,6 @@ class StreamHost(SessionHost):
                      output_tokens=out, reasoning_tokens=reasoning, cost_usd=round(cost, 6) if has_cost else None,
                      latency_s=round(float(resp.get("_latency_s") or 0), 1), incomplete=resp.get("incomplete_details"))
 
-    def compaction_event(self, kind: str, **fields: Any) -> None:
-        self.journal(kind, **fields)
-        self.observe(kind, **fields)
-
-    def compact_context(self, *, force: bool = False) -> bool:
-        opts = _compaction.settings(self.cfg)
-        before = _compaction.context_tokens(self)
-        # Off, compaction is still a last resort at the window's edge: a turn that overflows is lost anyway, and a
-        # model that keeps its own context short never gets there. The person's start point is for opting in.
-        limit = _compaction.threshold(self.cfg, opts if opts["enabled"] else {**opts, "threshold_tokens": None})
-        if not force and (limit is None or before <= limit):
-            return False
-        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
-        if prepared is None:
-            return False
-        self._check_cancel()
-        original, original_cfg = self.items, self.cfg
-        last_context, context_est = self.meta["last_context_tokens"], self.context_est
-        original_sha = self.transcript_sha
-        reason = "overflow" if force else "threshold" if opts["enabled"] else "fallback"
-        self.observe("compaction_start", tokens_before=before, reason=reason)
-        summary = ""
-        try:
-            self._compacting = True
-            request = self._summary_request = _compaction.SummaryRequest(self)
-            parts = []
-            tasks = [(prepared["history"], prepared["previous"], False)]
-            if prepared["prefix"]:
-                tasks.append((prepared["prefix"], "", True))
-            for messages, previous, split in tasks:
-                if not messages and not previous:
-                    continue
-                content = _compaction.prompt(messages, self.provider, previous, split)
-                request.items = [self.provider.user([{"type": "input_text", "text": content}])]
-                cap = int(original_cfg.get("max_output_tokens") or 16384)
-                window = original_cfg.get("context_window")
-                if window:
-                    cap = min(cap, int(window) - _compaction.estimate(request.items)
-                              - _compaction.estimate(request.prompt) - 1024)
-                if cap < 256:
-                    raise ValueError("not enough context space to generate a summary")
-                extra = dict(original_cfg.get("request_extra") or {})
-                for key in ("tools", "tool_choice", "parallel_tool_calls", "messages", "input", "system",
-                            "instructions", "max_tokens", "max_completion_tokens", "max_output_tokens",
-                            "response_format", "text"):
-                    extra.pop(key, None)
-                request.cfg = {**original_cfg, "max_output_tokens": cap, "mid_turn_steering": "off",
-                               "parallel_tool_calls": True, "request_extra": extra}
-                resp = self.call_model()
-                self.account(resp)
-                self.meta["last_context_tokens"], self.context_est = last_context, context_est
-                _, calls, reply = self.provider.digest(resp, False)
-                if (resp.get("status") != "completed" or calls or not reply.strip()
-                        or resp.get("refusal") or resp.get("stop_reason") == "refusal"
-                        or any(p.get("type") == "refusal" for item in resp.get("output") or []
-                               if isinstance(item, dict) for p in item.get("content") or []
-                               if isinstance(p, dict))):
-                    raise ValueError("the summary was empty, incomplete, refused, or contained tool calls")
-                parts.append(("## Current Task (Early Messages)\n" if split else "") + reply.strip())
-            summary = "\n\n".join(parts)
-        except Cancelled:
-            raise
-        except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
-            # Keep the error out of model context; the person's original history remains authoritative.
-            error = self.failure_text(exc) if isinstance(exc, ModelError) else str(exc)
-            self.compaction_event("compaction_failed", error=error)
-            return False
-        finally:
-            self._compacting = False
-            self._summary_request = None
-            self.meta["last_context_tokens"], self.context_est = last_context, context_est
-            self.save_meta()
-        self._check_cancel()
-        replacement = [self.provider.user([{"type": "input_text", "text":
-                                           _compaction.PREFIX + summary + _compaction.SUFFIX}]), *prepared["kept"]]
-        if not summary or _compaction.estimate(replacement) >= _compaction.estimate(original):
-            self.compaction_event("compaction_failed", error="the summary would not reduce the context")
-            return False
-        # A concurrent transcript edit must win over the summary of the old version.
-        self.load_transcript_if_edited()
-        if self.transcript_sha != original_sha:
-            self.compaction_event("compaction_failed", error="the transcript changed while summarizing; kept the edit")
-            return False
-        archive = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
-        write_json(archive, {"items": original})
-        self.trace.edit(self.meta["turn"], "compaction", original, replacement)
-        self.items = replacement
-        self.request_ends = []
-        self.meta.pop("compaction_usage", None)
-        self.context_est = _compaction.context_tokens(self)
-        self.edited_pending = True
-        self.save_transcript()
-        self.save_meta()
-        self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
-                              old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason=reason, fallback=not opts["enabled"])
-        return True
-
     def tool_mlld(self, args: dict[str, Any], k: int) -> str:
         return self.execute_script(args, k, self._run_mlld)
 
@@ -1842,7 +1744,7 @@ class StreamHost(SessionHost):
         self.save_transcript()
         self.save_meta()
 
-    def stage_stream(self, overflow_compacted):
+    def stage_stream(self):
         m = self.meta
         self._check_cancel()
         self.load_transcript_if_edited()
@@ -1857,8 +1759,6 @@ class StreamHost(SessionHost):
             self.journal("user", text=text, queued=True, images=len(images))
             self.observe("delivered", text=text, images=images)
         m["turn"] += 1
-        if not overflow_compacted:
-            self.compact_context()
 
     def start_stream(self, progress):
         m = self.meta
@@ -1869,17 +1769,13 @@ class StreamHost(SessionHost):
                 self.journal("progress_reminder", count=progress.sent)
                 self.save_transcript()
         self.observe("model_call", turn=m["turn"])
-        checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
-        return checkpoint
 
-    def recover_stream(self, exc, overflow_compacted):
+    def recover_stream(self, exc):
         m = self.meta
         # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
         if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
             return "error", self.failure_text(exc)
         if _compaction.overflow(exc):
-            if not overflow_compacted and self.compact_context(force=True):
-                return None
             window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
             return "context_full", (f"the context no longer fits the model's window{window} tokens "
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
@@ -1933,7 +1829,7 @@ class StreamHost(SessionHost):
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
         return "error", self.failure_text(exc)
 
-    def receive_stream(self, resp, checkpoint):
+    def receive_stream(self, resp, checkpoint=None):
         m = self.meta
         self.edited_pending = False      # the API accepted what we sent
         if resp.get("_steered"):
@@ -2015,6 +1911,106 @@ class StreamHost(SessionHost):
 
 
 class Agent(StreamHost):
+    """Legacy Python runner. Only this loop can replace history with an automatic summary."""
+
+    def compaction_event(self, kind: str, **fields: Any) -> None:
+        self.journal(kind, **fields)
+        self.observe(kind, **fields)
+
+    def compact_context(self, *, force: bool = False) -> bool:
+        opts = _compaction.settings(self.cfg)
+        before = _compaction.context_tokens(self)
+        # Off, compaction is still a last resort at the window's edge: a turn that overflows is lost anyway, and a
+        # model that keeps its own context short never gets there. The person's start point is for opting in.
+        limit = _compaction.threshold(self.cfg, opts if opts["enabled"] else {**opts, "threshold_tokens": None})
+        if not force and (limit is None or before <= limit):
+            return False
+        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
+        if prepared is None:
+            return False
+        self._check_cancel()
+        original, original_cfg = self.items, self.cfg
+        last_context, context_est = self.meta["last_context_tokens"], self.context_est
+        original_sha = self.transcript_sha
+        reason = "overflow" if force else "threshold" if opts["enabled"] else "fallback"
+        self.observe("compaction_start", tokens_before=before, reason=reason)
+        summary = ""
+        try:
+            self._compacting = True
+            request = self._summary_request = _compaction.SummaryRequest(self)
+            parts = []
+            tasks = [(prepared["history"], prepared["previous"], False)]
+            if prepared["prefix"]:
+                tasks.append((prepared["prefix"], "", True))
+            for messages, previous, split in tasks:
+                if not messages and not previous:
+                    continue
+                content = _compaction.prompt(messages, self.provider, previous, split)
+                request.items = [self.provider.user([{"type": "input_text", "text": content}])]
+                cap = int(original_cfg.get("max_output_tokens") or 16384)
+                window = original_cfg.get("context_window")
+                if window:
+                    cap = min(cap, int(window) - _compaction.estimate(request.items)
+                              - _compaction.estimate(request.prompt) - 1024)
+                if cap < 256:
+                    raise ValueError("not enough context space to generate a summary")
+                extra = dict(original_cfg.get("request_extra") or {})
+                for key in ("tools", "tool_choice", "parallel_tool_calls", "messages", "input", "system",
+                            "instructions", "max_tokens", "max_completion_tokens", "max_output_tokens",
+                            "response_format", "text"):
+                    extra.pop(key, None)
+                request.cfg = {**original_cfg, "max_output_tokens": cap, "mid_turn_steering": "off",
+                               "parallel_tool_calls": True, "request_extra": extra}
+                resp = self.call_model()
+                self.account(resp)
+                self.meta["last_context_tokens"], self.context_est = last_context, context_est
+                _, calls, reply = self.provider.digest(resp, False)
+                if (resp.get("status") != "completed" or calls or not reply.strip()
+                        or resp.get("refusal") or resp.get("stop_reason") == "refusal"
+                        or any(p.get("type") == "refusal" for item in resp.get("output") or []
+                               if isinstance(item, dict) for p in item.get("content") or []
+                               if isinstance(p, dict))):
+                    raise ValueError("the summary was empty, incomplete, refused, or contained tool calls")
+                parts.append(("## Current Task (Early Messages)\n" if split else "") + reply.strip())
+            summary = "\n\n".join(parts)
+        except Cancelled:
+            raise
+        except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
+            # Keep the error out of model context; the person's original history remains authoritative.
+            error = self.failure_text(exc) if isinstance(exc, ModelError) else str(exc)
+            self.compaction_event("compaction_failed", error=error)
+            return False
+        finally:
+            self._compacting = False
+            self._summary_request = None
+            self.meta["last_context_tokens"], self.context_est = last_context, context_est
+            self.save_meta()
+        self._check_cancel()
+        replacement = [self.provider.user([{"type": "input_text", "text":
+                                           _compaction.PREFIX + summary + _compaction.SUFFIX}]), *prepared["kept"]]
+        if not summary or _compaction.estimate(replacement) >= _compaction.estimate(original):
+            self.compaction_event("compaction_failed", error="the summary would not reduce the context")
+            return False
+        # A concurrent transcript edit must win over the summary of the old version.
+        self.load_transcript_if_edited()
+        if self.transcript_sha != original_sha:
+            self.compaction_event("compaction_failed", error="the transcript changed while summarizing; kept the edit")
+            return False
+        archive = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
+        write_json(archive, {"items": original})
+        self.trace.edit(self.meta["turn"], "compaction", original, replacement)
+        self.items = replacement
+        self.request_ends = []
+        self.meta.pop("compaction_usage", None)
+        self.context_est = _compaction.context_tokens(self)
+        self.edited_pending = True
+        self.save_transcript()
+        self.save_meta()
+        self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
+                              old_items=len(original), new_items=len(replacement), archive=str(archive),
+                              reason=reason, fallback=not opts["enabled"])
+        return True
+
     def run_turn(self, interactive: bool = False) -> tuple[str, str]:
         """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
         replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
@@ -2030,19 +2026,24 @@ class Agent(StreamHost):
                 return "stopped_max_turns", f"max_turns={self.cfg.get('max_turns')} reached"
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
-            self.stage_stream(overflow_compacted)
+            self.stage_stream()
+            if not overflow_compacted:
+                self.compact_context()
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
-            checkpoint = self.start_stream(progress)
+            self.start_stream(progress)
+            checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
             try:
                 resp = self.call_model()
             except ModelError as exc:
-                failure = self.recover_stream(exc, overflow_compacted)
-                if failure:
-                    return failure
-                if _compaction.overflow(exc):
+                failure = self.recover_stream(exc)
+                if not failure:
+                    continue
+                if (failure[0] == "context_full" and not overflow_compacted and _compaction.overflow(exc)
+                        and self.compact_context(force=True)):
                     overflow_compacted = True
-                continue
+                    continue
+                return failure
             except _auth.NeedLogin as exc:
                 return "error", f"{exc}"
             received = self.receive_stream(resp, checkpoint)

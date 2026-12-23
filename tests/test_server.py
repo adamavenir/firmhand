@@ -1412,7 +1412,7 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         project.events(sid, seen)
         assert project.request(f"/api/sessions/{sid}/message", {"text": "run"})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="native stream turn limit")
-        assert actions == ["stage", "stream", "accept", "tool", "tool", "commit"]
+        assert actions == ["stream", "accept", "tool", "tool", "commit"]
         assert len(probes) == (0 if legacy else 1)
         (request_id, bindings), = executions
         if bindings is not None:
@@ -1539,6 +1539,41 @@ def test_stream_display_before_rejection_never_authorizes_a_tool(project, monkey
     expected = "stopped_refusal" if ending == "refusal" else "error"
     assert next(e for e in seen if e["type"] == "turn_end")["status"] == expected
     assert not any(item.get("role") == "assistant" or item.get("type") == "function_call" for item in host.items)
+
+
+@pytest.mark.parametrize("overflow", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_streaming_clients_never_summarize_history(project, overflow, enabled):
+    failure = ("error", 400, {"error": {"code": "context_length_exceeded", "message": "maximum context length"}})
+    srv = FakeChat([failure if overflow else {"content": "Finished"}])
+    try:
+        session.save_setting("provider", "openai-chat")
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid, seen = project.request("/api/sessions", {})[1]["id"], []
+        host = project.hub.controller(sid).agent
+        # An older session can have a splittable transcript and explicit summary settings. Isolate the
+        # two former triggers: reach the local window edge, or have the provider reject a smaller request.
+        limit = 1000000 if overflow else 500
+        host.cfg.update(context_window=1000000, compaction={
+            "enabled": enabled, "threshold_tokens": limit, "keep_recent_tokens": 1, "reserve_tokens": 1000000 - limit,
+        })
+        history = [{"role": "user", "content": "old detail " * 500}, {"role": "assistant", "content": "original"}]
+        host.items.extend(history)
+        host.save_transcript()
+        project.events(sid, seen)
+        assert project.request(f"/api/sessions/{sid}/message", {"text": "continue"})[0] == 200
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="model-managed context")
+    finally:
+        srv.close()
+    expected = "context_full" if overflow else "replied"
+    assert next(e for e in seen if e["type"] == "turn_end")["status"] == expected
+    request, = srv.requests
+    assert history[0]["content"] in json.dumps(request["messages"])
+    assert json.loads((host.h / "transcript.json").read_text())["items"][:2] == history
+    assert not list(host.out_dir.glob("compaction-*.json"))
+    assert not any(e["type"].startswith("compaction") for e in seen)
+    assert "compaction_usage" not in host.meta
 
 
 def test_stream_display_retries_without_unsupported_options_and_accepts_json(project):

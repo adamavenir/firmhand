@@ -305,7 +305,6 @@ With `--json`, stdout carries one JSON object per line instead:
 | `tool_start` | `name`, `args` | before a tool runs |
 | `tool_end` | `name`, `result` | after it |
 | `context_edit` | counts before and after, `when` | the model (or you) edited the transcript |
-| `compaction_start`, `compaction`, `compaction_failed` | token estimates, archive path or error | optional auto-compaction |
 | `retry` | `reason`, `status`, `wait_s`, `attempt` | a failed model call is tried again (its streamed text is sent again) |
 | `result` | `status`, `summary`, `session`, `model`, `usage` | last |
 
@@ -401,12 +400,8 @@ keeps a short content reference. Each request sends the saved image, even if the
 is deleted. Add the path again to show a newer screenshot. If a local file cannot be used, a text note replaces
 only that attachment. Keep `image-blobs/` with the transcript when moving a session; forks copy it automatically.
 
-### Optional fixed-threshold context compaction
+### When the context fills up
 
-By default, the model decides what to keep by editing its own transcript. To enable automatic rolling summaries,
-open **Settings → Context** in the browser or desktop app: turn on **Summarize automatically**, set where it
-starts (a token threshold), and choose how much recent context to keep. Save for new conversations, or for the current conversation and
-new defaults. A running turn finishes before the setting changes. Turning it off restores model-managed behavior
-for future requests; existing summaries remain. While it is off, a last-resort fallback still summarizes once
-if the context would no longer fit the model's window. See [configuration](config.md#optional-context-compaction) for
-JSON settings, per-model overrides, archives, token estimates and the information that summaries may lose.
+The model can shorten its own transcript. Firmhand never sends a separate request to summarize it.
+If the provider reports a full context, the turn stops with `context_full`. The transcript stays intact;
+shorten it before retrying or start a new conversation.

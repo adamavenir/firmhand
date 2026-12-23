@@ -103,8 +103,7 @@ Catalog values are suggestions, not a guarantee of your endpoint's allowance. Wh
 conflicting catalog entries, the snapshot uses the smallest reported limit; adjust it to match your service.
 `firmhand models --sync` explicitly refreshes local context windows, output limits, capabilities and pricing.
 Saved model overrides still take precedence and are not rewritten by a sync. Context lookup retains its existing
-cache and built-in-table precedence, with the bundled snapshot as an additional offline fallback. This does not
-enable context compaction; that remains a separate setting.
+cache and built-in-table precedence, with the bundled snapshot as an additional offline fallback.
 
 The snapshot ships with the Python package and desktop app; builds and normal use do not download it. Maintainers
 can update it with `uv run python scripts/model-metadata.py`, or generate it offline with
@@ -256,85 +255,13 @@ cancelled attempts) so reloads, reconnects and multiple tabs do not start anothe
 requests have no tools or hooks, do not edit the main context, do not retry, and are cancelled after 15 seconds.
 A model may return nothing when no natural follow-up is implied; suggestions are never a promise of a next task.
 
-### Optional context compaction
+### Context management
 
-Context remains model-managed by default: Firmhand does not summarize or remove history on a schedule. The one
-exception is a last-resort fallback, described below, for a context that would no longer fit the model's window.
-To opt into rolling automatic summaries, use **Settings → Context** in the browser or desktop app, or add this
-object to `~/.firmhand/config.json` for new sessions:
+The model manages its own context by editing `transcript.json`. Firmhand does not request a summary near the
+context limit or retry an overflow with a shorter history. If the provider rejects the context as too large,
+the turn stops with `context_full`. You can shorten the transcript before trying again or start a new session.
 
-```json
-{
-  "compaction": {
-    "enabled": true,
-    "threshold_tokens": 100000,
-    "reserve_tokens": 16384,
-    "keep_recent_tokens": 20000
-  }
-}
-```
-
-| Key inside `compaction` | Default | Meaning |
-|---|---|---|
-| `enabled` | `false` | opt into automatic summaries; `false` preserves model-managed context |
-| `threshold_tokens` | `null` | fixed absolute token threshold; `null` uses the model window minus reserve |
-| `reserve_tokens` | `16384` | headroom below the model's context window, not the summary's output length |
-| `keep_recent_tokens` | `20000` | recent tokens kept verbatim, rounded to safe message boundaries |
-| `model_overrides` | `{}` | token-budget overrides keyed by exact `provider/model` |
-
-When a context window is known, the effective threshold is the smaller of `threshold_tokens` and
-`context_window - reserve_tokens`. Without a known window, set an explicit threshold. The check runs before
-ordinary model requests; it triggers when context **exceeds** the threshold, not at a fixed percentage. The last
-successful request's token usage plus estimates for subsequent messages is preferred; after edits or a model
-switch, Firmhand falls back to approximate character-based counting. This is not a precise tokenizer or a
-hard upper bound, especially for images and non-English text. Use enough headroom for your workload.
-
-The current model and provider generate a structured summary of older messages, updating any previous summary.
-Recent messages retain their native API representation, including reasoning signatures. Tool calls stay with
-their results. If a long task must be split, its early messages get a separate summary. The summarizer has no
-tools and cannot receive live steering; messages typed during it remain queued for the task. This works with
-Responses, Anthropic Messages and Chat Completions, including compatible gateways; it does not use a provider's
-native compact endpoint or automatically select a different model.
-
-**Fallback.** While `enabled` is `false`, Firmhand still summarizes the same way as a last resort, but only when
-the context exceeds the model's window less `reserve_tokens` (`threshold_tokens` is ignored; without a known window,
-only an overflow error triggers it), or when the service reports an overflow. A turn that reaches that point would
-otherwise end as *context full*; a model that keeps its own context short never reaches it. Small models with short
-windows are the case it is for.
-
-Summaries are **lossy** and incur additional model usage, included in normal totals and marked as `compaction`
-in the model-call journal. Thinking blocks are excluded from summary input; each older tool result is limited
-to its first 2,000 characters. File paths and operations are retained through the summary, not inferred from
-arbitrary shell commands. Unsuccessful, refused, incomplete, non-shrinking or cancelled summaries do not replace
-the original context. With compaction enabled, a context-overflow error can trigger one compaction and retry;
-a sole oversized message or history with no safe removable prefix can still overflow.
-
-Before replacement, the entire original transcript is archived under
-`<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained. The model's active
-`transcript.json` becomes a summary user message followed by the recent native messages, and the model can still
-edit it. Setting `enabled` back to `false` stops future automatic summaries; it does not undo past ones.
-
-For different models, for example:
-
-```json
-{
-  "compaction": {
-    "enabled": true,
-    "threshold_tokens": 100000,
-    "model_overrides": {
-      "anthropic/claude-opus-5-5": {
-        "threshold_tokens": 150000,
-        "keep_recent_tokens": 30000
-      }
-    }
-  }
-}
-```
-
-The Context settings page can save only new-session defaults, or apply to the current session and new defaults.
-Changes to a running session take effect after its current turn. Terminal users can edit the defaults file for
-new sessions, or the existing session's `config.json` while it is idle; the next turn reloads it. No main prompt,
-tool description, or status-line format is changed by this setting.
+The old `compaction` setting is ignored. Existing summaries and archives are not rewritten or deleted.
 
 ### Credentials
 

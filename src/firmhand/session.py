@@ -45,7 +45,7 @@ INTERACTIVE_NOTE = ("\nThis is an interactive session with a person. A reply wit
 USER_SETTINGS = ("model", "reasoning_effort", "api_base", "auth", "api_key_env", "bash_timeout_s", "request_extra",
                  "mlld_bin", "mlld_host_session", "shell_environment_policy", "retry_budget_s",
                  "request_max_retries", "stream_max_retries",
-                 "unbounded_connection_retries", "stream_idle_timeout_ms", "compaction", "progress_updates",
+                 "unbounded_connection_retries", "stream_idle_timeout_ms", "progress_updates",
                  "next_question", "send_reasoning", "image_max_bytes",
                  "context_window", "max_output_tokens", "model_options", "service_tier",
                  "cache_keepalive_s", "cache_keepalive_max")
@@ -155,11 +155,6 @@ def read_settings() -> dict[str, Any]:
     if not isinstance(data, dict):
         raise SettingsError(f"{path} must hold a JSON object ({{...}}), not {type(data).__name__}. Fix it, or move "
                             "the file away to start from the defaults.")
-    from firmhand.runtime.compaction import validate
-    try:
-        validate(data.get("compaction"))
-    except ValueError as exc:
-        raise SettingsError(f"{path}: {exc}") from None
     return data
 
 

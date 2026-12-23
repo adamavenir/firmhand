@@ -361,27 +361,15 @@ def test_active_terminal_keeps_its_session_and_workspace(client, tmp_path):
     assert client.request(f"/api/sessions/{sid}/delete", {})[0] == 200
 
 
-def test_compaction_settings_defaults_validation_and_current_session(client):
+def test_retired_compaction_settings_are_not_offered_or_inherited(client):
+    config = {"enabled": True, "threshold_tokens": 100000}
+    session.save_setting("compaction", config)
     sid = create(client)
-    config = {"enabled": True, "threshold_tokens": 100000, "reserve_tokens": 16384, "keep_recent_tokens": 20000,
-              "model_overrides": {"anthropic/claude-opus-5-5": {"threshold_tokens": 150000}}}
-    assert not client.hub.controller(sid).agent.cfg["compaction"]["enabled"]
-    assert post(client, "advanced", values={"compaction": config})[0] == 200
-    assert get(client, "advanced")[1]["values"]["compaction"] == config
-    assert session.new_config(client.hub.cwd, interactive=True)["compaction"] == config
-    assert not client.hub.controller(sid).agent.cfg["compaction"]["enabled"]
-    for value in (True, {"enabled": "true"}, {"threshold_tokens": -1}, {"model_overrides": {"x": {}}}):
-        assert post(client, "advanced", values={"compaction": value})[0] == 400
-        assert client.request(f"/api/sessions/{sid}/config", {"key": "compaction", "value": value})[0] == 409
-    status, data = client.request(f"/api/sessions/{sid}/config", {"key": "compaction", "value": config})
-    assert status == 200 and data["state"]["compaction"] == config
     controller = client.hub.controller(sid)
-    assert json.loads((controller.dir / "config.json").read_text())["compaction"] == config
-    controller.busy = True
-    try:
-        controller.configure("compaction", {"enabled": False})
-        assert controller.agent.cfg["compaction"]["enabled"]
-        assert controller.pending["compaction"] == {"enabled": False}
-    finally:
-        controller.busy = False
+    assert "compaction" not in get(client, "advanced")[1]["values"]
+    assert "compaction" not in controller.state()
+    assert "compaction" not in json.loads((controller.dir / "config.json").read_text())
+    assert post(client, "advanced", values={"compaction": config})[0] == 400
+    assert client.request(f"/api/sessions/{sid}/config", {"key": "compaction", "value": config})[0] == 409
+    assert session.read_settings()["compaction"] == config
     assert controller.agent.meta["model_calls"] == 0

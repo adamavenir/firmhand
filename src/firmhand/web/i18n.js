@@ -293,7 +293,7 @@
     "This browser cannot show notifications.": "这个浏览器无法显示通知。",
     "Nothing spent in this period.": "这段时间没有花费。",
     "Open in editor": "在编辑器中打开",
-    "Automatic compaction": "自动压缩", "Choose how Firmhand looks and works.": "选择 Firmhand 的外观与操作方式。",
+    "Choose how Firmhand looks and works.": "选择 Firmhand 的外观与操作方式。",
     "Select a shortcut and press new keys. Esc cancels.": "选中一个快捷键后按下新的按键，Esc 取消。",
     "Terminal drawer": "终端抽屉", "Side panel": "侧边面板",
     ["Defaults for new conversations. Existing conversations keep their configuration. Keys stay in Account "
@@ -439,8 +439,6 @@
     "Theme, type and spacing. The theme follows you to every window.": "主题、文字与间距。主题会同步到每个窗口。",
     "Keys for what you do most. Choose one and press the new keys.": "常用操作的快捷键。点击后按下新的组合键。",
     "The services that run your models. Keys stay on this computer.": "运行模型的服务。密钥只保存在这台电脑上。",
-    "What happens when a long conversation outgrows the model's context window.":
-      "长对话超出模型上下文窗口时的处理方式。",
     "Tools from MCP servers. The model reaches them from bash with firmhand mcp.":
       "来自 MCP 服务器的工具。模型通过 bash 中的 firmhand mcp 使用它们。",
     "Instructions you keep for particular kinds of task, read by the model when one matches.":
