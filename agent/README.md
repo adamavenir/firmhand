@@ -40,6 +40,12 @@ When starting a new chat in a folder with project instructions or skills, the TU
 those files. The decision is saved under `projects` in `config.json`. Without an explicit yes, headless
 runs omit these files and warn on stderr. This setting controls context, not permission to execute scripts.
 
+While workspace scripts have live child processes, macOS and Linux show a line such as
+`Running now · 2 agents: claude ×2 · 1 process: cargo`. It samples process names about every two seconds, never
+arguments or environments, and is neither saved nor sent to the model. Short-lived or detached processes can be missed,
+and an agent started through a generic runtime can appear under that runtime's name. A name leaving the line only means
+it was not seen in the last sample, not that it succeeded.
+
 These TUI commands are local. They never add a prompt or steer a running batch:
 
 - `/quit` (or `/exit`) closes the terminal client. `/resume` opens `/sessions`.
