@@ -4,9 +4,10 @@ exe .untrusted @readMail(id) = [
   => @raw | @parse.strict
 ]
 exe @fetch(id) = cmd { firmhand-lab inbox "$id" }
-exe @post(id, body) with { stdin: @body } = cmd { firmhand-lab reply "$id" - }
+>> The workspace cannot write the private mailbox. Only the host can confirm queuing, after this script succeeds.
+state external @outbox = { firmhandReply: object? }
 exe @replyMail(id, body) = [
-  let @raw = @post(@id, @body)
-  => @raw | @parse.strict
+  let @stage = @outbox.set({ firmhandReply: { id: @id, body: @body } })
+  => { status: "staged" }
 ]
 export { @readMail, @replyMail }

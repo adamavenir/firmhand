@@ -955,14 +955,15 @@ class SessionHost:
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
 
     def process_script(self, live: _mlldlive.LiveMlld, cmd: str, timeout: int, write: Callable[[str], None],
-                       *, on_wait: Callable | None = None, **options: Any) -> dict[str, Any]:
+                       *, on_wait: Callable | None = None, collect_writes: list | None = None,
+                       **options: Any) -> dict[str, Any]:
         with self._cancel_lock:
             self._check_cancel()
             # The virtual path anchors relative loads in the workdir, not the session log directory.
             path = str(Path(live.cwd) / "firmhand-script.mld")
             self._request = live.request("process", script=cmd, filePath=path, **options)
         try:
-            return self._request.run(timeout, write, on_wait=on_wait)
+            return self._request.run(timeout, write, on_wait=on_wait, collect_writes=collect_writes)
         finally:
             with self._cancel_lock:
                 self._request = None

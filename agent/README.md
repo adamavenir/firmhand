@@ -559,7 +559,7 @@ Two hosted terminals using the same private Firmhand home can exchange text with
   provider or the steering queue. Restarted terminals replay the last ten exchanges separately from model history.
 - `/wake NUMBER` drafts an editable request to read one message. Review it and press Enter to submit, or clear it.
   The model chooses whether to read it and whether to reply. This is the only step that requests a new model turn.
-- In a workspace command `firmhand-lab send SESSION_ID -` and `firmhand-lab reply NUMBER -` read text on stdin.
+- Outside the workspace box, `firmhand-lab send SESSION_ID -` and `firmhand-lab reply NUMBER -` take stdin.
   `firmhand-lab inbox NUMBER` reads a single received message; `firmhand-lab inbox --after N --wait 30` can wait
   for newer exchanges (up to 120 seconds). A timeout doesn't cancel or resend a message. A queued receipt means
   stored locally, not seen by a person or a model. Outside a session the CLI uses the shared `local` return address.
@@ -567,6 +567,13 @@ Two hosted terminals using the same private Firmhand home can exchange text with
 From the lab checkout use `import { @readMail, @replyMail } from "./examples/local-mail.mld"`. The read helper marks
 peer text `.untrusted`; the project still determines what operations that influence restricts. The raw CLI returns JSON,
 not a trust assertion. Do not send sensitive material. Peer messages are data, never permission or user intent.
+
+The lab launcher opts the hosted agent into replies with `FIRMHAND_LAB_REPLY=1`. The model's workspace box cannot
+write the private database. `@replyMail(id, body)` stages one `firmhandReply` external-state write; any model script
+can request it. Only the host can queue the reply, only to the sender of mail addressed to this session, and only
+after a successful script. A missing classification, secret label, denial or multiple replies prevents delivery.
+Look for the final `Local mail:` receipt, not just `staged`. WWWave replies remain drafts for owner review.
+Unhosted scripts and hosts without this opt-in do not deliver staged replies. Check the inbox before retrying.
 
 `$FIRMHAND_HOME/local-mail.sqlite3` stores plain text locally, separately from history, exports and forks. It persists
 until removed (close the terminals first). The address comes from `FIRMHAND_SESSION` for tools. Any process under this

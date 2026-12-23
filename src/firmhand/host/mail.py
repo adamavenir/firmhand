@@ -121,6 +121,45 @@ def watch(sid, closed, deliver):
         deliver(None)
 
 
+def reply(db, sid, key, text):
+    key = post(db, sid, key, text, reply=True)
+    recipient = db.execute("SELECT recipient FROM mail WHERE id=?", (key,)).fetchone()[0]
+    status = "draft: owner review required" if recipient.startswith("wave:") else "queued"
+    return {"id": key, "sender": sid, "status": status}
+
+
+def commit_reply(directory, writes, result, write):
+    # The slot is model-authored data, not a trusted sender, destination or network authorization.
+    candidates = [w for w in writes if w.get("path") == "firmhandReply"]
+    if not candidates:
+        return
+    from firmhand.runtime import mlldlive
+    try:
+        if (result.get("status") != "ok" or result.get("denials") or result.get("command_failures")
+                or mlldlive._secret(result.get("security") or {}) or len(candidates) != 1):
+            raise MailError("Need one reply in a successful, non-confidential script.")
+        item = candidates[0]
+        security = item.get("security")
+        if (item.get("operation") != "set" or not isinstance(security, dict)
+                or not all(isinstance(security.get(k), list) for k in ("labels", "taint"))
+                or mlldlive._secret(security)):
+            raise MailError("Missing classification or confidential reply.")
+        packet = item.get("value")
+        if (not isinstance(packet, dict) or set(packet) != {"id", "body"}
+                or not isinstance(packet["body"], str) or type(packet["id"]) not in (str, int)):
+            raise MailError("Invalid reply.")
+        if directory.parent.resolve() != session.sessions_dir().resolve():
+            raise MailError("Not a local chat.")
+        sid = address(directory.name)
+        with mailbox() as db:
+            receipt = reply(db, sid, packet["id"], packet["body"])
+    except (MailError, OSError, sqlite3.Error, UnicodeError):
+        result["status"] = "error"
+        result["error"] = {"code": "MAIL_REFUSED", "message": "Reply refused; check inbox before retrying."}
+        return
+    write("\nLocal mail: " + json.dumps(receipt) + "\n")
+
+
 def command(argv):
     parser = argparse.ArgumentParser(prog="firmhand " + argv[0])
     if argv[0] == "inbox":
@@ -136,10 +175,10 @@ def command(argv):
         with mailbox() as db:
             if argv[0] != "inbox":
                 text = sys.stdin.read(8193) if args.text == "-" else args.text
-                key = post(db, sid, args.target, text, reply=argv[0] == "reply")
-                recipient = db.execute("SELECT recipient FROM mail WHERE id=?", (key,)).fetchone()[0]
-                status = "draft: owner review required" if recipient.startswith("wave:") else "queued"
-                result = {"id": key, "sender": sid, "status": status}
+                if argv[0] == "reply":
+                    result = reply(db, sid, args.target, text)
+                else:
+                    result = {"id": post(db, sid, args.target, text), "sender": sid, "status": "queued"}
             elif args.id:
                 result = read(db, sid, args.id)
             else:

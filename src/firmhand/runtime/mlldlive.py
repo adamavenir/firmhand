@@ -70,7 +70,8 @@ class Request:
             raise
 
     def run(self, timeout_s: float, write: Callable[[str], None],
-            on_wait: Callable[[threading.Event, float], None] | None = None) -> dict[str, Any]:
+            on_wait: Callable[[threading.Event, float], None] | None = None,
+            collect_writes: list | None = None) -> dict[str, Any]:
         output = _Output(write)
         try:
             frame = self.wait(timeout_s, output.event, on_wait)
@@ -80,6 +81,8 @@ class Request:
             return output.finish("gone")
         if "error" in frame:
             return output.finish("error", error=frame["error"])
+        if collect_writes is not None:
+            collect_writes.extend((frame.get("result") or {}).get("stateWrites") or [])
         return output.finish("ok", result=frame.get("result"))
 
 

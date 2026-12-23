@@ -128,3 +128,55 @@ export { @rules }
     assert first.startswith('Peer-only'), first
     assert 'project policy denied' in second
     assert not Path('wrong').exists()
+
+
+def test_model_reply_from_boxed_workspace(launch, local_cli, tmp_path, monkeypatch):
+    server, _ = launch
+    monkeypatch.setenv("FIRMHAND_LAB_REPLY", "1")
+    shutil.copy(Path(__file__).resolve().parents[2] / 'examples/local-mail.mld', 'local-mail.mld')
+    server.script = [[fakes.say('Ready.')]]
+    assert driver.main() == 0
+    home = tmp_path / '.firmhand/sessions'
+    recipient, = home.iterdir()
+    sender = peer(home, '20261223-110000-aaaaaa')
+    with mail.mailbox() as db:
+        key = mail.post(db, sender.name, recipient.name, 'Question')
+    def script(body):
+        return 'import { @replyMail } from "./local-mail.mld"\n' + body
+
+    sources = [script(f'const .secret @value = "fixture"\nshow @replyMail({key}, @value)'),
+               script(f'show @replyMail({key}, "cancelled")\nbail "failure"'),
+               script(f'show @replyMail({key}, "one")\nshow @replyMail({key}, "two")'),
+               script(f'show @replyMail({key}, "Actual reply")')]
+    server.script += [[fakes.call('mlld', i, source=source) for i, source in enumerate(sources, 1)],
+                      [fakes.say('Done.')]]
+    monkeypatch.setattr(sys, 'argv', ['firmhand', '--resume', recipient.name, '-p', 'Reply to message one.'])
+    assert driver.main() == 0
+    outputs = [i['output'] for i in server.requests[-1]['input'] if i.get('type') == 'function_call_output']
+    assert len(outputs) == 4 and 'queued' in outputs[-1], outputs
+    assert all('queued' not in output for output in outputs[:-1])
+    with mail.mailbox() as db:
+        answer, = mail.page(db, sender.name, key)
+        assert answer['reply_to'] == key and answer['text'] == 'Actual reply' and answer['sender'] == recipient.name
+
+
+def test_only_addressed_classified_replies_are_delivered(launch, tmp_path):
+    home = tmp_path / '.firmhand/sessions'
+    a, b, c = [peer(home, '20261223-110000-' + d * 6) for d in 'abc']
+    with mail.mailbox() as db:
+        key = mail.post(db, a.name, b.name, 'Hello')
+    slot = dict(path='firmhandReply', operation='set', value={'id': key, 'body': 'reply'},
+                security={'labels': [], 'taint': []})
+    for chat, row in [
+        (c, slot), (b, dict(slot, security={})), (b, dict(slot, value={**slot['value'], 'sender': a.name})),
+        (b, dict(slot, security={'labels': [], 'taint': ['.secret:private']})),
+    ]:
+        result = {'status': 'ok'}
+        mail.commit_reply(chat, [row], result, pytest.fail)
+        assert result['error']['code'] == 'MAIL_REFUSED'
+    with mail.mailbox() as db:
+        assert mail.page(db, a.name, key) == []
+        wave = mail.post(db, 'wave:peer', b.name, 'From the bridge')
+    outputs = []
+    mail.commit_reply(b, [dict(slot, value={'id': wave, 'body': 'text'})], {'status': 'ok'}, outputs.append)
+    assert 'draft: owner review required' in outputs[0]
