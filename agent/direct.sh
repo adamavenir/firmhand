@@ -99,10 +99,10 @@ unset quoted_key
 MLLD_FIRMHAND_ACCOUNT=$(printf 'firmhand:provider:%s:%s' "$history" "$identity" | digest)
 export MLLD_FIRMHAND_ACCOUNT
 transcript_sha() {
+    if [ -L "$dir/transcript.json" ]; then echo 'Refusing linked transcript' >&2; exit 1; fi
     if [ -f "$dir/transcript.json" ]; then digest < "$dir/transcript.json"; fi
 }
 MLLD_FIRMHAND_SHA=$(transcript_sha)
-export MLLD_FIRMHAND_SHA
 request=$(plan)
 
 # Keep the credentialed process isolated from history, including the lock descriptor and all host callbacks.
@@ -123,6 +123,9 @@ exec 4>"$tmp/input" 5<"$tmp/output"
 wire "$request" >&4
 opened=no
 while IFS= read -r frame <&5; do
+    case $frame in
+        *'"host:call"'*) MLLD_FIRMHAND_CURRENT=$(transcript_sha); export MLLD_FIRMHAND_CURRENT ;;
+    esac
     packet=$(printf '%s\n' "$frame" | "$bin" --no-checkpoint "$agent/session-store.mld")
     case ${packet%%"$newline"*} in
         skip) continue ;;
@@ -133,13 +136,14 @@ while IFS= read -r frame <&5; do
             if [ -f "$tmp/meta.json" ]; then mv "$tmp/meta.json" "$dir/.state/meta.json"; fi
             printf '%s\n' "${packet#*"$newline"}"
             exit 0 ;;
+        read) MLLD_FIRMHAND_SHA=$MLLD_FIRMHAND_CURRENT ;;
         save) ;;
         *) echo 'Invalid session callback' >&2; exit 1 ;;
     esac
     if [ -f "$tmp/transcript.json" ]; then
         current=$(transcript_sha)
         if [ "$current" != "$MLLD_FIRMHAND_SHA" ]; then
-            echo 'Transcript changed during execution. Resume with firmhand -p.' >&2
+            echo 'Transcript changed during save. Resume to load the edit.' >&2
             exit 1
         fi
         MLLD_FIRMHAND_SHA=$(digest < "$tmp/transcript.json")

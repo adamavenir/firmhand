@@ -17,9 +17,23 @@ if !@event [
   => @answer
 ]
 if @event.type != "host:call" [ => "skip" ]
-if @event.module != "@firmhand/session" || @event.function != "save" || @event.requestId != 1 || !@event.callId [
+if @event.module != "@firmhand/session" || @event.requestId != 1 || !@event.callId [
   bail "Unexpected standalone session callback"
 ]
+const @receipt = { requestId: 1, callId: @event.callId, labels: [".untrusted"] }
+if @event.function == "read" [
+  let @meta = <@metaPath>
+  let @sha = @input.env.MLLD_FIRMHAND_CURRENT
+  let @path = `${@input.env.MLLD_FIRMHAND_SESSION}/transcript.json`
+  let @change = match [
+    !@sha || @sha == @meta.transcript_sha => null
+    * => try <@path>
+  ]
+  let @value = { changed: @change != null, data: @change.value } | @pretty
+  show "read"
+  => { method: "host:result", id: 2, params: { ...@receipt, value: @value } }
+]
+if @event.function != "save" [ bail "Unexpected standalone session callback" ]
 const @packet = @event.args.packet | @parse.strict
 if @packet.records.length [
   >> Prefix each JSON line so mlld writes literal JSONL rather than formatting a single record as an object.
@@ -48,6 +62,6 @@ if @packet.items != null [
   let @pending = { ...@packet.meta, transcript_sha: @prior.transcript_sha }
   output @pending to `${@tmp}/meta.json`
 ]
-const @ack = { requestId: 1, callId: @event.callId, value: true, labels: [".untrusted"] }
+const @ack = { ...@receipt, value: true }
 show "save"
 => { method: "host:result", id: 2, params: @ack }

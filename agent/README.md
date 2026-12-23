@@ -482,8 +482,12 @@ Both launchers share the session lock and verified conversation tape. Only the p
 recorded, not a raw workspace run tape or full output log. A pending batch is saved before dispatch. Resume
 reconstructs interrupted calls without running them again. The current provider configuration, not a destination
 saved in history, controls where the next request goes. Changing provider, endpoint or credential requires
-`--allow-account-change` for that invocation. Use `firmhand -p` for sessions with images or unconfirmed transcript
-edits. Plain file invocation without `direct.sh` does not create a Firmhand session.
+`--allow-account-change` for that invocation. Plain file invocation without `direct.sh` does not create a
+Firmhand session.
+
+The prompt names the session's editable `transcript.json`. Edits replace the saved prefix, keeping the current
+tool batch and results. If a provider rejects an edit, the previous context can be restored without repeating
+the tools. An account change never authorizes that hidden fallback. Use `firmhand -p` for sessions with images.
 
 The launcher needs `sha256sum` or `shasum`, and `flock` or Perl for the session lock.
 

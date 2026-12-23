@@ -1,0 +1,42 @@
+import { @mergeEdit, @editTransition } from "./edits.mld"
+import { @recoverInput } from "./transcript.mld"
+
+>> A replacement may reintroduce an old protected result. Mask before merging or taking a rollback snapshot.
+exe @redact(items, hidden) = [
+  if !@hidden.length [ => @items ]
+  let @clean = for @row in @items [
+    let @mask = @row.type == "function_call_output" && @hidden.includes(@row.call_id)
+    => @mask ? { ...@row, output: "[withheld: secret]" } : @row
+  ]
+  => @clean
+]
+
+exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback) = [
+  let @original = [...@before, ...@tail]
+  let @prior = { items: @original, rollback: @fallback, notices: [], changed: false }
+  let @wire = @read()
+  let @change = @wire | @parse.strict
+  if !@change.changed [ => @prior ]
+  let @data = @change.data
+  let @items = @data.isArray() ? @data : @data.items
+  if !@items.isArray() || !@items.every(@item.isObject()) [
+    let @warning = { kind: "invalid", detail: 'expected {"items": [ {...}, ... ]}' }
+    => { ...@prior, notices: [@warning] }
+  ]
+  let @clean = @redact(@items, @hidden)
+  let @merged = @mergeEdit(@before, @clean, @tail, @tokens, @between)
+  let @facts = { between: @between, transfer: @transfer }
+  let @edit = @editTransition("merge", { fallback: @fallback != null }, @facts)
+  let @rollback = @edit.rollback == "capture" ? @original : @fallback
+  let @notice = { kind: "edit", before: @before.length, after: @items.length, tail: @tail.length }
+  => { items: @merged.items, rollback: @rollback, notices: [@notice], changed: true }
+]
+
+exe @repairEdit(items, prior, reason) = [
+  let @marker = "[harness] an attached image was removed because the API rejected it as invalid image data]"
+  let @fixed = @recoverInput(@items, @prior.rollback, @reason, @marker)
+  if !@fixed [ => null ]
+  => { ...@prior, items: @redact(@fixed.items, @prior.withheld), rollback: null, pending: true }
+]
+
+export { @loadEdit, @redact, @repairEdit }

@@ -59,7 +59,7 @@ def standalone(launch, agent_mlld, tmp_path):
 
 
 def outputs(server):
-    return [item["output"] for item in server.requests[-1]["input"] if item["type"] == "function_call_output"]
+    return [item["output"] for item in server.requests[-1]["input"] if item.get("type") == "function_call_output"]
 
 
 def test_direct_workspace(standalone):
@@ -270,9 +270,9 @@ def test_standalone_resume_guards(standalone, tmp_path):
         invoke(resume=sid, reject="Session is busy")
     invoke(resume=sid, api_base=server.url + "/other", reject="--allow-account-change")
     path = folder / "transcript.json"
-    path.write_text("[]")
-    invoke(resume=sid, reject="edited transcript")
-    assert path.read_text() == "[]"
+    path.unlink()
+    path.symlink_to(folder / "config.json")
+    invoke(resume=sid, reject="linked transcript")
     path.unlink()
     tape, = (folder / ".llm/tapes/history").glob("*.tape.jsonl")
     tape.write_bytes(tape.read_bytes().replace(b"Test native input", b"Changed input"))
@@ -320,8 +320,74 @@ def test_standalone_withheld_id_survives_resume(standalone, tmp_path):
     script = 'const .secret @text = <private.txt>\nshow @text'
     reply = invoke([fakes.call("mlld", 1, source=script)], [fakes.say("First")])
     assert outputs(server) == ["[withheld: secret]"]
+    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    path = folder / "transcript.json"
+    path.write_text(path.read_text().replace("[withheld: secret]", "protected marker"))
     reused = 'const @text = <private.txt>\nshow @text'
     invoke([fakes.call("mlld", 1, source=reused)], [fakes.say("Second")], resume=reply["session"])
     assert outputs(server) == ["[withheld: secret]"] * 2
-    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    assert "protected marker" not in str(server.requests)
     assert not any(b"protected marker" in f.read_bytes() for f in folder.rglob("*") if f.is_file())
+
+
+def edit_script(items):
+    def edit(body):
+        path = body["instructions"].split("Your editable context is stored in ")[1].split(". The framework")[0]
+        return [fakes.call("mlld", 1, source=f'output {json.dumps(items)} to {json.dumps(path)}')]
+
+    return edit
+
+
+def test_standalone_tool_edit(standalone, tmp_path, capsys):
+    server, invoke = standalone
+    replacement = [{"role": "user", "content": "Shorter version"}]
+    reply = invoke(edit_script(replacement), [fakes.say("After edit")])
+    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    assert str(folder / "transcript.json") in server.requests[0]["instructions"]
+    sent = server.requests[-1]["input"]
+    assert outputs(server)[0].startswith("[exit 0")
+    assert sent[0] == replacement[0] and "Test native input" not in str(sent)
+    assert any("loaded your edited" in text for text in fakes.developer_texts(sent))
+    assert fakes.meta(folder)["transcript_edits"] == 1
+    assert run.main(["--history", folder.name]) == 0
+    assert json.loads(capsys.readouterr().out)["items"] == fakes.transcript(folder)
+
+
+def test_standalone_resume_edit(standalone, tmp_path):
+    server, invoke = standalone
+    sid = invoke([fakes.say("Original")])["session"]
+    path = tmp_path / ".firmhand/sessions" / sid / "transcript.json"
+    path.write_text(json.dumps({"items": [{"role": "user", "content": "Shorter"}]}))
+    invoke([fakes.say("Edited")], resume=sid)
+    assert server.requests[-1]["input"][0]["content"] == "Shorter"
+    path.write_text("{invalid")
+    invoke([fakes.say("Next")], resume=sid)
+    assert "Edited" in str(server.requests[-1]["input"]) and "Original" not in str(server.requests[-1]["input"])
+    assert "could not be loaded" in path.read_text()
+
+
+@pytest.mark.parametrize("transfer", [True, False])
+def test_standalone_edit_rollback_after_stop(standalone, monkeypatch, tmp_path, transfer):
+    server, invoke = standalone
+    first = invoke(edit_script([{"role": "user", "content": "Bad edit"}]), max_turns=1)
+    sid = first["session"]
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 400, {"error": {"message": "invalid transcript"}})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    if transfer:
+        reply = invoke([], resume=sid, transfer=True, api_base=server.url + "/other")
+        assert reply["http"] == 400 and len(server.requests) == 2
+        assert server.requests[-1]["input"][0]["content"] == "Bad edit"
+        return
+    reply = invoke([], [fakes.say("Recovered")], resume=sid)
+    assert reply["answer"] == "Recovered" and reply["usage"]["totals"]["model_calls"] == 2
+    assert server.requests[1]["input"][0]["content"] == "Bad edit"
+    retry = server.requests[2]["input"]
+    assert "Test native input" in str(retry[0]) and "last accepted transcript" in str(retry[-1])
+    assert len(outputs(server)) == 1 and len(server.requests) == 3
+    assert fakes.transcript(tmp_path / ".firmhand/sessions" / sid)[0] == retry[0]
