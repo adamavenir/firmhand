@@ -1,0 +1,53 @@
+>> Never enable a run tape on the provider process. Only the prepared conversation records reach disk.
+const @frame = @input.stdin
+const @tmp = @input.env.MLLD_FIRMHAND_TMP
+const @metaPath = `${@input.env.MLLD_FIRMHAND_SESSION}/.state/meta.json`
+const @event = @frame.event
+if !@event [
+  if @frame.error [ bail @frame.error.message ]
+  if @frame.id == 2 [ => "skip" ]
+  if @frame.id != 1 || !@frame.result.output [ bail "Standalone workspace launch failed" ]
+  let @answer = @frame.result.output | @parse.strict
+  if @answer.status != "done" [
+    let @current = <@metaPath>
+    let @stopped = { ...@current, status: "error", finish_summary: @answer.status }
+    output @stopped to `${@tmp}/meta.json`
+  ]
+  show "done"
+  => @answer
+]
+if @event.type != "host:call" [ => "skip" ]
+if @event.module != "@firmhand/session" || @event.function != "save" || @event.requestId != 1 || !@event.callId [
+  bail "Unexpected standalone session callback"
+]
+const @packet = @event.args.packet | @parse.strict
+if @packet.records.length [
+  >> Prefix each JSON line so mlld writes literal JSONL rather than formatting a single record as an object.
+  let @lines = for @record in @packet.records [
+    let @json = @record | @pretty
+    let @compact = @json.replaceAll(/\n/g, "")
+    => `|${@compact}`
+  ]
+  let @batch = @lines.join("\n")
+  output @batch to `${@tmp}/records`
+]
+if @packet.info [
+  output @packet.info to `${@tmp}/session.json`
+  output @packet.config to `${@tmp}/config.json`
+  output @packet.task to `${@tmp}/task.md`
+]
+if @packet.items != null [
+  let @working = { items: @packet.items }
+  let @text = @working | @pretty
+  output @text to `${@tmp}/transcript.json`
+  let @meta = @packet.meta ?? <@metaPath>
+  let @updated = { ...@meta, transcript_sha: @hash.sha256(@text) }
+  output @updated to `${@tmp}/meta.json`
+] else if @packet.meta [
+  let @prior = <@metaPath>
+  let @pending = { ...@packet.meta, transcript_sha: @prior.transcript_sha }
+  output @pending to `${@tmp}/meta.json`
+]
+const @ack = { requestId: 1, callId: @event.callId, value: true, labels: [".untrusted"] }
+show "save"
+=> { method: "host:result", id: 2, params: @ack }

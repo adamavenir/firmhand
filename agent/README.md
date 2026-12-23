@@ -467,7 +467,25 @@ Plain `mlld agent/agent.mld` resolves `@root` to the installed agent, not the ca
 working directory and model authorship. No Python host is involved. The mlld loop runs inside one `llm` call,
 dispatches validated calls in order through the harness and runs each script in a fresh `@mlld/run` child.
 `direct.mld` withholds protected output, clips long results and returns ordered results to the provider.
-The conversation stays in memory. There is no transcript editing, full output log or durable resume.
+
+The launcher automatically saves each conversation under `$FIRMHAND_HOME/sessions` (default
+`~/.firmhand/sessions`). It prints the session ID on stderr and includes `session` in the JSON reply.
+Resume from the original working directory with either launcher:
+
+```sh
+sh /absolute/path/to/agent/direct.sh --resume SESSION --task "Explain the installation steps."
+firmhand --history SESSION
+firmhand --resume SESSION -p "Continue."
+```
+
+Both launchers share the session lock and verified conversation tape. Only the prepared tool results are
+recorded, not a raw workspace run tape or full output log. A pending batch is saved before dispatch. Resume
+reconstructs interrupted calls without running them again. The current provider configuration, not a destination
+saved in history, controls where the next request goes. Changing provider, endpoint or credential requires
+`--allow-account-change` for that invocation. Use `firmhand -p` for sessions with images or unconfirmed transcript
+edits. Plain file invocation without `direct.sh` does not create a Firmhand session.
+
+The launcher needs `sha256sum` or `shasum`, and `flock` or Perl for the session lock.
 
 For `auth: "api_key"`, export the selected provider's key before starting the launcher. The launcher passes only
 that provider key to the workspace interpreter, not to child commands. It checks that child scripts cannot

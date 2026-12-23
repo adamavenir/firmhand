@@ -1,12 +1,18 @@
-import { @directConfig, @keyName } from "./bootstrap.mld"
+import { @direct, @keyName } from "./bootstrap.mld"
 
-const @config = @directConfig(@input.cli)
-const @credential = @config.auth == "api_key" ? @keyName(@config.provider) : "none"
+const @args = @input.cli
+if @args.allowAccountChange && @args.session == null [ bail "--allow-account-change requires --resume" ]
 const @workspace = @input.env.MLLD_FIRMHAND_WORKSPACE
-const @prompts = @input.cli.conversation == true ? @input.stdin.value : null
-const @data = { args: @input.cli, workspace: @workspace, prompts: @prompts, credential: @credential }
-const @binding = { workspace: @workspace, author: "model", maxTimeoutMs: 86400000 }
-const @params = { filepath: `${@root}/workspace.mld`, payload: @data, workspaceRun: @binding, tape: false }
-const @request = { method: "execute", id: 1, params: @params }
-show @credential
-=> @request
+const @prompts = @args.conversation == true ? @input.stdin.value : null
+const @start = @direct(@args, @workspace, @prompts)
+const @connection = @start.host.connection
+const @credential = @connection.directKey ? @keyName(@connection.provider) : "none"
+const @sid = @args.session ?? `${@input.env.MLLD_FIRMHAND_DATE}-${@start.host.id.slice(0, 6)}`
+if !@sid.isString() || !@sid.match(/^[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$/) [ bail "Unknown session ID" ]
+const @data = { args: @args, workspace: @workspace, prompts: @prompts, credential: @credential,
+                provider: @connection.provider, model: @start.options.model, base: @connection.base, id: @sid }
+>> The launcher needs the normalized connection to compute the same private account fingerprint as the host.
+const @mode = @args.session != null ? "resume" : "new"
+const @header = [@credential, @mode, @sid, @connection.provider, @connection.base]
+show @header.join(" ")
+=> @data

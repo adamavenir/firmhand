@@ -1,14 +1,17 @@
 import { @prepareTool } from "./tools.mld"
+import { @persist } from "./session.mld"
+import { @callRecord } from "./recording.mld"
 import { @outcome } from "./results.mld"
 
-exe @executeCall(harness, call, options) = [
-  let @action = @prepareTool(@call, @options.bash_timeout_s)
+exe @executeCall(harness, call, options, action, hidden) = [
   let @id = @call.call_id
+  if @action.error && @hidden [ => @outcome(@id, null, null, "error", null, {}, true) ]
   if @action.error [ => @outcome(@id, null, @action.error, "error", null, {}, false) ]
   let @args = { source: @action.args.source, timeout_s: @action.timeout, description: @action.args.description ?? "" }
   let @before = @now.parseTime()
   let @dispatch = @harness.dispatch("mlld", @args, { toolUseId: @id })
   let @after = @now.parseTime()
+  if !@dispatch.ok && @hidden [ => @outcome(@id, null, null, "error", null, {}, true) ]
   if !@dispatch.ok [
     let @error = @dispatch.denied ? "mlld: policy denied; the script was not run" : "mlld: tool dispatch failed"
     => @outcome(@id, null, @error, "error", null, {}, false)
@@ -17,7 +20,7 @@ exe @executeCall(harness, call, options) = [
   let @security = @run.outputSecurity
   if !@security.labels.isArray() [ bail "Missing workspace output security" ]
   let @status = @run.ok ? "ok" : "error"
-  if @security.secret || @security.labels.some(@item == ".secret" || @item.startsWith(".secret:")) [
+  if @hidden || @security.secret || @security.labels.some(@item == ".secret" || @item.startsWith(".secret:")) [
     => @outcome(@id, null, null, @status, null, @security, true)
   ]
   let @elapsed = (@after.seconds - @before.seconds) * 10 + (@after.nanos - @before.nanos) / 100000000 + 0.5
@@ -34,12 +37,23 @@ exe @executeCall(harness, call, options) = [
   => @outcome(@id, null, null, @status, @output, @security, false)
 ]
 
-exe @executeCalls(harness, calls, options) = [
-  let @items = for @call in @calls [
-    let @result = @executeCall(@harness, @call, @options)
-    => @result.item
+>> A protected ID stays protected even if a provider reuses it in the same batch or after resume.
+exe @executeCalls(harness, calls, start, withheld) = [
+  let @batch = loop(endless) [
+    let @state = @input ?? { items: [], withheld: @withheld }
+    if @state.items.length == @calls.length => done @state
+    let @call = @calls[@state.items.length]
+    let @action = @prepareTool(@call, @start.options.bash_timeout_s)
+    let @intent = @callRecord({ call_id: @call.call_id, args: @action.args })
+    @persist(@start.save, { records: @intent })
+    let @hidden = @state.withheld.includes(@call.call_id)
+    let @result = @executeCall(@harness, @call, @start.options, @action, @hidden)
+    @persist(@start.save, { records: @result.records })
+    let @protect = !@hidden && @result.records[0].labels.includes(".secret")
+    let @ids = @protect ? [...@state.withheld, @call.call_id] : @state.withheld
+    continue { items: [...@state.items, @result.item], withheld: @ids }
   ]
-  => @items
+  => @batch
 ]
 
 export { @executeCalls }

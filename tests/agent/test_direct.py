@@ -1,5 +1,6 @@
 """Exercise the standalone workspace launcher without a Python agent or driver."""
 import contextlib
+import hashlib
 import json
 import os
 import secrets
@@ -28,12 +29,18 @@ def workspace_runtime(agent_mlld):
 def standalone(launch, agent_mlld, tmp_path):
     server, _ = launch
 
-    def invoke(*responses, prompts=None, reject=None, shell=False, api=server, keys=None, **options):
-        api.script = list(responses)
+    def invoke(*responses, prompts=None, reject=None, shell=False, api=server, keys=None, resume=None,
+               transfer=False, **options):
+        api.script = api.script[:len(api.requests)] + list(responses)
+        count = len(api.requests)
         config = tmp_path / "direct.json"
         config.write_text(json.dumps({"auth": "none", "api_base": api.url, **options}))
         command = ["/bin/sh", run.AGENT_DIR / "direct.sh", "--config", config]
         command.extend(["--conversation"] if prompts else ["--task", "Test native input"])
+        if resume:
+            command.extend(["--resume", resume])
+        if transfer:
+            command.append("--allow-account-change")
         env = dict(HOME=str(tmp_path), FIRMHAND_MLLD_BIN=agent_mlld, TMPDIR=os.environ.get("TMPDIR", "/tmp"))
         env.update(keys if keys is not None else dict(OPENAI_API_KEY="marker", ANTHROPIC_API_KEY="marker"))
         if shell:
@@ -43,7 +50,7 @@ def standalone(launch, agent_mlld, tmp_path):
                                 capture_output=True, text=True, timeout=45, env=env)
         if reject:
             assert result.returncode != 0 and reject in result.stderr, result.stderr
-            assert not api.requests
+            assert len(api.requests) == count
             return
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
@@ -104,23 +111,27 @@ def test_direct_conversation_after_tool(standalone):
     assert server.requests[-1]["input"][-1]["content"][0]["text"] == "B"
 
 
-def test_direct_workspace_turn_limit(standalone):
+def test_direct_workspace_turn_limit(standalone, tmp_path):
     server, invoke = standalone
     reply = invoke([fakes.call("mlld", 1, source='show "ok"')], max_turns=1)
     assert reply["status"] == "stopped_max_turns" and len(server.requests) == 1
+    meta = fakes.meta(tmp_path / ".firmhand/sessions" / reply["session"])
+    assert meta["status"] == "error" and meta["finish_summary"] == "stopped_max_turns"
 
 
-def test_direct_refusal(standalone):
+def test_direct_refusal(standalone, tmp_path):
     server, invoke = standalone
     refusal = {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "no"}]}
     reply = invoke([fakes.call("mlld", 1, source='output "bad" to "bad.txt"'), refusal])
     assert reply["status"] == "refused" and len(server.requests) == 1 and not Path("bad.txt").exists()
+    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    assert not any(b"bad.txt" in f.read_bytes() for f in folder.rglob("*") if f.is_file())
 
 
 def test_direct_workspace_guards(standalone, tmp_path):
     _, invoke = standalone
     invoke(auth="api_key", reject="official endpoint")
-    invoke(auth="api_key", keys={}, reject="Set OPENAI_API_KEY")
+    invoke(auth="api_key", keys={}, api_base="https://api.openai.com/v1", reject="Set OPENAI_API_KEY")
     (tmp_path / "mlld-config.json").write_text("{}")
     invoke(reject="policy session")
 
@@ -209,3 +220,108 @@ def test_direct_requires_reserved_source_denial(standalone):
     script = run.AGENT_DIR / "workspace.mld"
     script.write_text(script.read_text().replace("env:FIRMHAND_NEXT_ACCESS", "env:UNRESERVED_TEST_SOURCE"))
     invoke(auth="api_key", reject="workspace credential isolation")
+
+
+def test_standalone_history_and_resume(standalone, tmp_path, capsys):
+    server, invoke = standalone
+    Path("sample.txt").write_text("first-private-middle-last")
+    reply = invoke([fakes.call("mlld", 1, source='const @t = <sample.txt>\nshow @t')], [fakes.say("Done")],
+                   tool_output_max_chars=6)
+    sid = reply["session"]
+    folder = tmp_path / ".firmhand/sessions" / sid
+    saved = fakes.transcript(folder)
+    assert run.main(["--history", sid]) == 0
+    assert json.loads(capsys.readouterr().out) == {"turn": 2, "items": saved}
+    assert not any(b"private-middle" in f.read_bytes() for f in folder.rglob("*") if f.is_file())
+    Path("sample.txt").unlink()
+    result = invoke([fakes.say("Resumed")], resume=sid)
+    assert result["answer"] == "Resumed" and result["session"] == sid
+    assert len(server.requests) == result["usage"]["totals"]["model_calls"] == 3
+    assert server.requests[0]["prompt_cache_key"] == server.requests[-1]["prompt_cache_key"]
+    assert len(outputs(server)) == 1 and "truncated" in outputs(server)[0]
+    assert run.main(["--history", sid]) == 0
+    assert json.loads(capsys.readouterr().out) == {"turn": 3, "items": fakes.transcript(folder)}
+
+
+def test_standalone_hosted_round_trip(standalone, tmp_path):
+    server, invoke = standalone
+    sid = invoke([fakes.say("First")], model="local")["session"]
+    home = tmp_path / ".firmhand"
+    folder = home / "sessions" / sid
+    meta = fakes.meta(folder)
+    assert meta["transcript_sha"] == hashlib.sha256((folder / "transcript.json").read_bytes()).hexdigest()
+    cfg = dict(provider="openai-responses", auth="none", api_base=server.url, model="local")
+    (home / "config.json").write_text(json.dumps(cfg))
+    server.script.append([fakes.say("Second")])
+    assert run.main(["--resume", sid, "-p", "Hosted follow-up"]) == 0
+    assert "First" in str(server.requests[-1]["input"])
+    result = invoke([fakes.say("Third")], resume=sid)
+    assert result["usage"]["totals"]["model_calls"] == 3
+    assert "Second" in str(server.requests[-1]["input"])
+    assert len({r["prompt_cache_key"] for r in server.requests}) == 1
+
+
+def test_standalone_resume_guards(standalone, tmp_path):
+    server, invoke = standalone
+    sid = invoke([fakes.say("First")])["session"]
+    folder = tmp_path / ".firmhand/sessions" / sid
+    invoke(resume="../" + sid, reject="Unknown session")
+    with run.agent.Agent(folder)._session_lock():
+        invoke(resume=sid, reject="Session is busy")
+    invoke(resume=sid, api_base=server.url + "/other", reject="--allow-account-change")
+    path = folder / "transcript.json"
+    path.write_text("[]")
+    invoke(resume=sid, reject="edited transcript")
+    assert path.read_text() == "[]"
+    path.unlink()
+    tape, = (folder / ".llm/tapes/history").glob("*.tape.jsonl")
+    tape.write_bytes(tape.read_bytes().replace(b"Test native input", b"Changed input"))
+    invoke(resume=sid, reject="verify failed")
+
+
+def test_standalone_keyed_transfer(standalone, tmp_path):
+    server, invoke = standalone
+    pin_test_provider(server)
+    keys = {"OPENAI_API_KEY": secrets.token_urlsafe()}
+    sid = invoke([fakes.say("First")], keys=keys, auth="api_key")["session"]
+    folder = tmp_path / ".firmhand/sessions" / sid
+    assert not any(keys["OPENAI_API_KEY"].encode() in f.read_bytes() for f in folder.rglob("*") if f.is_file())
+    invoke(resume=sid, auth="api_key", reject="--allow-account-change")
+    reply = invoke([fakes.say("Second")], resume=sid, auth="api_key", transfer=True)
+    assert reply["answer"] == "Second" and "First" in str(server.requests[-1]["input"])
+
+
+def test_standalone_recovers_hosted_batch(standalone, tmp_path, monkeypatch):
+    server, invoke = standalone
+    home = tmp_path / ".firmhand"
+    home.mkdir(exist_ok=True)
+    # Keep the hosted tape inside this fixture even when TMPDIR is inside a checkout.
+    (home / "mlld-config.json").write_text("{}")
+    cfg = dict(provider="openai-responses", auth="none", api_base=server.url, model="local")
+    (home / "config.json").write_text(json.dumps(cfg))
+    server.script = [[fakes.call("mlld", i, source='output "bad" to "bad.txt"') for i in (1, 2)]]
+
+    def stop(*args):
+        raise run.HistoryError("interrupted")
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", stop)
+    assert run.main() == 1
+    folder, = (home / "sessions").iterdir()
+    result = invoke([fakes.say("Recovered")], resume=folder.name)
+    assert result["usage"]["totals"]["model_calls"] == 2
+    first, second = outputs(server)
+    assert "Outcome unknown" in first and "Not started" in second
+    assert not Path("bad.txt").exists()
+
+
+def test_standalone_withheld_id_survives_resume(standalone, tmp_path):
+    server, invoke = standalone
+    Path("private.txt").write_text("protected marker")
+    script = 'const .secret @text = <private.txt>\nshow @text'
+    reply = invoke([fakes.call("mlld", 1, source=script)], [fakes.say("First")])
+    assert outputs(server) == ["[withheld: secret]"]
+    reused = 'const @text = <private.txt>\nshow @text'
+    invoke([fakes.call("mlld", 1, source=reused)], [fakes.say("Second")], resume=reply["session"])
+    assert outputs(server) == ["[withheld: secret]"] * 2
+    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    assert not any(b"protected marker" in f.read_bytes() for f in folder.rglob("*") if f.is_file())

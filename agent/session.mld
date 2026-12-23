@@ -1,0 +1,90 @@
+import { @submission, @checkpoint } from "./recording.mld"
+import { @commitPlan } from "./turn.mld"
+import { @advance, @portable } from "./transcript.mld"
+
+>> Strings preserve integers across host:call, including turn numbers and token counters.
+exe @persist(save, packet) = [
+  let @wire = @packet | @pretty
+  let @ok = @save(@wire)
+  if @ok != true [ bail "Could not save standalone session" ]
+  => true
+]
+
+exe @message(text) = [
+  let @entry = { text: @text, images: [], before: [] }
+  => @submission([@entry], "", false, false, {}, true)
+]
+
+exe @openSession(start, input, save) = [
+  let @saved = @input.restored
+  let @cache = @input.meta.session_id ?? @start.host.id
+  let @prior = @saved.previous ?? { turn: 0 }
+  let @meta = {
+    ...@input.meta, session_id: @cache, turn: @prior.turn, t0: @input.meta.t0 ?? @now.parseTime().seconds,
+    tool_calls: @saved.meta.tool_calls ?? @input.meta.tool_calls ?? 0, status: "running", finish_summary: null,
+    auth: @start.host.connection.directKey ? "api_key" : "none"
+  }
+  let @old = @input.plan.convert ? @portable(@saved.items) : (@saved.items ?? [])
+  let @parts = @old.filter(@item.role == "user" && @item.content.isArray()).map(@item.content).flat()
+  if @parts.some(@item.type == "input_image") [
+    bail "Resume a session with images using firmhand -p"
+  ]
+  if @saved.recovery [
+    let @repair = @checkpoint(@saved.recovery, null, [], @saved.items, @saved.account_tag, false, null)
+    @persist(@save, { records: @repair })
+  ]
+  let @first = @saved ? @message(@start.questions[0]) : @start.first
+  let @items = [...@old, ...@first.items]
+  let @info = { id: @input.id, cwd: @input.workspace, project: @input.workspace, created: @now,
+                interactive: false, title: @first.title }
+  let @config = { workdir: @input.workspace, model: @start.options.model, provider: @input.provider,
+                  project_instructions: false }
+  let @files = @saved ? {} : { info: @info, config: @config, task: @first.task }
+  @persist(@save, { ...@files, items: @items, records: @first.records, meta: @meta })
+  let @balance = { cost_usd: @meta.cost_usd, cost_known: @meta.cost_known, model_latency_s: @meta.model_latency_s }
+  => {
+    ...@start, host: { ...@start.host, id: @cache }, items: @items, previous: @prior,
+    balance: @saved ? @balance : @start.balance, meta: @meta, account: @input.account, save: @save,
+    replace: @input.plan.edit.pending, withheld: @saved.withheld ?? []
+  }
+]
+
+exe @batchMeta(start, prior, batch) = [
+  let @meta = @prior.meta ?? @start.meta
+  => { ...@meta, ...@batch.usage.totals, ...@batch.balance, turn: @batch.turn,
+       tool_calls: @meta.tool_calls + @batch.calls.length }
+]
+
+exe @beginBatch(start, batch, items, meta, replace) = [
+  let @prefix = @replace ? [...@items, ...@batch.reply.output] : null
+  let @pending = @checkpoint(@batch, @start.options.model, [], @prefix, @start.account, true, null)
+  => @persist(@start.save, { records: @pending, meta: @meta })
+]
+
+exe @endBatch(start, batch, items, results, meta, replace, next) = [
+  let @totals = @batch.usage.totals
+  let @stats = { turn: @batch.turn, used: @totals.last_context_tokens, window: @start.options.context_window,
+                 input: @totals.input_tokens, cached: @totals.cached_tokens, output: @totals.output_tokens,
+                 cost: @meta.cost_usd, known: @meta.cost_known, minutes: (@now.parseTime().seconds - @meta.t0) / 60 }
+  let @refused = @batch.disposition == "refused"
+  let @model = @start.options.model
+  let @plan = @refused ? null : @commitPlan(@batch, @model, @start.account, { pending: @replace }, [], @stats,
+                                             false, false, null)
+  let @context = @refused ? @items : @advance(@items, @batch.reply.output, @results, { append: @plan.notes }, [])
+  let @snapshot = @plan.snapshot || @refused ? @context : null
+  let @records = match [
+    @snapshot != null => @checkpoint(@batch, @model, @plan.notes ?? [], @snapshot, @start.account, false, null)
+    * => @plan.records
+  ]
+  let @done = @batch.disposition == "final" && @next == null
+  let @status = @done ? "done" : "running"
+  let @end = { ...@meta, status: @status, finish_summary: @done ? @batch.entry.text : null }
+  @persist(@start.save, { records: @records, items: @context, meta: @end })
+  if @next == null [ => @context ]
+  let @user = @message(@next)
+  let @history = [...@context, ...@user.items]
+  @persist(@start.save, { records: @user.records, items: @history })
+  => @history
+]
+
+export { @persist, @openSession, @batchMeta, @beginBatch, @endBatch }

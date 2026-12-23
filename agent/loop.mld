@@ -1,4 +1,5 @@
 import { @scriptEvent } from "./events.mld"
+import { @batchMeta, @beginBatch, @endBatch } from "./session.mld"
 import { @executeCalls } from "./direct.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest } from "./providers/openai.mld"
@@ -101,16 +102,26 @@ exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
   let @next = @start.questions[@accepted.length]
   let @blank = @batch.disposition == "empty" && @batch.more
   let @running = @harness != null && @batch.more && !@blank
+  let @durable = @harness != null
+  let @meta = @durable ? @batchMeta(@start, @prior, @batch) : null
+  let @replace = @start.replace && @prior.turn == @start.previous.turn
+  if @durable && @batch.pending [ @beginBatch(@start, @batch, @items, @meta, @replace) ]
+  let @hidden = @prior.withheld ?? @start.withheld
+  let @tools = @running ? @executeCalls(@harness, @response.calls, @start, @hidden) : null
+  let @results = @tools.items ?? []
+  let @follow = @final ? [@next] : []
+  let @history = match [
+    @durable => @endBatch(@start, @batch, @items, @results, @meta, @replace, @final ? @next : null)
+    * => @advance(@items, @batch.reply.output ?? [], @results, { append: [] }, @follow)
+  ]
   if @running || @blank || (@final && @next != null) [
     if @blank [
       let @slept = @waitForRetry(0.2, null)
       if !@slept [ => { status: "empty", usage: @batch.usage, balance: @batch.balance } ]
     ]
-    let @results = @running ? @executeCalls(@harness, @response.calls, @start.options) : []
-    let @follow = @final ? [@next] : []
-    let @history = @advance(@items, @batch.reply.output, @results, { append: [] }, @follow)
     => { resume: true, state: {
-      items: @history, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+      items: @history, meta: @meta, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
+      withheld: @tools.withheld ?? @hidden,
       no_options: @prior.no_options, answers: @accepted, blanks: @response.blanks,
       turns: @final ? 0 : @spent + 1
     } }

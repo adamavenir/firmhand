@@ -66,7 +66,7 @@ exe @direct(args, workspace, prompts) = [
   let @state = { edited: false, pending: false }
   let @first = @submission([@message], @facts, true, false, @state, false)
   => {
-    standalone: true, series: @series, questions: @questions,
+    standalone: true, first: @first, series: @series, questions: @questions,
     host: @host, options: @resolved, prices: { cached: {} }, items: @first.items,
     request: @host.id, balance: { cost_usd: 0, cost_known: true, model_latency_s: 0 }
   }

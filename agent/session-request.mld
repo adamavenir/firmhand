@@ -1,0 +1,59 @@
+import { @resumePlan } from "./resume.mld"
+
+const @launch = @input.stdin
+const @directory = @input.env.MLLD_FIRMHAND_SESSION
+const @reading = @input.cli.read == true
+const @history = @input.env.MLLD_FIRMHAND_HISTORY
+const @isResume = @launch.args.session != null
+const @infoPath = `${@directory}/session.json`
+const @info = @isResume ? <@infoPath> : null
+const @key = @info.history_session ?? @launch.id
+if !@key.isString() || !@key.match(/^[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$/) [ bail "Invalid history session key" ]
+if @isResume && (@info.id != @launch.id || @info.cwd != @launch.workspace) [
+  bail "Resume from the original working directory."
+]
+if @reading [
+  >> Use the session as the tape root but never import code from it.
+  let @script = <./history.mld>
+  let @prefix = `${@root}/`
+  let @quoted = [@prefix] | @pretty
+  let @import = @quoted.trim().slice(1, -1).trim().slice(0, -1)
+  let @marker = 'from "./'
+  let @source = @script.split(@marker).join(`from ${@import}`)
+  let @readParams = { filePath: `${@directory}/history.mld`, script: @source, tape: false,
+                      payload: { session: @key, recover: true } }
+  show @key
+  => { method: "process", id: 1, params: @readParams }
+]
+if @isResume [
+  let @verifiedPath = `${@input.env.MLLD_FIRMHAND_TMP}/verified.json`
+  let @check = <@verifiedPath>
+  if @check.verified != true || !@check.files.length [ bail "Missing or invalid session tape" ]
+]
+const @snapshot = @isResume ? <@history> : null
+if @isResume && !@snapshot.result.output [ bail "Cannot replay verified session history" ]
+const @encoded = @snapshot.result.output ?? "null"
+const @restored = @encoded | @parse.strict
+const @metaPath = `${@directory}/.state/meta.json`
+const @meta = @isResume ? <@metaPath> : null
+if @isResume && (!@restored.turn || @restored.turn != @meta.turn || !@meta.session_id.match(/^[0-9a-f]{32}$/)) [
+  bail "Session metadata and the last completed turn disagree"
+]
+if @isResume && @input.env.MLLD_FIRMHAND_SHA && @input.env.MLLD_FIRMHAND_SHA != @meta.transcript_sha [
+  bail "Resume an edited transcript with firmhand -p"
+]
+const @account = @input.env.MLLD_FIRMHAND_ACCOUNT
+if !@account.match(/^[0-9a-f]{64}$/) [ bail "Missing provider identity" ]
+const @transfer = @isResume && @restored.account_tag != @account
+if @transfer && @launch.args.allowAccountChange != true [
+  bail "Provider, endpoint or credential changed. Use --allow-account-change to send this context."
+]
+if @restored.rollback != null [ bail "Resume an unconfirmed transcript edit with firmhand -p" ]
+const @choice = { model: @launch.args.model, effort: @launch.args.effort, defaultModel: @launch.model }
+const @plan = @resumePlan(@restored.selection, {}, @choice, @transfer, @restored.replace_pending, false)
+const @data = { ...@launch, account: @account, restored: @restored, meta: @meta, plan: @plan }
+const @binding = { workspace: @launch.workspace, author: "model", maxTimeoutMs: 86400000 }
+const @modules = { "@firmhand/session": { save: ["packet"] } }
+const @params = { filepath: `${@root}/workspace.mld`, payload: @data, workspaceRun: @binding,
+                  hostModules: @modules, tape: false }
+=> { method: "execute", id: 1, params: @params }

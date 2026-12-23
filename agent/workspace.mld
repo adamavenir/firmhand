@@ -1,3 +1,5 @@
+import { @save } from @firmhand/session
+import { @openSession } from "./session.mld"
 import { @process } from @mlld/run
 import { @direct, @keyName } from "./bootstrap.mld"
 import { @drive } from "./loop.mld"
@@ -6,8 +8,11 @@ import { @drive } from "./loop.mld"
 exe .op:tool:w @script(source, timeout_s, description) = @process(@source, { timeoutMs: @timeout_s * 1000 })
 tools @scripts = { mlld: { call: @script, description: "Run an mlld script" } }
 
-const @start = @direct(@input.sdk.args, @input.sdk.workspace, @input.sdk.prompts)
-const @connection = @start.host.connection
+const @data = @input.sdk
+const @args = { ...@data.args, model: @data.plan.model, effort: @data.plan.effort }
+const @initial = @direct(@args, @data.workspace, @data.prompts)
+const @connection = @initial.host.connection
+if @connection.provider != @data.provider || @connection.base != @data.base [ bail "Standalone connection changed" ]
 const @expected = @connection.directKey ? @keyName(@connection.provider) : "none"
 if @input.sdk.credential != @expected [ bail "Standalone credential selection changed during launch" ]
 
@@ -21,9 +26,11 @@ run cmd { true } using secret:reserved::)
   ]
 ]
 
+const @start = @openSession(@initial, @data, @save)
+
 llm @firmhand(prompt, config) = [
   let @harness = @mx.llm.harness
   => @drive(@start, @harness, null)
 ]
 const @result = @firmhand(@start.questions[0], { tools: [@scripts] })
-=> @result
+=> { ...@result, session: @data.id }
