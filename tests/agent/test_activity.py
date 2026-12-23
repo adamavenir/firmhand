@@ -99,6 +99,20 @@ def test_four_native_agent_families():
     assert observed("10 1 mlld-cli\n11 10 pi\n12 10 claude\n13 10 codex\n14 10 agy") == \
         "4 agents: agy, claude, codex, +1 more"
 
+
+def test_conversation_wrappers_show_the_actual_participants_not_helpers():
+    assert observed("""
+      10 1 mlld
+      11 10 firmhand
+      12 11 python3
+      13 12 claude
+      14 13 rg
+      15 11 codex
+      16 11 helper
+    """) == "2 agents: claude, codex"
+    assert observed("10 1 mlld\n11 10 firmhand\n12 11 mlld\n13 12 rg") == "1 agent: firmhand"
+
+
 @pytest.mark.skipif(not activity.sys.platform.startswith(("darwin", "linux")), reason="requires POSIX ps")
 def test_workspace_descendant_is_visible_until_it_exits():
     import sys

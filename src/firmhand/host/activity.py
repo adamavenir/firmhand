@@ -48,7 +48,7 @@ def observe(table, root, parent):
     while stack:
         pid = stack.pop()
         order.append(pid)
-        if pid != root and table[pid][1] in AGENTS:
+        if pid != root and table[pid][1] in AGENTS and table[pid][1] != "firmhand":
             continue  # An agent's own tools and helpers are part of that agent.
         fresh = [child for child in children.get(pid, ()) if child not in seen]
         seen.update(fresh)
@@ -59,7 +59,10 @@ def observe(table, root, parent):
         below = [job for child in children.get(pid, ()) for job in jobs.get(child, ())]
         if pid == root:
             return sorted(below)
-        if name in AGENTS:
+        if name == "firmhand" and any(agent for agent, _ in below):
+            # A converse wrapper is not an additional participant. No argv inspection needed.
+            jobs[pid] = [job for job in below if job[0]]
+        elif name in AGENTS:
             jobs[pid] = [(True, name)]
         elif any(agent for agent, _ in below) or name in SHELLS or (below and RUNTIMES.fullmatch(name)):
             jobs[pid] = below
