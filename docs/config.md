@@ -366,6 +366,47 @@ hidden temporary file until it exits.
 
 See [Trust and permissions](usage.md#trust-and-permissions).
 
+### External mlld policy reviews
+
+An optional user-only `hooks.mlld_ask` **single object** connects mlld policy and guard reviews to an external
+approval service. This is unrelated to the terminal `/ask` conversation command. Merge this into your user
+`config.json` and restart Firmhand. Leave it unset to keep the existing noninteractive behavior.
+
+```json
+{"hooks":{"mlld_ask":{"command":"/absolute/path/to/my-reviewer","timeout_s":90}}}
+```
+
+Use an absolute executable path, not a shell command. Firmhand runs it once per review, in the executable’s
+own directory, under your account. Keep it and the policy outside untrusted write access. The executable is
+trusted with the host environment. `timeout_s` is an integer from 1 to 86400 (default 120). The script deadline
+still applies to the whole run, including review time. There is no automatic retry, approval cache or prompt.
+
+For example, an executable call can be subject to this rule:
+
+```mlld
+guard @confirm = match [ * => ask "Review the release target" ]
+policy @review = { .op:named:publish { before: @confirm } }
+```
+
+A name or an agent-written rule **does not authenticate the implementation**. Use a trusted project policy and
+an independently constrained operation. Review is not a sandbox. An unprotected shell can still run other commands.
+
+- Stdin: one JSON object with `event: "mlld_ask"`, `session`, `cwd`, an opaque single-use `review` ID and `ask`
+  (mlld’s live `guard_ask` object, including `source`, `operation`, `question`, `options`, `args` and `labels`).
+  The handler gets mlld’s redacted view, not a copy of the whole script. Treat text as untrusted, preserve any
+  `agentWritten` markings, and don’t forward arbitrary arguments or logs to a third party. If the person can’t
+  identify the exact action and target from the available evidence, refuse it.
+- Stdout: after an explicit approval return only `{"review":"<same ID>","chosen":"1"}` and exit zero.
+  Use `"2"` to deny. Wrong ID, extra fields, invalid JSON, more than 4096 bytes, nonzero exit or expiry do not
+  approve. Handler stdout and stderr are not sent to the model. Stop cancels the run and ends the pending hook.
+- Scope: one pending `policy` or `guard` review. Other rules still apply. An arbitrary agent-authored question
+  is not an approval request and stops the run. Firmhand's separate whole-script session check still requires
+  `allow`; its `ask` cannot be overridden here. Put policy reviews on executable operations, not bare shell text.
+
+A remote reviewer can wake a phone, display the proposed operation and immutable target, and reply to that
+one request. It must not execute the operation too. If a remote **recipe** instead owns the credential and runs
+the deployment itself, invoke that recipe as the sole executor. Never deploy again in response to its success.
+
 ### Interface
 
 | Key | Values | Default | Meaning |

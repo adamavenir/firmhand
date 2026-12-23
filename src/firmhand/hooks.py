@@ -9,16 +9,21 @@ Hooks let the person wire notifications, audit logs or policy checks without cha
     }}
 
 Each hook receives a JSON event object on stdin. A non-zero exit from `pre_bash` blocks the command and returns its
-stderr (or stdout) to the model as the refusal reason; other hooks are observational and never fail a turn.
+stderr (or stdout) to the model as the refusal reason. The separate opt-in mlld_ask handler answers one review;
+other hooks are observational and never fail a turn.
 Firmhand waits for the hook command itself; processes it starts in the background keep running after it exits.
 """
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
 import tempfile
+import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from firmhand import session
 
@@ -97,6 +102,60 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
     return None
 
 
+def _review_handler(sid: str, cwd: Path) -> Callable[..., bool] | None:
+    # One explicit, user-owned executable, not a chain of shell hooks whose exit 0 means allow.
+    hooks = session.load_settings().get("hooks")
+    spec = hooks.get("mlld_ask") if isinstance(hooks, dict) else None
+    if not isinstance(spec, dict) or not isinstance(spec.get("command"), str):
+        return None
+    command = Path(spec["command"])
+    timeout = spec.get("timeout_s", 120)
+    if not command.is_absolute() or type(timeout) is not int or not 1 <= timeout <= 86400:
+        return None
+
+    def review(ask: dict[str, Any], stopped: Callable[[], bool], deadline: float) -> bool:
+        deadline = min(deadline, time.monotonic() + timeout)
+        nonce = uuid.uuid4().hex
+        event = {"event": "mlld_ask", "session": sid, "cwd": str(cwd), "review": nonce, "ask": ask}
+        try:
+            with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout:
+                stdin.write((json.dumps(event) + "\n").encode())
+                stdin.seek(0)
+                # No project-relative executable or shell expansion, and no diagnostic stream to the model.
+                proc = subprocess.Popen([str(command)], cwd=command.parent, start_new_session=True,
+                                        stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL)
+                try:
+                    while not stopped() and time.monotonic() < deadline:
+                        try:
+                            status = proc.wait(timeout=0.05)
+                        except subprocess.TimeoutExpired:
+                            continue
+                        if status or stopped() or time.monotonic() >= deadline:
+                            return False
+                        stdout.seek(0)
+                        data = stdout.read(4097)
+                        if len(data) > 4096:
+                            return False
+                        # Preserve duplicate keys: contradictory decisions must not be resolved by JSON key order.
+                        pairs = json.loads(data, object_pairs_hook=list)
+                        return pairs in ([("review", nonce), ("chosen", "1")], [("chosen", "1"), ("review", nonce)])
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            if os.name == "posix":
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            else:
+                                proc.kill()
+                        except ProcessLookupError:
+                            pass
+                        proc.wait()
+        except (OSError, ValueError, RecursionError):
+            pass
+        return False
+
+    return review
+
+
 def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
     """Wire user hooks onto *agent* without making runtime/ depend on hooks.py."""
     sid = session_dir.name
@@ -108,6 +167,7 @@ def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
         run_event("post_bash", {"session": sid, "cwd": str(cwd), "command": command, "exit_code": exit_code,
                                 "duration_s": round(duration_s, 3)}, cwd=cwd, blocking=False)
 
+    agent.mlld_ask_hook = _review_handler(sid, cwd)
     agent.pre_bash_hook = pre_bash
     agent.post_bash_hook = post_bash
     run_event("on_session_start", {"session": sid, "cwd": str(cwd)}, cwd=cwd, blocking=False)

@@ -13,6 +13,11 @@ from typing import Any, Callable
 
 STREAMED = ("both", "stdout", "stderr")
 CANCEL_GRACE_S = 5.0
+AskHandler = Callable[[dict[str, Any], Callable[[], bool], float], bool]
+
+
+class _UnsupportedAsk(Exception):
+    pass
 
 
 class Request:
@@ -66,11 +71,43 @@ class Request:
                     self.server.kill(self.proc)
             raise
 
+    def _review(self, ask: dict[str, Any], handler: AskHandler, deadline: float) -> None:
+        # This channel also carries arbitrary agent questions. Never interpret their choices as approval.
+        if ask.get("source") not in ("policy", "guard") or not isinstance(ask.get("askId"), str):
+            raise _UnsupportedAsk
+
+        def stopped() -> bool:
+            return self.cancelled_at is not None or self.done.is_set() or time.monotonic() >= deadline
+
+        if stopped():
+            return
+        approved = handler(ask, stopped, deadline) is True
+        # Like cancel, an answer must target this exact process, never a replacement connection. The
+        # acknowledgement is not the operation's verdict; only the original request can report success.
+        with self.server.writer:
+            if stopped():
+                return
+            self.server._next_id += 1
+            _send(self.proc, {"method": "ask:answer", "id": self.server._next_id,
+                              "params": {"requestId": self.id, "askId": ask["askId"],
+                                         "chosen": "1" if approved else "2"}})
+
     def run(self, timeout_s: float, write: Callable[[str], None],
-            on_wait: Callable[[threading.Event, float], None] | None = None) -> dict[str, Any]:
+            on_wait: Callable[[threading.Event, float], None] | None = None,
+            review: AskHandler | None = None) -> dict[str, Any]:
         output = _Output(write)
+        deadline = time.monotonic() + timeout_s
+
+        def event(frame: dict[str, Any]) -> None:
+            if review and frame.get("type") == "guard_ask":
+                self._review(frame.get("guard_ask") or {}, review, deadline)
+            else:
+                output.event(frame)
+
         try:
-            frame = self.wait(timeout_s, output.event, on_wait)
+            frame = self.wait(timeout_s, event, on_wait)
+        except _UnsupportedAsk:
+            return output.finish("error", error={"code": "UNSUPPORTED_ASK", "message": "expected a policy review"})
         except TimeoutError:
             return output.finish("timeout")
         except ConnectionError:

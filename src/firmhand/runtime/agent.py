@@ -771,6 +771,7 @@ class Agent:
         self._last_cache_tokens = 0
         self._keepalive_off = False
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
+        self.mlld_ask_hook: _mlldlive.AskHandler | None = None
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
         self.log_to_stderr = True
@@ -1621,9 +1622,11 @@ class Agent:
             self._check_cancel()
             # The virtual path anchors relative loads in the workdir, not the session log directory.
             path = str(Path(live.cwd) / "firmhand-script.mld")
-            self._request = live.request("process", script=cmd, filePath=path)
+            review = self.mlld_ask_hook
+            opts = {"asks": "host", "askTimeoutMs": timeout * 1000} if review else {}
+            self._request = live.request("process", script=cmd, filePath=path, **opts)
         try:
-            result = self._request.run(timeout, write, on_wait=self._cache_keepalive())
+            result = self._request.run(timeout, write, on_wait=self._cache_keepalive(), review=review)
         finally:
             with self._cancel_lock:
                 self._request = None
