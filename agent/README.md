@@ -131,7 +131,7 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
-after its checkpoint. `agent.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
+after its checkpoint. `loop.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
 limit). The launcher handles only fixed chat and receipt questions, never a guard or
 policy review. Ordinary follow-ups send
 only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
@@ -220,8 +220,15 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 
 ## Implementation
 
-- `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and decides which calls
-  to dispatch and whether to continue. Only `workspace.mld` registers a native tool with the mlld harness.
+- `hosted-agent.mld`, `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and
+  decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
+  the mlld harness.
+- With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
+  request only. `pause(seconds)`, `repair(reason)` and `sdk_request(body)` use `host:call` and `host:result`
+  with untrusted results. The host accepts SDK calls only on a Copilot connection and rejects pauses and repairs
+  during one-shot UI requests. Workspace scripts run in a separate process without these bindings.
+  An empty, tape-free request checks support before execution. Older builds use the `agent.mld` state and
+  fixed-question adapter; a failed agent execution is never replayed to switch protocols.
 - `settings.mld` restores model choices and reconciles reasoning effort on startup, switches and resume. Explicit
   levels must be supported; saved or configured levels use the nearest offered level, preferring higher on ties.
   It builds driver settings from model options, pricing and host session facts. The host supplies catalog levels

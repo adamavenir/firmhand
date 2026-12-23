@@ -114,6 +114,39 @@ def test_check_rejects_older_live_protocol(monkeypatch):
     assert request.call_args.kwargs["host_session"]["author"] == "model"
 
 
+def test_host_modules_only_fall_back_for_unknown_parameter():
+    live = Mock()
+    error = {"code": "INVALID_REQUEST", "message": "unknown process/execute param 'hostModules'"}
+    live.request.return_value.wait.return_value = {"error": error}
+    assert not run.supports_host_modules(live)
+    error["code"] = "DENIED"
+    with pytest.raises(run.Stop, match="host module support"):
+        run.supports_host_modules(live)
+
+
+def test_host_call_is_bound_to_request_and_declared_signature():
+    frame = dict(module="@firmhand/driver", function="pause", requestId=7, callId="hc-1", args={"seconds": 0.2})
+    assert run.host_call(frame, 7) == ("hc-1", "pause", 0.2)
+    for patch in ({"requestId": 8}, {"callId": ""}, {"module": "@other/driver"}, {"function": "shell"},
+                  {"args": {"seconds": 1, "extra": True}}, {"args": {"reason": 1}}):
+        with pytest.raises(run.Stop, match="Unexpected host callback"):
+            run.host_call({**frame, **patch}, 7)
+
+
+def test_host_services_reject_invalid_or_unavailable_calls(tmp_path):
+    worker = run.Driver(tmp_path, Mock())
+    worker.repair = Mock()
+    for seconds in (-1, 3600, True, "1"):
+        with pytest.raises(run.Stop, match="Unexpected host request"):
+            worker.host_service("pause", seconds, 0)
+    with pytest.raises(run.Stop, match="Unexpected host request"):
+        worker.host_service("sdk_request", {}, 0)
+    worker.auxiliary = "one shot"
+    with pytest.raises(run.Stop, match="Unexpected host request"):
+        worker.host_service("repair", {"turn": 1}, 0)
+    worker.repair.assert_not_called()
+
+
 def test_tui_local_project_commands_and_quit(launch, tmp_path):
     server, _ = launch
     home = tmp_path / ".firmhand"

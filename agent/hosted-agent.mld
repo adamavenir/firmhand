@@ -1,0 +1,6 @@
+import { @pause, @repair, @sdk_request } from @firmhand/driver
+import { @drive } from "./loop.mld"
+
+const @services = { pause: @pause, repair: @repair, sdk_request: @sdk_request }
+const @result = @drive(@input.sdk, null, @services)
+=> @result

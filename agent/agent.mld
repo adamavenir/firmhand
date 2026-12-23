@@ -1,6 +1,27 @@
 import { @bootstrap } from "./bootstrap.mld"
 import { @drive } from "./loop.mld"
 
+>> Older interpreters need a state slot and a wake-up question for each synchronous host call.
+state external .untrusted @legacy = {
+  sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?, pause: number?
+}
+
+exe @sdk_request(body) = [
+  @legacy.set({ sdk_request: @body })
+  => match ask "Copilot response" [ "Ready" => @legacy.sdk_reply ]
+]
+
+exe @repair(reason) = [
+  @legacy.set({ repair: @reason })
+  => match ask "Context repair" [ "Ready" => @legacy.repaired ]
+]
+
+exe @pause(seconds) = [
+  @legacy.set({ pause: @seconds })
+  => match ask "Delay elapsed" [ "Ready" => true ]
+]
+
 const @start = @bootstrap(@input.sdk, @input.cli)
-const @result = @drive(@start, null)
+const @services = @start.standalone ? null : { pause: @pause, repair: @repair, sdk_request: @sdk_request }
+const @result = @drive(@start, null, @services)
 => @result

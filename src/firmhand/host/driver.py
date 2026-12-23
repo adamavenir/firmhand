@@ -25,6 +25,35 @@ from .connection import Connection, SetupNeeded, Stop
 from .history import History, HistoryError
 from .workspace import Project
 
+HOST_MODULE = "@firmhand/driver"
+HOST_FUNCTIONS = {"pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"]}
+LEGACY_RECEIPTS = {
+    "pause": ("Delay elapsed", None),
+    "repair": ("Context repair", "repaired"),
+    "sdk_request": ("Copilot response", "sdk_reply"),
+}
+
+
+def host_call(frame, request_id):
+    name, args, call_id = frame.get("function"), frame.get("args"), frame.get("callId")
+    if (frame.get("module") != HOST_MODULE or frame.get("requestId") != request_id
+            or not isinstance(call_id, str) or not call_id or not isinstance(name, str)
+            or not isinstance(args, dict) or list(args) != HOST_FUNCTIONS.get(name)):
+        raise Stop("Unexpected host callback from agent.mld")
+    return call_id, name, args[HOST_FUNCTIONS[name][0]]
+
+
+def supports_host_modules(live):
+    # Negotiate on an empty script. Never replay a conversation after a failed execute.
+    frame = live.request("process", script="", tape=False, hostModules={}).wait(10)
+    if "error" not in frame:
+        return True
+    error = frame["error"]
+    unknown = "unknown process/execute param 'hostModules'"
+    if error.get("code") == "INVALID_REQUEST" and error.get("message", "").startswith(unknown):
+        return False
+    raise Stop("Cannot check mlld host module support.")
+
 
 class EndChat(Exception):
     """Left a resumed session without sending a message."""
@@ -511,6 +540,23 @@ class Driver:
         attach_images(ack, [message])
         return ack, {"text": message.text}
 
+    def host_service(self, name, value, deadline):
+        if name == "sdk_request" and self.link and self.link.sdk:
+            if not isinstance(value, dict) or set(value) != {"model", "prompt", "events", "tools", "effort"}:
+                raise Stop("Unexpected SDK request from agent.mld")
+            response = self.link.call_sdk(value)
+            limit = response.get("_provider_context_window")
+            if self.auxiliary is None and limit is not None:
+                self.apply_window({"model": self.host.cfg["model"], "limit": limit})
+            return response
+        if self.auxiliary is None:
+            if name == "repair" and isinstance(value, dict):
+                return self.repair(value)
+            if name == "pause" and type(value) in (float, int) and 0 <= value < 3600:
+                time.sleep(min(value, max(0, deadline - time.monotonic())))
+                return True
+        raise Stop("Unexpected host request from agent.mld")
+
     def drive(self, live, checkpoint, *, refresh_at=None):
         deadline = time.monotonic() + 3600
 
@@ -520,7 +566,7 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = receipt = committed = sdk_body = repair = pause = None
+        pending = active = receipt = committed = legacy = None
         dispatched = 0
         stack = contextlib.ExitStack()
 
@@ -530,32 +576,32 @@ class Driver:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def receive(frame):
-            nonlocal deadline, pending, active, receipt, committed, dispatched, sdk_body, repair, pause
+            nonlocal deadline, pending, active, receipt, committed, dispatched, legacy
+            waiting = any(x is not None for x in (pending, receipt, committed, legacy))
+            if frame["type"] == "host:call":
+                if not native or active is not None or waiting:
+                    raise Stop("Unexpected host callback from agent.mld")
+                call_id, name, argument = host_call(frame, req.id)
+                value = self.host_service(name, argument, deadline)
+                check_timeout(None, None)
+                result = live.request("host:result", requestId=req.id, callId=call_id,
+                                      value=value, labels=[".untrusted"]).wait(10)
+                if "error" in result:
+                    raise Stop("Cannot deliver host response to agent.mld")
+                return
             if frame["type"] == "guard_ask":
                 ask = frame["guard_ask"]
-                if pause is not None:
-                    if not self.expected_ask(ask, "Delay elapsed", "Ready", free_text=False):
-                        raise Stop("Unexpected clock request from agent.mld")
-                    time.sleep(min(pause, max(0, deadline - time.monotonic())))
+                if legacy is not None:
+                    name, value = legacy
+                    question, slot = LEGACY_RECEIPTS[name]
+                    if not self.expected_ask(ask, question, "Ready", free_text=False):
+                        raise Stop("Unexpected host question from agent.mld")
+                    result = self.host_service(name, value, deadline)
                     check_timeout(None, None)
-                    pause = None
+                    if slot:
+                        update(result, slot)
                     reply = {"chosen": "1"}
-                elif repair is not None:
-                    if not self.expected_ask(ask, "Context repair", "Ready", free_text=False):
-                        raise Stop("Unexpected context question from agent.mld")
-                    update(self.repair(repair), "repaired")
-                    reply = {"chosen": "1"}
-                    repair = None
-                elif sdk_body is not None:
-                    if not self.expected_ask(ask, "Copilot response", "Ready", free_text=False):
-                        raise Stop("Unexpected SDK question from agent.mld")
-                    response = self.link.call_sdk(sdk_body)
-                    limit = response.get("_provider_context_window")
-                    if self.auxiliary is None and limit is not None:
-                        self.apply_window({"model": self.host.cfg["model"], "limit": limit})
-                    update(response, "sdk_reply")
-                    reply = {"chosen": "1"}
-                    sdk_body = None
+                    legacy = None
                 elif committed is not None:
                     if not self.expected_ask(ask, "Turn receipt", "Ready", free_text=False):
                         raise Stop("Unexpected turn receipt question from agent.mld")
@@ -584,12 +630,10 @@ class Driver:
             if frame["type"] != "state:write":
                 return
             path, value = frame["write"]["path"], frame["write"]["value"]
-            if any(x is not None for x in (pending, receipt, committed, sdk_body, repair, pause)):
+            if waiting:
                 raise Stop("Unexpected state write from agent.mld")
-            if path == "sdk_request" and active is None and self.link and self.link.sdk:
-                if set(value) != {"model", "prompt", "events", "tools", "effort"}:
-                    raise Stop("Unexpected SDK request from agent.mld")
-                sdk_body = value
+            if not native and active is None and path in LEGACY_RECEIPTS:
+                legacy = path, value
                 return
             if self.auxiliary is not None:
                 raise Stop("Unexpected state write in one-shot request")
@@ -599,12 +643,6 @@ class Driver:
                         or type(value["chars"]) is not int or value["chars"] < 0):
                     raise Stop("Unexpected response progress from agent.mld")
                 self.host.observe("response_progress", **value)
-                return
-            if path == "repair" and active is None:
-                repair = value
-                return
-            if path == "pause" and active is None and type(value) in (float, int) and 0 <= value < 3600:
-                pause = value
                 return
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)
@@ -655,7 +693,12 @@ class Driver:
         if self.auxiliary is not None:
             payload["text"] = self.auxiliary
         check_timeout(None, None)
-        req = live.request("execute", filepath=str(Path(live.cwd) / "agent.mld"), payload=payload,
+        native = supports_host_modules(live)
+        check_timeout(None, None)
+        entry = "hosted-agent.mld" if native else "agent.mld"
+        if native:
+            prompts["hostModules"] = {HOST_MODULE: HOST_FUNCTIONS}
+        req = live.request("execute", filepath=str(Path(live.cwd) / entry), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
         with stack:
             frame = req.wait(float("inf"), receive, check_timeout)

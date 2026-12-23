@@ -23,7 +23,7 @@ run cmd { true } using secret:reserved::)
 
 llm @firmhand(prompt, config) = [
   let @harness = @mx.llm.harness
-  => @drive(@start, @harness)
+  => @drive(@start, @harness, null)
 ]
 const @result = @firmhand(@start.questions[0], { tools: [@scripts] })
 => @result

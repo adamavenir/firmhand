@@ -13,8 +13,7 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = {
-  sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?,
-  pause: number?, retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
+  retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
 }
 
 >> Block on a fixed host-only question instead of polling while a workspace script is running.
@@ -61,28 +60,13 @@ exe @prompt() = match ask "Next message" [
   * => @mx.answer.text
 ]
 
->> The host holds snapshot references and the unedited prefix. Keep data out of the ask channel.
-exe @repaired() = match ask "Context repair" [
-  "Ready" => @bridge.repaired
-]
-
-exe @tryRepair(turn, reason) = [
-  @bridge.set({ repair: { turn: @turn, ...@reason } })
-  => @repaired()
-]
-
-exe @sdkResponse() = match ask "Copilot response" [
-  "Ready" => @bridge.sdk_reply
-]
-
-exe @copilot(cfg, items) = [
+exe @copilot(cfg, items, services) = [
   let @request = @sdkBody(@cfg, @items)
   >> Invalid edited history follows the same repair path as a rejected SDK import, without opening a session.
   if @request == null [ => @sdkReply({ http: 400 }) ]
 
   let @startTime = @now.parseTime()
-  @bridge.set({ sdk_request: @request })
-  let @received = @sdkResponse()
+  let @received = @services.sdk_request(@request)
   let @end = @now.parseTime()
   let @elapsed = @end.seconds - @startTime.seconds + (@end.nanos - @startTime.nanos) / 1000000000
   let @reply = @sdkReply(@received)
@@ -91,19 +75,16 @@ exe @copilot(cfg, items) = [
 
 >> The direct CLI has no host timer. Pace two local ticks, rounding up to whole milliseconds.
 >> Check elapsed time too: a runtime without pacing must stop rather than retry a rate-limited request early.
-exe @pause(seconds, standalone) = [
-  if @standalone [
-    let @ms = @seconds * 1000
-    let @delay = @ms - (@ms % 1) + 1
-    let @pace = `${@delay}ms`
-    let @before = @now.parseTime()
-    let @ticks = for parallel(2, @pace) @tick in [1, 2] => @tick
-    let @after = @now.parseTime()
-    let @elapsed = (@after.seconds - @before.seconds) * 1000 + (@after.nanos - @before.nanos) / 1000000
-    => @ticks == [1, 2] && @elapsed >= @ms
-  ]
-  @bridge.set({ pause: @seconds })
-  => match ask "Delay elapsed" [ "Ready" => true ]
+exe @waitForRetry(seconds, services) = [
+  if @services != null [ => @services.pause(@seconds) ]
+  let @ms = @seconds * 1000
+  let @delay = @ms - (@ms % 1) + 1
+  let @pace = `${@delay}ms`
+  let @before = @now.parseTime()
+  let @ticks = for parallel(2, @pace) @tick in [1, 2] => @tick
+  let @after = @now.parseTime()
+  let @elapsed = (@after.seconds - @before.seconds) * 1000 + (@after.nanos - @before.nanos) / 1000000
+  => @ticks == [1, 2] && @elapsed >= @ms
 ]
 
 >> Optional UI predictions are isolated: no tools, transcript, loop retries or workspace receipts.
@@ -132,7 +113,7 @@ exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
   let @running = @harness != null && @batch.more && !@blank
   if @running || @blank || (@final && @next != null) [
     if @blank [
-      let @slept = @pause(0.2, true)
+      let @slept = @waitForRetry(0.2, null)
       if !@slept [ => { status: "empty", usage: @batch.usage, balance: @batch.balance } ]
     ]
     let @results = @running ? @executeCalls(@harness, @response.calls, @start.options) : []
@@ -162,7 +143,7 @@ exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
   }
 ]
 
-exe @drive(start, harness) = [
+exe @drive(start, harness, services) = [
   let @cfg = @settings(@start.options, @start.prices, @start.host)
   let @result = loop(endless) [
     >> Turn and usage are session-wide. The turn limit and login retry belong to one user prompt.
@@ -182,7 +163,7 @@ exe @drive(start, harness) = [
     let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
     let @options = { ...@cfg, no_options: @prior.no_options }
     let @reply = match [
-      @cfg.provider == "copilot" => @copilot(@cfg, @items)
+      @cfg.provider == "copilot" => @copilot(@cfg, @items, @services)
       @cfg.provider => @apiComplete(@options, @items)
       * => @complete(@cfg, @items)
     ]
@@ -192,7 +173,10 @@ exe @drive(start, harness) = [
     ]
     if @canRenew && (@reply.http == 401 || @reply.status == "login_rejected") => done @renew(@prior)
     let @failed = @reply.status != "completed" && @reply.status != "incomplete"
-    let @fix = @failed && !@start.standalone && @reply.repair ? @tryRepair(@turn, @reply.repair) : null
+    let @fix = match [
+      @failed && !@start.standalone && @reply.repair => @services.repair({ turn: @turn, ...@reply.repair })
+      * => null
+    ]
     if @fix && @fix.turn == @turn && @fix.changed == true [
       continue { ...@prior, items: @fix.items }
     ]
@@ -200,7 +184,7 @@ exe @drive(start, harness) = [
     if @failed && !@plan => done @reply
     if @plan && !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
     if @plan && @plan.event.wait_s > 0 [
-      let @wait = @pause(@plan.event.wait_s, @start.standalone)
+      let @wait = @waitForRetry(@plan.event.wait_s, @services)
       if !@wait => done @reply
     ]
     if @plan [
@@ -232,7 +216,7 @@ exe @drive(start, harness) = [
     let @messages = @more ? (@ack.steer ?? []) : [@message]
     let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)
     let @continuing = @messages.length == 0
-    if @empty && @continuing [ let @delay = @pause(0.2, false) ]
+    if @empty && @continuing [ let @delay = @services.pause(0.2) ]
     continue {
       items: @context, turn: @turn, totals: @batch.usage.totals, balance: @batch.balance,
       no_options: @prior.no_options, blanks: @continuing ? @response.blanks : 0,

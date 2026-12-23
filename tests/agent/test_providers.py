@@ -387,6 +387,57 @@ def setup_sdk(tmp_path, monkeypatch, **options):
     return bridge
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_copilot_host_protocol(launch, tmp_path, monkeypatch, agent_mlld, legacy):
+    from firmhand.runtime import copilot
+
+    if legacy:
+        monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
+    else:
+        argv = [agent_mlld, "serve", "live", "--stdio"]
+        with contextlib.closing(run.mlldlive.LiveMlld(argv, str(run.AGENT_DIR), {}, os.devnull)) as live:
+            if not run.supports_host_modules(live):
+                pytest.skip("Native host callbacks need mlld-lang/mlld#719")
+
+    # A transient error triggers the timer. A subsequent bad request asks for a context repair.
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    failures = iter([503, 400])
+
+    def sdk(operation, body=None):
+        if operation == "status":
+            return {"authenticated": True, "login": "fixture-user"}
+        raise copilot.CopilotError("private detail", next(failures))
+
+    bridge.request.side_effect = sdk
+    request = run.mlldlive.LiveMlld.request
+    executions, results, receipts = [], [], []
+
+    def record(self, method, **params):
+        req = request(self, method, **params)
+        if method == "execute" and params["filepath"].endswith("agent.mld"):
+            assert ("hostModules" in params) != legacy
+            executions.append(req.id)
+        if method == "host:result":
+            assert params["labels"] == [".untrusted"]
+            assert params["requestId"] == executions[-1]
+            results.append(params["callId"])
+        if method in ("state:update", "ask:answer"):
+            receipts.append(params.get("path", "answer"))
+        return req
+
+    monkeypatch.setattr(run.mlldlive.LiveMlld, "request", record)
+    assert run.main() == 1
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    assert "HTTP 400" in fakes.meta(directory)["finish_summary"]
+    assert len(executions) == 1
+    if legacy:
+        assert not results
+        assert receipts == ["sdk_reply", "answer", "answer", "sdk_reply", "answer", "repaired", "answer"]
+    else:
+        assert len(results) == len(set(results)) == 4
+        assert not receipts
+
+
 def test_copilot_native_history_matches_sdk_import(provider_call):
     cfg = {"user": "test", "prompt": "original", "model": "gpt-5", "effort": "low"}
 
