@@ -335,8 +335,10 @@ The policy history, unlike the conversation, is **not** rolled back. The origina
 **TODO:** Revisit workspace snapshots and file restoration in a future release. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
-Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. The host
-checkpoints a pending batch before any script can start. `loop.mld` calls `workspace` with slot zero to check for
+Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. For tools,
+`loop.mld` includes the assistant and pending checkpoint together. The host verifies them against the batch,
+fills in the local account tag and any redacted snapshot, and records both before the first dispatch. A refusal
+has only a context checkpoint, with no assistant record. `loop.mld` calls `workspace` with slot zero to check for
 steering and interruption, then sends one validated script, validation error or skip reason per numbered slot.
 The host checks turn, sequence number and call ID before executing. `workspace` returns execution facts;
 the shared mlld dispatch loop builds the transcript item, UI event and tape record. `save_result` persists that

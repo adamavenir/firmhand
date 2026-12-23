@@ -11,7 +11,7 @@ import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
 import { @advance, @turnRoute, @userItem } from "./transcript.mld"
-import { @callRecord } from "./recording.mld"
+import { @callRecord, @checkpoint } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -225,7 +225,13 @@ exe @drive(start, harness, services) = [
     ]
     if @step.resume => continue @step.state
     if @start.standalone => done @step
-    @bridge.set({ batch: @batch })
+    >> Host-only identity and edited snapshots are filled at the tape boundary, never sent back to this loop.
+    let @opening = match [
+      @batch.pending => @checkpoint(@batch, @cfg.model, [], null, null, true, null)
+      @batch.disposition == "refused" => @checkpoint(@batch, @cfg.model, [], null, null, false, null)
+      * => null
+    ]
+    @bridge.set({ batch: { ...@batch, "opening"?: @opening } })
     if @batch.disposition == "refused" => done { status: "refused" }
     let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services, null)
     >> Wait for the durable checkpoint even on final answers and tool-free retries.

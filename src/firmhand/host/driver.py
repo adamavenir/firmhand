@@ -262,7 +262,7 @@ class Driver:
             if recovery:
                 # Checkpoint the recovered context before a new prompt can add events to this batch.
                 self.history.open()
-                self.history.checkpoint(recovery, [], restored["items"], restored["account_tag"])
+                self.history.recover(recovery, restored["items"], restored["account_tag"])
                 self.notice("Recovered an unfinished batch. Check for running scripts and file changes.")
             self.host.items = restored["items"]
             self.previous = restored["previous"]
@@ -457,7 +457,7 @@ class Driver:
         if batch["disposition"] == "refused":
             self.host.trace.note(self.host._req, **entry)
             self.host.log(f"classifier refusal on {self.host.cfg['model']}: stopped")
-            self.history.checkpoint(batch, [], self.host.items, self.account_tag(self.history))
+            self.history.record_opening(batch, self.host.items, self.account_tag(self.history))
             raise Stop("the model's safety classifier declined this turn; nothing from that response was kept or run")
         if self.diagnostic:
             self.host.observe("diagnostic", **batch["events"])
@@ -475,8 +475,7 @@ class Driver:
         if batch["pending"]:
             # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
             prefix = self.host.items if self.replace_pending else None
-            self.history.checkpoint(batch, [], prefix, self.account_tag(self.history),
-                                    pending=True, model=self.host.cfg["model"])
+            self.history.record_opening(batch, prefix, self.account_tag(self.history))
             self.host.save_meta()
 
     def status_facts(self):

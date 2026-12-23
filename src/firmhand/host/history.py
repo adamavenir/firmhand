@@ -190,11 +190,38 @@ class History:
             records[-1]["data"]["replace"] = self.redact(items)
         self.record(records)
 
-    def checkpoint(self, batch, notes, replacement, account_tag, *, pending=False, model=None, rollback=None):
+    def record_opening(self, batch, replacement, account_tag):
+        records = batch.pop("opening", None)
+        pending = batch["disposition"] != "refused"
+        if (not isinstance(records, list) or len(records) != (2 if pending else 1)
+                or not all(isinstance(record, dict) for record in records)):
+            raise HistoryError("Missing opening checkpoint")
+        end = records[-1]
+        data = end.get("data")
+        if (end.get("kind") != "event" or end.get("type") != ("firmhand.batch" if pending else "firmhand.context")
+                or not isinstance(data, dict) or data.get("turn") != batch["turn"] or data.get("notes") != []
+                or data.get("usage") != batch["usage"] or data.get("selection") != batch.get("selection")
+                or data.get("account_tag") is not None or "replace" in data or "rollback" in data):
+            raise HistoryError("Invalid opening checkpoint")
+        if pending:
+            reply = records[0]
+            try:
+                output = json.loads(reply.get("message"))
+            except (TypeError, ValueError):
+                raise HistoryError("Invalid pending assistant message") from None
+            if (reply.get("kind") != "assistant" or reply.get("toolUseIds") != batch["calls"]
+                    or data.get("ids") != batch["calls"] or output != batch["reply"]["output"]
+                    or data.get("output_count") != len(output)):
+                raise HistoryError("Invalid pending tool batch")
+        data["account_tag"] = account_tag
         if replacement is not None:
-            replacement = self.redact(replacement)
-        self.write("checkpoint", batch=batch, model=model, notes=notes, replacement=replacement,
-                   account=account_tag, pending=pending, rollback=None if rollback is None else self.redact(rollback))
+            data["replace"] = self.redact(replacement)
+        self.record(records)
+
+    def recover(self, batch, items, account_tag):
+        # Recovery must be durable before the next driver starts or a new user message is recorded.
+        self.write("checkpoint", batch=batch, model=None, notes=[], replacement=self.redact(items),
+                   account=account_tag, pending=False, rollback=None)
 
     def replay(self, script, turn, *, branch=None, title=None, recover=False, timeline=False, on_verified=None):
         checked = self.request("tape:verify", timeout_s=REPLAY_TIMEOUT_S, name="history", host="firmhand",

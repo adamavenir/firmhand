@@ -129,15 +129,17 @@ def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
     writes = []
     tool = run.mlldlive.HostSession.TOOL
     output = [{"type": "reasoning", "summary": []}, {"text": 'café\n"hello"', "extra": None}]
-    batch = {"turn": 3, "usage": {"cost": None}, "calls": ["id"],
+    batch = {"turn": 3, "usage": {"cost": None}, "calls": ["id"], "disposition": "continue",
              "reply": {"status": "incomplete", "output": output}}
     with contextlib.closing(run.History(os.environ["FIRMHAND_MLLD_BIN"], tmp_path)) as history:
         monkeypatch.setattr(history, "record", writes.append)
         history.submit([{"text": "hello", "before": [], "images": []}], "")
-        history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
+        batch["opening"] = history.pure("recording.mld", "checkpoint", batch=batch, model="fallback", notes=[],
+                                        replacement=None, account=None, pending=True, rollback=None)
+        history.record_opening(batch, None, "account")
         history.write("callRecord", call={"call_id": "id"})
         save_result(history, {"call_id": "id"}, "denied", "rejected", {"untrusted": True})
-        history.checkpoint(batch, [], [], "account")
+        history.recover(batch, [], "account")
         save_result(history, {"call_id": "other"}, "ok", "", {})
     user, (assistant, intent), call, failure, end, success = writes
     assert user == [{"kind": "user", "conversation": "main", "text": "hello"}]
@@ -175,6 +177,40 @@ def test_invalid_checkpoint_rolls_back_assistant(launch, tmp_path, monkeypatch, 
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert not any(e["type"] == "assistant_turn" for e in history_events(directory))
     assert "tape:record" in fakes.meta(directory)["finish_summary"]
+
+
+@pytest.mark.parametrize("fault", ["missing", "turn", "ids", "snapshot", "account", "message"])
+def test_malformed_pending_batch_stops_before_dispatch(launch, tmp_path, monkeypatch, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    begin = run.Driver.begin
+    execute = Mock(side_effect=AssertionError("ran without a verified checkpoint"))
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+
+    def corrupt(self, batch):
+        assistant, event = batch["opening"]
+        data = event["data"]
+        assert data["account_tag"] is None and "replace" not in data
+        assert json.loads(assistant["message"]) == batch["reply"]["output"]
+        if fault == "missing":
+            del batch["opening"]
+        elif fault == "turn":
+            data["turn"] += 1
+        elif fault == "ids":
+            data["ids"] = ["other"]
+        elif fault == "snapshot":
+            data["replace"] = []
+        elif fault == "message":
+            assistant["message"] = "[]"
+        else:
+            data["account_tag"] = "other"
+        return begin(self, batch)
+
+    monkeypatch.setattr(run.Driver, "begin", corrupt)
+    assert run.main() == 1 and len(server.requests) == 1
+    execute.assert_not_called()
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    assert not any(e["type"] in ("assistant_turn", "firmhand.batch") for e in history_events(directory))
 
 
 def test_history_failure_before_tool_stops_run(launch, tmp_path, monkeypatch):
@@ -238,7 +274,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["submission", "checkpoint", "commitPlan", "commitPlan"]
+    assert functions == ["submission", "commitPlan", "commitPlan"]
     assert len(returned) == 1 and returned[0]["withheld"] and returned[0]["output"] is None
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
