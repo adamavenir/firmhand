@@ -391,6 +391,10 @@ credentials. The host checks for an account change, reuses an already rotated lo
 a fresh driver with the saved transcript, token totals and retry counters.
 This does not rerun completed tools. There is no automatic compaction.
 
+Each submission, merge, repair and accepted reply carries its own edit transition. Accepting a reply clears
+the rollback buffer, but does not consume a replacement still due on tape. Hosted merge and repair run in the
+uncredentialed history interpreter. Only the repaired context, not the fallback buffer, goes to the live loop.
+
 When a provider rejects a pending transcript edit, mlld can retry with the unedited context, keeping completed
 calls, results and subsequent user input. A checkpoint containing an unconfirmed edit also saves its redacted
 fallback for same-account recovery. Transferring a session never sends that hidden fallback to a different account.

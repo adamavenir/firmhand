@@ -11,7 +11,8 @@ from .support import replay_screen
 def test_edit_transitions_separate_live_acceptance_from_tape_snapshot(agent_mlld, tmp_path):
     with contextlib.closing(run.History(agent_mlld, tmp_path)) as history:
         def step(event, edited=False, pending=False, fallback=False, **facts):
-            return history.edit_transition(event, dict(edited=edited, pending=pending, fallback=fallback), **facts)
+            state = dict(edited=edited, pending=pending, fallback=fallback)
+            return history.pure("edits.mld", "editTransition", event=event, state=state, facts=facts)
 
         merged = step("merge", between=False, transfer=False)
         assert merged == {"edited": True, "pending": False, "rollback": "capture"}
@@ -21,8 +22,10 @@ def test_edit_transitions_separate_live_acceptance_from_tape_snapshot(agent_mlld
         followup = step("submit", edited=True, fallback=True, followup=True)
         assert followup == {**steering, "pending": True, "replace": True}
         accepted = step("accepted", edited=True, pending=True, fallback=True)
-        assert accepted == step("repair", edited=True, fallback=True) == step("restart")
-        assert accepted == {"edited": False, "pending": True, "rollback": "clear"}
+        assert accepted == {"edited": False, "pending": "keep", "rollback": "clear"}
+        repaired = step("repair", edited=True, fallback=True)
+        assert repaired == {"edited": False, "pending": True, "rollback": "clear"}
+        assert step("submit", restart=True) == {**repaired, "replace": False}
         assert step("checkpoint", pending=True) == {"edited": False, "pending": False, "rollback": "keep"}
 
 
@@ -30,28 +33,34 @@ def test_host_keeps_rollback_local_and_rejects_transfer_plan(agent_mlld, tmp_pat
     driver = run.Driver(tmp_path, None)
     with contextlib.closing(driver.host), contextlib.closing(run.History(agent_mlld, tmp_path)) as history:
         driver.history = history
+        monkeypatch.setattr(history, "record", lambda records: None)
         pure = history.pure
+        calls = []
 
         def check(module, function, **args):
-            assert function == "editTransition"
-            assert all(type(v) is bool for key in ("state", "facts") for v in args[key].values())
+            calls.append(function)
+            assert "hidden fallback" not in json.dumps(args)
+            assert all(type(v) is bool for v in args["state"].values())
             return pure(module, function, **args)
 
         monkeypatch.setattr(history, "pure", check)
-        driver.edit_transition("resume", saved=[], transfer=False, convert=False, unfinished=False)
-        driver.host.items = [{"role": "user", "content": "unconfirmed"}]
-        driver.edit_transition("merge", between=True, transfer=False)
-        assert driver.rollback == []
-        prompt = [{"role": "user", "content": "new"}]
-        assert driver.edit_transition("submit", followup=True, additions=prompt)
-        assert driver.rollback == prompt
-        driver.edit_transition("accepted")
+        hidden = [{"role": "user", "content": "hidden fallback"}]
+        driver.rollback = hidden[:]
+        (tmp_path / "transcript.json").write_text('[]')
+        driver.load_transcript_if_edited("between turns")
+        assert driver.rollback == hidden and driver.replace_pending
+        plan = history.submit([{"text": "new", "before": [], "images": []}], "", state=driver.edit_state(),
+                              followup=True)
+        assert driver.apply_edit(plan["edit"], plan["items"])
+        assert driver.rollback == hidden + plan["items"]
+        assert calls == ["mergeEdit", "submission"]
+        accepted = pure("edits.mld", "editTransition", event="accepted", state={}, facts={})
+        driver.apply_edit(history.validate_edit("accepted", accepted), ())
         assert driver.rollback is None and not driver.host.edited_pending and driver.replace_pending
 
         unsafe = {"edited": True, "pending": True, "rollback": "restore"}
-        monkeypatch.setattr(history, "pure", lambda *args, **kwargs: unsafe)
         with pytest.raises(run.HistoryError, match="Cannot transfer"):
-            driver.edit_transition("resume", saved=prompt, transfer=True, convert=True, unfinished=False)
+            driver.apply_edit(unsafe, (), saved=hidden, transfer=True)
         assert driver.rollback is None
 
 
@@ -65,17 +74,19 @@ def test_edit_analysis_matches_legacy_sizes_and_image_views(agent_mlld, tmp_path
     label = {"role": "user", "type": "message", "content": [{"type": "text", "text": "look 🐳"}, new, new]}
     tail = [{"type": "function_call_output", "call_id": "late", "output": "unsaved"}]
     with contextlib.closing(run.History(agent_mlld, tmp_path)) as history:
+        state = dict(edited=False, pending=False, fallback=False)
         for after in ([], before, swapped, [label, before[1]], [*before, {"role": "user", "content": [url]}],
                       [{"role": "user", "content": ["rewritten", new]}],
                       [*before, {"role": "user", "content": ["🐳" * 400, new]}],
                       [*before, {"role": "user", "content": ["🐳" * 401, new]}]):
-            edited, plan = history.merge_edit(before, after, tail, 10000, "mid-turn")
+            edited, plan = history.merge_edit(before, after, tail, 10000, "mid-turn", state=state, transfer=False)
             assert edited == after and plan["items"] == after + tail
             estimate, i0, i1 = run.agent.estimate_tokens(10000, before, after)
             assert (plan["estimate"], plan["images_before"], plan["images_after"]) == (estimate, i0, i1)
             viewed = [run.agent.image_size(value) for value in plan["viewed"]] if plan["viewed"] else None
             assert viewed == run.agent.viewed_images(before, after)
-        _, plan = history.merge_edit(before, swapped, [], 0, "between turns")
+        _, plan = history.merge_edit(before, swapped, [], 0, "between turns", state=state, transfer=True)
+        assert plan["edit"]["rollback"] == "clear"
         assert plan["estimate"] is None and plan["viewed"] is None
 
 

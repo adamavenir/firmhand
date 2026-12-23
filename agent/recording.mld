@@ -30,7 +30,7 @@ exe @submission(messages, prefix, initial, restart, state, followup) = [
   let @journal = for @entry in @entries if !@initial || @entries.length > 1 [
     => { kind: "user", text: @entry.text, images: @entry.images.length }
   ]
-  let @edit = @editTransition("submit", @state, { followup: @followup })
+  let @edit = @editTransition("submit", @state, { followup: @followup, restart: @initial && @restart })
   let @before = @messages[0].before.map(@shellText(@item))
   let @steer = @messages.map(@steered(@shellText(@item.text)))
   let @ack = @followup && !@edit.replace && @before.length ? { before: @before } : {}

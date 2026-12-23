@@ -137,6 +137,14 @@ def reject_request(server, monkeypatch, at, status, error):
 def test_rejected_edit_restores_completed_tool_batch(launch, tmp_path, monkeypatch, status):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+    pure = run.History.pure
+    plans = []
+
+    def record(self, module, function, **args):
+        plans.append(function)
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(run.History, "pure", record)
     marker = "never echo diagnostics"
     detail = ("messages[3].content: unknown variant" if status == 422 else
               "No tool call found for function call output with call_id orphan.")
@@ -152,6 +160,8 @@ def test_rejected_edit_restores_completed_tool_batch(launch, tmp_path, monkeypat
     monkeypatch.setattr(run.Driver, "tool_mlld", edit)
     assert run.main() == 0
     first, bad, fixed = [request["input"] for request in server.requests]
+    assert plans.count("mergeEdit") == plans.count("repairPlan") == 1
+    assert "editTransition" not in plans
     assert bad[0]["call_id"] == "orphan"
     assert fixed[0] == first[0] and "orphan" not in json.dumps(fixed)
     assert calls == [1] and json.dumps(fixed).count("tool ran once") == 1

@@ -24,19 +24,24 @@ exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback) =
     => { ...@prior, notices: [@warning] }
   ]
   let @clean = @redact(@items, @hidden)
-  let @merged = @mergeEdit(@before, @clean, @tail, @tokens, @between)
-  let @facts = { between: @between, transfer: @transfer }
-  let @edit = @editTransition("merge", { fallback: @fallback != null }, @facts)
-  let @rollback = @edit.rollback == "capture" ? @original : @fallback
+  let @state = { pending: false, fallback: @fallback != null }
+  let @merged = @mergeEdit(@before, @clean, @tail, @tokens, @between, @state, @transfer)
+  let @rollback = match @merged.edit.rollback [ "capture" => @original; "clear" => null; * => @fallback ]
   let @notice = { kind: "edit", before: @before.length, after: @items.length, tail: @tail.length }
   => { items: @merged.items, rollback: @rollback, notices: [@notice], changed: true }
 ]
 
-exe @repairEdit(items, prior, reason) = [
+exe @repairPlan(items, rollback, reason) = [
   let @marker = "[harness] an attached image was removed because the API rejected it as invalid image data]"
-  let @fixed = @recoverInput(@items, @prior.rollback, @reason, @marker)
+  let @fixed = @recoverInput(@items, @rollback, @reason, @marker)
   if !@fixed [ => null ]
-  => { ...@prior, items: @redact(@fixed.items, @prior.withheld), rollback: null, pending: true }
+  => { ...@fixed, edit: @editTransition("repair", {}, {}) }
 ]
 
-export { @loadEdit, @redact, @repairEdit }
+exe @repairEdit(items, prior, reason) = [
+  let @fixed = @repairPlan(@items, @prior.rollback, @reason)
+  if !@fixed [ => null ]
+  => { ...@prior, items: @redact(@fixed.items, @prior.withheld), rollback: null, pending: @fixed.edit.pending }
+]
+
+export { @loadEdit, @redact, @repairPlan, @repairEdit }

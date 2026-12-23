@@ -89,11 +89,12 @@ exe @viewed(before, after) = [
 ]
 
 >> An edit replaces only the last saved prefix. Never count the unsaved batch in the edit diagnostics.
-exe @mergeEdit(before, edited, tail, tokens, between) = [
+exe @mergeEdit(before, edited, tail, tokens, between, state, transfer) = [
   let @a = @size(@before)
   let @b = @size(@edited)
   let @view = !@between && @b.images ? @viewed(@before, @edited) : null
   => {
+    edit: @editTransition("merge", @state, { between: @between, transfer: @transfer }),
     items: [...@edited, ...@tail], estimate: @estimate(@tokens, @a, @b),
     images_before: @a.images, images_after: @b.images, viewed: @view
   }
@@ -129,13 +130,15 @@ exe @editTransition(event, state, facts) = [
     => { edited: true, pending: @pending || @facts.between, rollback: @action }
   ]
   if @event == "submit" [
+    if @facts.restart [ => { edited: false, pending: true, rollback: "clear", replace: false } ]
     >> Steering follows a committed snapshot. A follow-up after an edit must replace the live prefix too.
     let @replace = @facts.followup && @edited
     => { edited: @edited, pending: @pending || @replace, rollback: @extend, replace: @replace }
   ]
-  if @event == "accepted" [ => { edited: false, pending: @pending, rollback: "clear" } ]
+  >> A live reply confirms the working prefix without consuming a host-local replacement still due on tape.
+  if @event == "accepted" [ => { edited: false, pending: "keep", rollback: "clear" } ]
   if @event == "checkpoint" [ => { edited: @edited, pending: false, rollback: @extend } ]
-  if @event == "repair" || @event == "restart" [ => { edited: false, pending: true, rollback: "clear" } ]
+  if @event == "repair" [ => { edited: false, pending: true, rollback: "clear" } ]
   bail "Unknown transcript edit transition"
 ]
 

@@ -138,12 +138,12 @@ class History:
             for item in items
         ]
 
-    def edit_transition(self, event, state, **facts):
-        plan = self.pure("edits.mld", "editTransition", event=event, state=state, facts=facts)
-        return self.validate_edit(event, plan)
-
     @staticmethod
     def validate_edit(event, plan):
+        if event == "accepted":
+            if plan != {"edited": False, "pending": "keep", "rollback": "clear"}:
+                raise HistoryError("Invalid transcript acceptance")
+            return plan
         if (not isinstance(plan, dict) or not isinstance(plan.get("edited"), bool)
                 or not isinstance(plan.get("pending"), bool)
                 or plan.get("rollback") not in ("restore", "capture", "extend", "clear", "keep")
@@ -151,13 +151,14 @@ class History:
             raise HistoryError("Invalid transcript edit transition")
         return plan
 
-    def merge_edit(self, before, items, tail, tokens, when):
+    def merge_edit(self, before, items, tail, tokens, when, *, state, transfer):
         edited = self.redact(items)
         plan = self.pure("edits.mld", "mergeEdit", before=self.redact(before), edited=edited, tail=self.redact(tail),
-                         tokens=tokens, between=when == "between turns")
+                         tokens=tokens, between=when == "between turns", state=state, transfer=transfer)
         if (not isinstance(plan, dict) or not isinstance(plan.get("items"), list)
                 or len(plan["items"]) != len(edited) + len(tail)):
             raise HistoryError("Cannot reconcile edited transcript")
+        self.validate_edit("merge", plan.get("edit"))
         return edited, plan
 
     def pair_calls(self, items, text):

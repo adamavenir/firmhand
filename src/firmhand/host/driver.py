@@ -284,13 +284,6 @@ class Driver:
         return {"edited": self.host.edited_pending, "pending": self.replace_pending,
                 "fallback": self.rollback is not None}
 
-    def edit_transition(self, event, *, additions=(), saved=None, **facts):
-        # No edit RPCs on the ordinary path through a submission, model reply and checkpoint.
-        if event in ("submit", "accepted", "checkpoint") and not (self.host.edited_pending or self.replace_pending):
-            return False
-        plan = self.history.edit_transition(event, self.edit_state(), saved=saved is not None, **facts)
-        return self.apply_edit(plan, additions, saved, **facts)
-
     def apply_edit(self, plan, additions, saved=None, **facts):
         action = plan["rollback"]
         # Authorizing the working context never authorizes a hidden fallback, even for a new edit during transfer.
@@ -307,14 +300,16 @@ class Driver:
         elif action == "clear":
             self.rollback = None
         self.host.edited_pending = plan["edited"]
-        self.replace_pending = plan["pending"]
+        if plan["pending"] != "keep":
+            self.replace_pending = plan["pending"]
         return plan.get("replace", False)
 
     def load_transcript_if_edited(self, when, *, transfer=False):
         def merge(before, items, tail, tokens, when):
-            merged = self.history.merge_edit(before, items, tail, tokens, when)
-            self.edit_transition("merge", between=when == "between turns", transfer=transfer)
-            return merged
+            edited, plan = self.history.merge_edit(before, items, tail, tokens, when,
+                                                   state=self.edit_state(), transfer=transfer)
+            self.apply_edit(plan["edit"], (), transfer=transfer)
+            return edited, plan
 
         self.host.load_transcript_if_edited(when, merge=merge)
 
@@ -322,14 +317,14 @@ class Driver:
         turn = self.host.meta["turn"] + 1
         if reason.get("turn") != turn or reason.get("http") not in (None, 400, 422):
             raise Stop("Unexpected context repair from agent.mld")
-        fixed = self.history.pure("transcript.mld", "recoverInput", items=self.host.items,
-                                  rollback=self.rollback, reason=reason, marker=providers.IMAGE_REMOVED)
+        fixed = self.history.pure("session-edits.mld", "repairPlan", items=self.host.items,
+                                  rollback=self.rollback, reason=reason)
         if not fixed:
             return {"turn": turn, "changed": False, "items": []}
         self.check_login()
         kind = fixed["kind"]
         self.host.items = self.history.redact(fixed["items"])
-        self.edit_transition("repair")
+        self.apply_edit(self.history.validate_edit("repair", fixed.get("edit")), ())
         self.host.context_est = None
         self.host.save_transcript(good=False)
         self.host.save_meta()
@@ -446,7 +441,7 @@ class Driver:
 
     def begin(self, batch):
         self.redirects = []
-        self.edit_transition("accepted")
+        self.apply_edit(self.history.validate_edit("accepted", batch.get("accepted")), ())
         turn = self.host.meta["turn"] = batch["turn"]
         entry = batch["entry"]
         self.host.meta.update(batch["usage"]["totals"])
@@ -830,8 +825,6 @@ class Driver:
                 self.history.withheld.update(self.withheld)
                 self.history.open()
                 if self.followup is None:
-                    if self.restart:
-                        self.edit_transition("restart")
                     prefix, first = self.initial
                     self.submit([first], initial=True, prefix=prefix)
                     self.initial = None
