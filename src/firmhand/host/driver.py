@@ -1056,7 +1056,7 @@ def check_mlld(binary):
 
 def project_ready(cwd, tui, store):
     trusted = session.trust(cwd)
-    if trusted or not (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
+    if trusted or not session.has_project_context(cwd):
         return True
     if not tui:
         hint = " Run firmhand interactively here to choose trust." if trusted is None else ""
@@ -1177,9 +1177,19 @@ def run_command(args, binary):
     return run_session(args, link, binary, None)
 
 
+def discover_context(planner, cwd, *, project, mcp_names=None):
+    cwd = cwd.resolve()
+    repo = session.git_root(cwd)
+    home = auth.home().resolve()
+    plan = planner.pure("discovery.mld", "sources", cwd=str(cwd), home=str(home), repo=str(repo or ""),
+                        trusted=project, system=session.system_facts(), mcp=session.mcp_facts(mcp_names))
+    excerpts = list(session.context_excerpts(plan["sources"], repo or cwd, home))
+    return planner.pure("discovery.mld", "firstContext", facts=plan["facts"], excerpts=excerpts)
+
+
 def native_context(binary, cwd, **options):
     with contextlib.closing(History(binary, project())) as planner:
-        return planner.pure("context.mld", "contextBlock", facts=session.context_facts(cwd, **options))
+        return discover_context(planner, cwd, **options)
 
 
 def run_session(args, link, binary, screen):
@@ -1263,7 +1273,7 @@ def run_session(args, link, binary, screen):
             project_ready(cwd, False, link.store)
         directory = session.create(cwd, interactive=False, overrides=link.overrides(binary), fit_reasoning=False)
         text = message.text
-        context = session.context_facts(cwd, project=session.trust(cwd) is True)
+        context = native_context(binary, cwd, project=session.trust(cwd) is True)
         initial = context, Message(text + "\n", message.images, context_before=message.context_before)
         message = None
         if screen:
@@ -1435,9 +1445,9 @@ def live_check(store, preset, model, effort, task):
         link = Connection.select(store, model=model, effort=effort, binary=binary, preset=preset, cwd=work)
         cfg = dict(link.cfg, **link.overrides(binary), workdir=str(work), max_turns=6)
         shutil.copyfile(Path(__file__).resolve().parents[1] / "prompt.md", directory / "prompt.md")
-        prefix = session.context_facts(work, project=False)
         agent.write_json(directory / "config.json", cfg)
         agent.write_json(directory / "session.json", dict(id=directory.name, cwd=str(work)))
+        prefix = native_context(binary, work, project=False)
         run = Driver(directory, link, initial=(prefix, as_message(task)), cwd=work, diagnostic=True)
         run.host.log_to_stderr = False
         run.host.observer = observe

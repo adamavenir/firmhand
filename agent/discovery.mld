@@ -1,3 +1,5 @@
+import { @contextBlock } from "./context.mld"
+
 >> Only the uncredentialed launcher reads settings. Never pass the settings or MCP definitions to the live run.
 exe @servers(settings, available) = [
   let @configured = @settings.mcp_servers
@@ -16,28 +18,42 @@ exe @ancestors(base, cwd) = [
   => [@base, ...@dirs]
 ]
 
+>> Pure plan shared by both launchers. The host supplies the trust decision and bounds each read.
+exe @sources(cwd, home, repo, trusted, system, mcp) = [
+  let @rootDir = @repo ? @repo : @cwd
+  if @home.match(/[\r\n]/) || @cwd.match(/[\r\n]/) || @rootDir.match(/[\r\n]/) [ bail "Invalid context directory" ]
+  if @cwd != @rootDir && !@cwd.startsWith(`${@rootDir}/`) [ bail "Invalid Git root" ]
+  let @dirs = @trusted ? @ancestors(@rootDir, @cwd) : []
+  let @personal = { tag: "user_instructions", base: @home, names: ["AGENTS.md"] }
+  let @instructions = for @dir in @dirs [
+    => { tag: "project_instructions", base: @dir, names: ["AGENTS.md", "CLAUDE.md"] }
+  ]
+  let @roots = @trusted ? [@rootDir, @cwd] : []
+  let @folders = for @dir in @roots.unique() => [`${@dir}/.agents/skills`, `${@dir}/.firmhand/skills`]
+  let @skills = for @dir in [`${@home}/skills`, ...@folders.flat()] [
+    => { tag: "skill", base: @dir, names: ["SKILL.md"] }
+  ]
+  let @git = @repo ? [`git repository: ${@repo}`] : []
+  let @lines = [`cwd: ${@cwd}`, `os: ${@system.os}`, `shell: ${@system.shell} (commands run in bash -lc)`,
+                `date: ${@system.date}`, ...@git]
+  let @facts = { trusted: @trusted, environment: @lines.join("\n"), mcp: @mcp }
+  => { sources: [@personal, ...@instructions, ...@skills], facts: @facts }
+]
+
 exe @discovery(cwd, env) = [
   let @home = @env.MLLD_FIRMHAND_HOME
   let @repo = @env.MLLD_FIRMHAND_REPO
   let @rootDir = @repo ? @repo : @cwd
-  if @home.match(/[\r\n]/) || @cwd.match(/[\r\n]/) || @rootDir.match(/[\r\n]/) [ bail "Invalid context directory" ]
-  if @cwd != @rootDir && !@cwd.startsWith(`${@rootDir}/`) [ bail "Invalid Git root" ]
   let @config = `${@home}/config.json`
   let @settings = @fileExists(@config) ? <@config> : {}
   if !@settings.isObject() [ bail "Firmhand config.json must hold an object" ]
   let @projects = @settings.projects
   let @trusted = @projects.isObject() && @projects[@rootDir] == "trusted"
-  let @dirs = @trusted ? @ancestors(@rootDir, @cwd) : []
-  let @instructions = for @dir in @dirs => `project_instructions ${@dir}`
-  let @roots = @trusted ? [@rootDir, @cwd] : []
-  let @skills = for @dir in @roots.unique() => [`skill ${@dir}/.agents/skills`, `skill ${@dir}/.firmhand/skills`]
-  let @paths = [`user_instructions ${@home}`, ...@instructions, `skill ${@home}/skills`, ...@skills.flat()]
-  let @git = @repo ? [`git repository: ${@repo}`] : []
-  let @lines = [`cwd: ${@cwd}`, `os: ${@env.MLLD_FIRMHAND_OS}`,
-                `shell: ${@env.MLLD_FIRMHAND_SHELL} (commands run in bash -lc)`,
-                `date: ${@env.MLLD_FIRMHAND_TODAY}`, ...@git]
+  let @system = { os: @env.MLLD_FIRMHAND_OS, shell: @env.MLLD_FIRMHAND_SHELL, date: @env.MLLD_FIRMHAND_TODAY }
   let @mcp = @servers(@settings, @env.MLLD_FIRMHAND_MCP == "yes")
-  => { paths: @paths, facts: { trusted: @trusted, environment: @lines.join("\n"), mcp: @mcp } }
+  let @plan = @sources(@cwd, @home, @repo, @trusted, @system, @mcp)
+  let @paths = for @s in @plan.sources => `${@s.tag} ${@s.names.join(":")} ${@s.base}`
+  => { paths: @paths, facts: @plan.facts }
 ]
 
 >> Match the hosted subset, including folded descriptions that mx.fm does not yet parse.
@@ -75,22 +91,32 @@ exe @skill(path, text) = [
        disabled: @meta["disable-model-invocation"] ?? "" }
 ]
 
-exe @contextFacts(tmp) = [
-  let @facts = <@tmp/facts.json>
-  let @index = <@tmp/index.txt>
-  let @lines = @index.mx.text.split("\n").filter(@item.length)
-  let @rows = for @line in @lines [
-    let @space = @line.indexOf(" ")
-    let @tag = @line.slice(0, @space)
-    let @path = @line.slice(@space + 1)
-    let @file = `${@tmp}/${@mx.for.index}.txt`
-    let @loaded = <@file>
-    let @text = @loaded.mx.text.replaceAll(/\r\n?/g, "\n")
+>> Return only the metadata and visible excerpts, never a raw skill body.
+exe @assemble(facts, excerpts) = [
+  let @rows = for @row in @excerpts [
+    let @text = @row.text.replaceAll(/\r\n?/g, "\n")
     let @cut = @excerpt(@text, 40000)
-    let @entry = @tag == "skill" ? @skill(@path, @text) : { tag: @tag, path: @path, ...@cut }
+    let @entry = @row.tag == "skill" ? @skill(@row.path, @text) : { tag: @row.tag, path: @row.path, ...@cut }
     => @entry
   ]
   => { ...@facts, files: @rows.filter(@item.tag), skills: @rows.filter(!@item.tag) }
 ]
 
-export { @discovery, @contextFacts }
+exe @contextFacts(tmp) = [
+  let @facts = <@tmp/facts.json>
+  let @index = <@tmp/index.txt>
+  let @lines = @index.mx.text.split("\n").filter(@item.length)
+  let @excerpts = for @line in @lines [
+    let @space = @line.indexOf(" ")
+    let @tag = @line.slice(0, @space)
+    let @path = @line.slice(@space + 1)
+    let @file = `${@tmp}/${@mx.for.index}.txt`
+    let @loaded = <@file>
+    => { tag: @tag, path: @path, text: @loaded.mx.text }
+  ]
+  => @assemble(@facts, @excerpts)
+]
+
+exe @firstContext(facts, excerpts) = @contextBlock(@assemble(@facts, @excerpts))
+
+export { @discovery, @contextFacts, @sources, @firstContext }

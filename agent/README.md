@@ -465,8 +465,9 @@ working directory and model authorship. No Python host is involved. The mlld loo
 dispatches validated calls in order through the harness and runs each script in a fresh `@mlld/run` child.
 `direct.mld` withholds protected output, clips long results and returns ordered results to the provider.
 
-New sessions use the hosted first-message format. The launcher supplies environment facts and bounded file
-reads to `discovery.mld`. It reads trust from `$FIRMHAND_HOME/config.json` (default `~/.firmhand/config.json`),
+Both launchers use `discovery.mld` to select sources, build the environment, parse skill metadata and limit
+excerpts. The host supplies OS facts and bounded file reads. Standalone reads trust from
+`$FIRMHAND_HOME/config.json` (default `~/.firmhand/config.json`),
 not the provider configuration. Personal `AGENTS.md` and skills apply even in an unknown or untrusted folder.
 Only an explicit `trusted` entry under `projects` for the Git root (or working directory outside Git) enables:
 
@@ -474,8 +475,11 @@ Only an explicit `trusted` entry under `projects` for the Git root (or working d
 - `.agents/skills` and `.firmhand/skills` at the root and working directory. Only metadata is listed. A later
   manual-only override hides an earlier skill of the same name.
 
-Discovery skips symlinked files and directories. When `firmhand` is on PATH, the context lists configured MCP
-server names, not commands or connection details. Resume reuses saved context instead of discovering it again.
+Discovery follows symlinks inside the trusted project root and preserves the requested paths in the prompt.
+Personal skill links must stay under `$FIRMHAND_HOME/skills`. Personal instruction links must resolve to Markdown
+under `$FIRMHAND_HOME`, excluding sessions, workspaces and worktrees. An out-of-bounds `AGENTS.md` does not
+prevent the safe `CLAUDE.md` fallback. Resume reuses the saved context instead of discovering it again.
+When `firmhand` is on PATH, standalone lists configured MCP server names, not commands or connection details.
 
 The launcher automatically saves each conversation under `$FIRMHAND_HOME/sessions` (default
 `~/.firmhand/sessions`). It prints the session ID on stderr and includes `session` in the JSON reply.

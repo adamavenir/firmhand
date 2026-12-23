@@ -585,7 +585,7 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
                                       overrides={k: v for k, v in overrides.items() if k not in bound})
     else:
         trusted = session.trust(cwd) is True
-        if not trusted and (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
+        if not trusted and session.has_project_context(cwd):
             # Nobody is asked here, so without this line the project's instructions would just quietly be missing.
             print(UNTRUSTED_HEADLESS, file=sys.stderr)
         d = session.create(cwd, interactive=False, overrides=overrides)

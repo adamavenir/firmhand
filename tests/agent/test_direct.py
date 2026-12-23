@@ -504,7 +504,7 @@ def skill(root, folder, name, description, disabled=""):
 
 
 @pytest.mark.parametrize("trust", ["trusted", "untrusted", None])
-def test_standalone_context(standalone, tmp_path, monkeypatch, trust):
+def test_standalone_context(standalone, tmp_path, monkeypatch, trust, agent_mlld):
     server, invoke = standalone
     home = tmp_path / "personal settings"
     repo = Path.cwd()
@@ -536,6 +536,7 @@ def test_standalone_context(standalone, tmp_path, monkeypatch, trust):
     reply = invoke([fakes.say("Read")], environment=env, project_instructions=True, projects={str(repo): "trusted"})
     actual = server.requests[0]["input"][0]["content"][0]["text"]
     assert actual == expected
+    assert run.native_context(agent_mlld, work, project=trusted) + "Test native input\n" == actual
     assert ("Outer rules" in actual) == trusted and ("personal skill" in actual) != trusted
     assert "Never include" not in actual and "disabled override" not in actual
     folder = home / "sessions" / reply["session"]
@@ -554,7 +555,7 @@ def test_standalone_context(standalone, tmp_path, monkeypatch, trust):
         assert follow[0]["content"][0]["text"] == expected and str(follow).count("<context>") == 1
 
 
-def test_standalone_context_boundaries(standalone, tmp_path):
+def test_standalone_context_boundaries(standalone, tmp_path, agent_mlld, monkeypatch):
     server, invoke = standalone
     repo = Path.cwd()
     subprocess.run(["git", "init", "-q"], check=True)
@@ -569,10 +570,103 @@ def test_standalone_context_boundaries(standalone, tmp_path):
     (repo / ".agents" / "skills" / "escape" / "SKILL.md").symlink_to(outside)
     skill(tmp_path, "hidden", "linked", "hidden description")
     (repo / ".firmhand").symlink_to(tmp_path, target_is_directory=True)
-    invoke([fakes.say("Safe")])
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    invoke([fakes.say("Safe")], environment={"SHELL": "/bin/sh"})
     actual = server.requests[0]["input"][0]["content"][0]["text"]
+    assert run.native_context(agent_mlld, repo, project=True) + "Test native input\n" == actual
     assert "outside metadata" not in actual and "private content" not in actual and "hidden description" not in actual
     assert "skip the tail" not in actual and "[truncated; full file:" in actual and actual.count("🎈") == 40000
+
+
+def test_shared_context_links(standalone, tmp_path, monkeypatch):
+    server, invoke = standalone
+    repo = Path.cwd()
+    subprocess.run(["git", "init", "-q"], check=True)
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    settings = dict(projects={str(repo): "trusted"}, provider="openai-responses", auth="none",
+                    api_base=server.url, model="local", unrelated="private settings")
+    (home / "config.json").write_text(json.dumps(settings))
+    (home / "style.md").write_text("Personal style")
+    (home / "AGENTS.md").symlink_to("style.md")
+    skill(home, "personal", "local", "personal link")
+    path = home / "skills/personal/SKILL.md"
+    path.rename(path.with_name("body.md"))
+    path.symlink_to("body.md")
+    (home / "skills/escape").mkdir()
+    (home / "skills/escape/SKILL.md").symlink_to(home / "config.json")
+    (repo / "rules.md").write_text("From git root")
+    skill(repo, "tool", "", "project link")
+    (repo / ".agents").mkdir()
+    (repo / ".agents/skills").symlink_to("../skills", target_is_directory=True)
+    sibling = repo.with_name(repo.name + "-outside")
+    sibling.mkdir()
+    (sibling / "rules.md").write_text("External rule")
+    skill(sibling, "outside", "", "external skill")
+    (repo / "AGENTS.md").symlink_to(sibling / "rules.md")
+    (repo / "CLAUDE.md").write_text("Safe fallback")
+    (repo / "skills/outside").symlink_to(sibling / "skills/outside", target_is_directory=True)
+    (repo / "skills/newline").mkdir()
+    (repo / "target\n").write_text("---\ndescription: correct target\n---\n")
+    (repo / "target").symlink_to(sibling / "skills/outside/SKILL.md")
+    (repo / "skills/newline/SKILL.md").symlink_to("../../target\n")
+    work = repo / "sub"
+    work.mkdir()
+    (work / "AGENTS.md").symlink_to("../rules.md")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    expected = run.session.context_block(work)
+    assert "External rule" not in expected and "external skill" not in expected and "escape" not in expected
+    assert "Safe fallback" in expected and "From git root" in expected and "Personal style" in expected
+    assert "personal link" in expected and "project link" in expected and "Never include" not in expected
+    assert "correct target" in expected
+    assert str(work / "AGENTS.md") in expected and str(repo / ".agents/skills/tool/SKILL.md") in expected
+    monkeypatch.setattr(run.session, "front_matter", lambda *_: pytest.fail("Python parsed the agent's skills"))
+    invoke([fakes.say("Standalone")], environment={"SHELL": "/bin/sh"})
+    server.script.append([fakes.say("Hosted")])
+    assert run.main(["-p", "Test native input"]) == 0
+    for req in server.requests:
+        assert req["input"][0]["content"][0]["text"] == expected + "Test native input\n"
+    assert len(server.requests) == 2
+    for f in (home / "sessions").rglob("*"):
+        if f.is_file():
+            assert b"Never include skill bodies" not in f.read_bytes()
+
+
+def test_shared_context_private_links(standalone, tmp_path, agent_mlld):
+    server, invoke = standalone
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps({"unrelated": "never show this"}))
+    (home / "AGENTS.md").symlink_to("config.json")
+    skill(tmp_path, "hidden", "outside", "not personal")
+    (home / "skills").symlink_to(tmp_path / "skills", target_is_directory=True)
+    invoke([fakes.say("Standalone")])
+    hosted = run.native_context(agent_mlld, Path.cwd(), project=False)
+    for text in [hosted, server.requests[0]["input"][0]["content"][0]["text"]]:
+        assert "<user_instructions" not in text and "<skills>" not in text
+        assert "never show this" not in text and "not personal" not in text
+
+
+def test_context_worktree_under_home(standalone, tmp_path, agent_mlld, monkeypatch):
+    server, invoke = standalone
+    home = tmp_path / ".firmhand"
+    work = home / "worktrees/repo/branch"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    subprocess.run(["git", "init", "-q"], check=True)
+    (home / "config.json").write_text(json.dumps(dict(projects={str(work): "trusted"})))
+    (work / "project.md").write_text("Branch instructions")
+    (work / "AGENTS.md").symlink_to("project.md")
+    (home / "AGENTS.md").symlink_to(work / "project.md")
+    skill(work / ".agents", "here", "local", "branch skill")
+    skill(work.parent / "other", "there", "sibling", "sibling skill")
+    (work / ".firmhand").symlink_to("../other", target_is_directory=True)
+    invoke([fakes.say("Worktree")])
+    hosted = run.native_context(agent_mlld, work, project=True)
+    for text in [hosted, server.requests[0]["input"][0]["content"][0]["text"]]:
+        assert "Branch instructions" in text and "branch skill" in text
+        assert "<user_instructions" not in text and "sibling skill" not in text
 
 
 def test_standalone_context_without_git(standalone, tmp_path):

@@ -84,6 +84,24 @@ def test_project_trust_precedes_first_prompt(launch, tmp_path, trusted, capsys):
         assert ("project-notice" in body) == ("project-skill" in body) == include
 
 
+def test_untrusted_preflight_does_not_read_skill(launch, monkeypatch, capsys):
+    server, _ = launch
+    server.script = [[fakes.say("Received.")]]
+    skill = Path.cwd() / ".agents/skills/new/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\ndescription: not approved\n---\n")
+    original = Path.open
+
+    def checked(path, *args, **kwargs):
+        assert path != skill, "opened an untrusted skill"
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", checked)
+    assert run.main() == 0
+    assert "not trusted" in capsys.readouterr().err
+    assert "not approved" not in json.dumps(server.requests[0]["input"])
+
+
 def test_cancel_project_trust_before_session(launch, tmp_path):
     server, _ = launch
     Path("CLAUDE.md").write_text("project instructions")

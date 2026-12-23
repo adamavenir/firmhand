@@ -952,26 +952,78 @@ def set_trust(cwd: Path, trusted: bool) -> None:
         write_settings(data)
 
 
+def context_target(path: Path, boundary: Path, tag: str, home: Path) -> Path | None:
+    """Keep the logical path for the prompt but open only a checked, physical target."""
+    if "\n" in str(path) or "\r" in str(path):
+        return None
+    try:
+        target = path.resolve(strict=True)
+    except (OSError, RuntimeError):  # Includes symlink cycles on Python < 3.13.
+        return None
+    if not target.is_relative_to(boundary):
+        return None
+    # Like discover.sh, don't treat the settings directory as a general source of instructions.
+    if target.is_relative_to(home / "sessions"):
+        return None
+    if tag == "user_instructions":
+        if not target.name.endswith(".md") or target.relative_to(home).parts[0] in ("worktrees", "workspaces"):
+            return None
+    elif home not in boundary.parents and target.is_relative_to(home):
+        # A trusted worktree can be inside Firmhand home, but a containing checkout doesn't own the home.
+        return None
+    return target
+
+
+def context_files(tag: str, base: Path, names: list[str] | tuple[str, ...], root: Path,
+                  home: Path) -> Iterator[tuple[Path, Path]]:
+    """Yield (display path, read path) pairs without opening any files during trust preflight."""
+    if tag == "skill":
+        boundary = base if base == home / "skills" else root
+        folder = context_target(base, boundary, tag, home)
+        if not folder or not folder.is_dir():
+            return
+        paths = sorted(base.glob(f"*/{names[0]}"))
+    else:
+        boundary = home if tag == "user_instructions" else root
+        paths = [base / name for name in names]
+    for path in paths:
+        target = context_target(path, boundary, tag, home)
+        if target and target.is_file():
+            yield path, target
+            if tag != "skill":
+                return
+
+
+def context_excerpts(sources: list[dict], root: Path, home: Path) -> Iterator[dict[str, str]]:
+    for source in sources:
+        tag = source["tag"]
+        for path, target in context_files(tag, Path(source["base"]), source["names"], root, home):
+            with target.open("rb") as f:
+                data = f.read(32004 if tag == "skill" else 160004)
+            yield dict(tag=tag, path=str(path), text=data.decode("utf-8", errors="ignore"))
+
+
 def project_files(cwd: Path) -> list[Path]:
     """AGENTS.md (or CLAUDE.md) from the repository root down to cwd, outermost first."""
     cwd = cwd.resolve()
     root = git_root(cwd) or cwd
+    home = auth.home().resolve()
     dirs = [cwd] + [p for p in cwd.parents if root == p or root in p.parents]
-    found = []
-    for d in reversed(dirs):
-        for name in PROJECT_FILES:
-            if (d / name).is_file():
-                found.append(d / name)
-                break
-    return found
+    return [path for base in reversed(dirs)
+            for path, _ in context_files("project_instructions", base, PROJECT_FILES, root, home)]
 
 
-def environment(cwd: Path) -> str:
+def system_facts() -> dict[str, str]:
     system = platform.system()
     os_name = f"macOS {platform.mac_ver()[0]}" if system == "Darwin" else f"{system} {platform.release()}"
     shell = Path(os.environ.get("SHELL") or "sh").name
-    lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in bash -lc)",
-             f"date: {time.strftime('%Y-%m-%d')}"]
+    return dict(os=f"{os_name} ({platform.machine()})", shell=shell, date=time.strftime('%Y-%m-%d'))
+
+
+def environment(cwd: Path) -> str:
+    facts = system_facts()
+    lines = [f"cwd: {cwd}", f"os: {facts['os']}", f"shell: {facts['shell']} (commands run in bash -lc)",
+             f"date: {facts['date']}"]
     root = git_root(cwd)
     if root:
         lines.append(f"git repository: {root}")
@@ -980,8 +1032,8 @@ def environment(cwd: Path) -> str:
 
 def user_file() -> Path | None:
     """The person's own instructions for every session: AGENTS.md in $FIRMHAND_HOME."""
-    f = auth.home() / "AGENTS.md"
-    return f if f.is_file() else None
+    home = auth.home().resolve()
+    return next((p for p, _ in context_files("user_instructions", home, PROJECT_FILES[:1], home, home)), None)
 
 
 def front_matter(text: str) -> dict[str, str]:
@@ -1008,27 +1060,47 @@ def front_matter(text: str) -> dict[str, str]:
 
 def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
     """Where skills are looked for: the person's own, then (in a folder they trust) the repository's and cwd's."""
-    dirs = [auth.home() / "skills"]
+    dirs = [auth.home().resolve() / "skills"]
     if project:
         cwd = cwd.resolve()
-        for base in dict.fromkeys([git_root(cwd) or cwd, cwd]):
-            dirs += [base / ".agents" / "skills", base / ".firmhand" / "skills"]
+        dirs.extend(project_skill_dirs(git_root(cwd) or cwd, cwd))
     return dirs
 
 
+def project_skill_dirs(root: Path, cwd: Path) -> Iterator[Path]:
+    for base in dict.fromkeys([root, cwd]):
+        yield base / ".agents" / "skills"
+        yield base / ".firmhand" / "skills"
+
+
+def skill_files(cwd: Path, project: bool, *, personal=True) -> Iterator[tuple[Path, Path]]:
+    home = auth.home().resolve()
+    if personal:
+        yield from context_files("skill", home / "skills", ["SKILL.md"], home, home)
+    if project:
+        cwd = cwd.resolve()
+        root = git_root(cwd) or cwd
+        for base in project_skill_dirs(root, cwd):
+            yield from context_files("skill", base, ["SKILL.md"], root, home)
+
+
+def has_project_context(cwd: Path) -> bool:
+    return bool(project_files(cwd) or next(skill_files(cwd, True, personal=False), None))
+
+
 def skill_entries(cwd: Path, project: bool) -> list[dict[str, str]]:
-    """Only pass metadata from approved roots, never skill bodies, into the agent."""
+    """Metadata for slash commands and the legacy interface."""
     entries = []
-    for root in skill_dirs(cwd, project):
-        for f in sorted(root.glob("*/SKILL.md")) if root.is_dir() else []:
-            try:
-                meta = front_matter(f.read_text(encoding="utf-8", errors="replace")[:8000])
-            except OSError:
-                continue
-            name = meta.get("name") or f.parent.name
-            description = " ".join((meta.get("description") or "").split())[:500]
-            entries.append(dict(name=name, description=description, path=str(f),
-                                disabled=meta.get("disable-model-invocation", "")))
+    for f, target in skill_files(cwd, project):
+        try:
+            with target.open(encoding="utf-8", errors="replace") as stream:
+                meta = front_matter(stream.read(8000))
+        except OSError:
+            continue
+        name = meta.get("name") or f.parent.name
+        description = " ".join((meta.get("description") or "").split())[:500]
+        entries.append(dict(name=name, description=description, path=str(f),
+                            disabled=meta.get("disable-model-invocation", "")))
     return entries
 
 
@@ -1054,37 +1126,32 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
     folder the person does not trust, whose AGENTS.md and skills are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
-    from firmhand import mcp
-    facts = context_facts(cwd, max_chars, project, mcp_names, for_agent=False)
-    parts = [f"<environment>\n{facts['environment']}\n</environment>"]
-    for entry in facts["files"]:
-        tag, f, text = entry["tag"], entry["path"], entry["text"]
-        if entry["truncated"]:
+    servers = mcp_facts(mcp_names)
+    parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
+    mine = user_file()
+    for f, tag in ([(mine, "user_instructions")] if mine else []) + [
+            (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
+        with f.open(encoding="utf-8", errors="replace") as stream:
+            text = stream.read(max_chars + 1)
+        if len(text) > max_chars:
+            text = text[:max_chars]
             text += f"\n…[truncated; full file: {f}]"
         parts.append(f'<{tag} path="{f}">\n{text.strip()}\n</{tag}>')
-    listed = [s for s in facts["skills"] if s["model_invocation"]]
+    listed = [s for s in skills(cwd, project) if s["model_invocation"]]
     if listed:
         rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "
                      f"file when your task matches its description.\n{rows}\n</skills>")
-    if facts["mcp"]:
-        parts.append(mcp.note(**facts["mcp"]))
+    if servers:
+        from firmhand import mcp
+        parts.append(mcp.note(**servers))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"
 
 
-def context_facts(cwd: Path, max_chars: int = 40000, project: bool = True,
-                  mcp_names: list[str] | None = None, *, for_agent: bool = True) -> dict[str, Any]:
-    files = []
-    mine = user_file()
-    for f, tag in ([(mine, "user_instructions")] if mine else []) + [
-            (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
-        text = f.read_text(encoding="utf-8", errors="replace")
-        files.append(dict(tag=tag, path=str(f), text=text[:max_chars], truncated=len(text) > max_chars))
-    listed = skill_entries(cwd, project) if for_agent else skills(cwd, project)
+def mcp_facts(mcp_names: list[str] | None):
     from firmhand import mcp
     names = list(mcp.servers(load_settings())) if mcp_names is None else mcp_names
-    return dict(environment=environment(cwd), files=files, skills=listed,
-                mcp=dict(names=names, command=own_command() + " mcp") if names else None)
+    return dict(names=names, command=own_command() + " mcp") if names else None
 
 
 def own_command() -> str:

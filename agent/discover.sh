@@ -16,29 +16,54 @@ export MLLD_FIRMHAND_REPO="$repo" MLLD_FIRMHAND_TODAY="$(date +%Y-%m-%d)" MLLD_F
 stage=$tmp/context
 plan --discover > "$stage/roots"
 
+project=${repo:-$workspace}
+cr=$(printf '\r')
+# The settings directory itself also holds credentials and session history. Only personal Markdown
+# instructions and the personal skills subtree are context sources, even inside a trusted checkout.
+approved() {
+    # Command substitution would otherwise strip trailing newlines from the resolved filename.
+    resolved=$(realpath "$1" 2>/dev/null && printf .) || return 1
+    target=${resolved%"$newline".}
+    case $target in "$boundary"|"$boundary"/*) ;; *) return 1 ;; esac
+    case $target in "$home"/sessions|"$home"/sessions/*) return 1 ;; esac
+    if [ "$tag" = user_instructions ]; then
+        case $target in "$home"/worktrees/*|"$home"/workspaces/*) return 1 ;; *.md) ;; *) return 1 ;; esac
+    else
+        # Worktrees are often rooted under Firmhand home, but can't reach outside their own boundary.
+        case $boundary in "$home"/*) return 0 ;; esac
+        case $target in "$home"|"$home"/*) return 1 ;; esac
+    fi
+}
+
 # Check the resolved file before reading, including intermediate skill directories. Never open a pipe or
 # interpret the requested path as a glob in mlld. Bound the copy even for four-byte UTF-8 and CRLF text.
 index=0
 copy_context() {
-    [ -f "$1" ] && [ "$(realpath "$1")" = "$1" ] || return 0
-    case $1 in *"$newline"*) return 0 ;; esac
-    head -c "$2" < "$1" > "$stage/excerpt"
+    case $1 in *"$newline"*|*"$cr"*) return 1 ;; esac
+    [ -f "$1" ] && approved "$1" && [ -f "$target" ] || return 1
+    head -c "$2" < "$target" > "$stage/excerpt" || return 1
     # The byte ceiling may leave a partial UTF-8 character after the last character we need.
-    iconv -c -f UTF-8 -t UTF-8 < "$stage/excerpt" > "$stage/$index.txt" 2>/dev/null || [ -s "$stage/$index.txt" ]
+    iconv -c -f UTF-8 -t UTF-8 < "$stage/excerpt" > "$stage/$index.txt" 2>/dev/null ||
+        [ -s "$stage/$index.txt" ] || return 1
     printf '%s %s\n' "$tag" "$1"
     index=$((index + 1))
 }
 while IFS= read -r entry || [ -n "$entry" ]; do
     tag=${entry%% *}
-    base=${entry#* }
+    rest=${entry#* }
+    names=${rest%% *}
+    base=${rest#* }
+    boundary=$project
     case $tag in
         skill)
-            [ -d "$base" ] && [ "$(realpath "$base")" = "$base" ] || continue
-            for path in "$base"/*/SKILL.md; do copy_context "$path" 32004; done ;;
-        user_instructions) copy_context "$base/AGENTS.md" 160004 ;;
-        project_instructions)
-            if [ -f "$base/AGENTS.md" ]; then copy_context "$base/AGENTS.md" 160004
-            else copy_context "$base/CLAUDE.md" 160004; fi ;;
+            if [ "$base" = "$home/skills" ]; then boundary=$base; fi
+            [ -d "$base" ] && approved "$base" || continue
+            for path in "$base"/*/"$names"; do copy_context "$path" 32004 || :; done ;;
+        user_instructions|project_instructions)
+            if [ "$tag" = user_instructions ]; then boundary=$home; fi
+            if ! copy_context "$base/${names%%:*}" 160004 && [ "$names" != "${names#*:}" ]; then
+                copy_context "$base/${names#*:}" 160004 || :
+            fi ;;
         *) echo 'Invalid context source' >&2; exit 1 ;;
     esac
 done < "$stage/roots" > "$stage/index.txt"
