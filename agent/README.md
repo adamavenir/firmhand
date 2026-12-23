@@ -234,9 +234,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   disposable SDK session and withholds filtered output and private event fields before returning the chunks.
 - `providers/openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls.
-- `providers/sse.mld` handles incremental events for ChatGPT subscriptions, Responses and Chat Completions
-  with `@http.stream` (tested on mlld `bc9aea9901`). Chat Completions reads through `[DONE]` or clean EOF
-  for trailing usage. Tool calls require a finish reason. The TUI shows live activity and an approximate token count.
+- `providers/sse.mld` handles incremental events for ChatGPT subscriptions, Responses, Chat Completions and
+  Anthropic Messages with `@http.stream` (tested on mlld `bc9aea9901`). Chat reads through `[DONE]` or clean EOF
+  for trailing usage. Messages assembles signed thinking, text and tool input one block at a time. It requires
+  a stop reason and `message_stop` before dispatch. The TUI shows live activity and an approximate token count.
   Only phases and character counts cross the bridge before acceptance: the terminal never prints provisional
   text or arguments, because a late refusal discards the whole reply. `stream_idle_timeout_ms` defaults to
   300000. The 5 MiB response cap still applies. Older interpreters without `@http.stream` and connections
@@ -397,8 +398,8 @@ workspace runner can be a fake, but the loop itself needs the real interpreter.
 The turn loop issues ordered stage, stream, accept, tool and commit operations. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
 partial answers and cancellation working without sending credentials, raw streams or image bytes through the receipt
-channel. These clients still use the Python stream reader; native Responses and Chat Completions streaming applies
-to the terminal and direct agent, not to this loop.
+channel. These clients still use the Python stream reader; native HTTP streaming applies to the terminal and direct
+agent, not to this loop.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.

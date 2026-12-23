@@ -1,4 +1,4 @@
-import { @event } from "./sse.mld"
+import { @event, @readBlock, @progress } from "./sse.mld"
 import { @failure, @deployment, @inputText } from "./openai.mld"
 import { @mlldTool } from "../tools.mld"
 
@@ -112,30 +112,6 @@ exe @anthropicBody(cfg, items) = [
   }
 ]
 
-exe @readBlock(start, events) = [
-  let @block = @start.content_block
-  let @parts = @events.filter(@item.slot == @start.slot && @item.index > @start.index)
-  let @end = @parts.find(@item.type == "content_block_stop")
-  if !@end [ => null ]
-  let @deltas = @parts.filter(@item.index < @end.index && @item.type == "content_block_delta").map(@item.delta)
-  if @block.type == "tool_use" [
-    let @raw = @deltas.map(@item.partial_json ?? "").join("")
-    if !@raw [ => @block ]
-    let @parsed = try @raw | @parse.strict
-    if !@parsed.ok || !@parsed.value.isObject() [ => null ]
-    => { ...@block, input: @parsed.value }
-  ]
-  if @block.type == "thinking" [
-    let @text = `${@block.thinking ?? ""}${@deltas.map(@item.thinking ?? "").join("")}`
-    let @signature = `${@block.signature ?? ""}${@deltas.map(@item.signature ?? "").join("")}`
-    => { type: "thinking", thinking: @text, signature: @signature }
-  ]
-  if @block.type == "text" [
-    => { ...@block, text: `${@block.text ?? ""}${@deltas.map(@item.text ?? "").join("")}` }
-  ]
-  => @block
-]
-
 exe @outputItem(block) = [
   if @block.type == "tool_use" [
     let @args = @block.input | @pretty
@@ -168,20 +144,104 @@ exe @message(data) = [
   }
 ]
 
-exe @assembleAnthropic(body) = [
-  if @body.isObject() [ => @message(@body) ]
-  let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
-  let @frames = for @block in @blocks => @event(@block, @mx.for.index)
-  let @done = @frames.find(@item.type == "message_stop" || @item.type == "error")
-  if !@done [ => { status: "interrupted" } ]
-  if @done.type == "error" [ => @failure(@done, null, null) ]
-  let @events = @frames.filter(@item && @item.index < @done.index)
-  let @start = @events.find(@item.type == "message_start").message
-  let @delta = @events.find(@item.type == "message_delta" && @item.delta.stop_reason)
-  if !@start || !@delta [ => { status: "interrupted" } ]
-  let @content = for @frame in @events if @frame.type == "content_block_start" => @readBlock(@frame, @events)
-  let @usage = { ...@start.usage, ...@delta.usage }
-  => @message({ ...@start, ...@delta.delta, content: @content, usage: @usage })
+exe @extendBlock(state, delta, live) = [
+  let @block = @state.block
+  if @delta.type == "signature_delta" [
+    if @block.type != "thinking" || !@delta.signature.isString() [ => null ]
+    let @signature = `${@block.signature ?? ""}${@delta.signature}`
+    => { ...@state, block: { ...@block, signature: @signature } }
+  ]
+  let @field = match @delta.type [
+    "thinking_delta" => "thinking"
+    "text_delta" => "text"
+    "input_json_delta" => "partial_json"
+    * => null
+  ]
+  >> Anthropic may add new delta types. Never skip a damaged fragment of a local tool call.
+  if !@field [ => @block.type == "tool_use" ? null : @state ]
+  let @piece = @delta[@field]
+  if !@piece.isString() [ => null ]
+  let @phase = @field == "thinking" ? "thinking" : "writing"
+  let @meter = @live ? @progress(@phase, @piece.length, @state.meter) : null
+  if @field == "partial_json" [
+    if @block.type != "tool_use" [ => @state ]
+    => { ...@state, raw: `${@state.raw}${@piece}`, meter: @meter }
+  ]
+  if @block.type != @field [ => null ]
+  let @value = `${@block[@field] ?? ""}${@piece}`
+  => { ...@state, block: { ...@block, [@field]: @value }, meter: @meter }
 ]
 
-export { @assembleAnthropic, @anthropicBody }
+exe @finishBlock(block, raw) = [
+  if @block.type != "tool_use" || !@raw [ => @block ]
+  let @parsed = try @raw | @parse.strict
+  if !@parsed.ok || !@parsed.value.isObject() [ => null ]
+  => { ...@block, input: @parsed.value }
+]
+
+>> Messages streams have one open block at a time. A mismatched index must not splice two calls together.
+exe @advance(state, frame, live) = [
+  let @kind = @frame.type
+  if @kind == "message_start" [
+    if @state.started || !@frame.message.isObject() [ => null ]
+    => { ...@state, started: true, model: @frame.message.model, usage: @frame.message.usage ?? {} }
+  ]
+  if @kind == "message_delta" [
+    if !@state.started || @state.block [ => null ]
+    if @state.stop && @frame.delta.stop_reason && @frame.delta.stop_reason != @state.stop [ => null ]
+    >> Usage counters are cumulative, and fields omitted here retain their message_start values.
+    let @usage = { ...@state.usage, ...@frame.usage }
+    => { ...@state, usage: @usage, stop: @state.stop ?? @frame.delta.stop_reason,
+         details: @frame.delta.stop_details ?? @state.details }
+  ]
+  let @contentEvents = ["content_block_start", "content_block_delta", "content_block_stop"]
+  if !@contentEvents.includes(@kind) [ => @state ]
+  if !@state.started || @state.stop || @frame.slot != @state.content.length [ => null ]
+  if @kind == "content_block_start" [
+    if @state.block || !@frame.content_block.type [ => null ]
+    => { ...@state, block: @frame.content_block, raw: "" }
+  ]
+  if !@state.block [ => null ]
+  if @kind == "content_block_delta" [ => @extendBlock(@state, @frame.delta, @live) ]
+  let @itemBlock = @finishBlock(@state.block, @state.raw)
+  if !@itemBlock [ => null ]
+  => { ...@state, block: null, raw: "", content: [...@state.content, @itemBlock] }
+]
+
+exe @finishStream(state, diagnostic) = [
+  if !@state.started || @state.block || !@state.stop [ => { status: "interrupted" } ]
+  if @state.stop != "tool_use" && @state.stop != "refusal" && @state.content.some(@item.type == "tool_use") [
+    => { status: "interrupted" }
+  ]
+  let @reply = @message({ model: @state.model, content: @state.content, usage: @state.usage,
+                          stop_reason: @state.stop, stop_details: @state.details })
+  if !@diagnostic [ => @reply ]
+  let @counts = { completed: @reply.status == "completed" ? 1 : 0,
+                  items: @reply.output.length, count: @state.count + 1 }
+  => { ...@reply, _events: @counts }
+]
+
+exe @readAnthropic(stream, blocks, diagnostic, live) = [
+  let @reply = loop(endless) [
+    let @prior = @input ?? { index: 0, count: 0, content: [], meter: { chars: 0, sent: 0 } }
+    let @block = @stream == null ? @blocks[@prior.index] : @readBlock(@stream)
+    if @block == null => done { status: "interrupted" }
+    let @frame = @event(@block, @prior.index, { type: "invalid" })
+    if !@frame => continue { ...@prior, index: @prior.index + 1 }
+    if @frame.type == "error" => done @failure(@frame, null, null)
+    if @frame.type == "invalid" || @frame.type == "[DONE]" => done { status: "interrupted" }
+    if @frame.type == "message_stop" => done @finishStream(@prior, @diagnostic)
+    let @next = @advance(@prior, @frame, @live)
+    if !@next => done { status: "interrupted" }
+    continue { ...@next, index: @prior.index + 1, count: @prior.count + 1 }
+  ]
+  => @reply
+]
+
+exe @assembleAnthropic(body, diagnostic = false) = [
+  if @body.isObject() [ => @message(@body) ]
+  let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
+  => @readAnthropic(null, @blocks, @diagnostic, false)
+]
+
+export { @assembleAnthropic, @anthropicBody, @readAnthropic }

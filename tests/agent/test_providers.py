@@ -330,6 +330,26 @@ def test_anthropic_no_unfinished_tool(launch, tmp_path, monkeypatch, stop):
         execute.assert_not_called()
 
 
+def test_anthropic_split_signatures_and_usage(provider_call):
+    frames = [
+        {"type": "message_start", "message": {"model": "claude", "usage": {"input_tokens": 7}}},
+        {"type": "content_block_start", "index": 0, "content_block": fake.thinking("One", "")},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": " two"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "a"}},
+        {"type": "ping"},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "b"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 2, "cache_read_input_tokens": 3}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}},
+        {"type": "message_stop"},
+    ]
+    stream = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
+    result = provider_call("assembleAnthropic", module="./providers/anthropic.mld", body=stream, diagnostic=True)
+    assert result["output"][0]["vendor"]["anthropic"] == fake.thinking("One two", "ab")
+    assert result["usage"]["input_tokens"] == 10 and result["usage"]["output_tokens"] == 5
+    assert result["_events"] == {"completed": 1, "items": 1, "count": len(frames)}
+
+
 def test_anthropic_json_and_images(provider_call):
     module = "./providers/anthropic.mld"
     redacted = {"type": "redacted_thinking", "data": "opaque"}

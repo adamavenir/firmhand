@@ -312,3 +312,108 @@ def test_chat_unaccepted_tools(chat_api, monkeypatch, tmp_path, capsys, ending):
     else:
         assert len(chat_api.requests) == 1
         assert ("declined" if ending == "refused" else "stream ended") in err
+
+
+@pytest.fixture
+def messages_api(launch, tmp_path, monkeypatch):
+    api = fake.FakeAnthropic([])
+    try:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        yield api
+    finally:
+        api.close()
+
+
+def test_anthropic_progress_before_message_stop(messages_api, monkeypatch, capsys):
+    phases = {name: threading.Event() for name in ("thinking", "writing")}
+    observed = []
+    early = []
+
+    def display(kind, data):
+        if kind == "response_progress":
+            observed.append(data)
+            phases[data["phase"]].set()
+
+    def send(handler, events):
+        headers(handler)
+        for name, frame in events:
+            handler.wfile.write(f"event: {name}\r\ndata: {json.dumps(frame)}\r\n\r\n".encode())
+            handler.wfile.flush()
+            kind = frame.get("delta", {}).get("type")
+            if kind in ("thinking_delta", "text_delta"):
+                phase = "thinking" if kind == "thinking_delta" else "writing"
+                early.append(phases[phase].wait(3))
+
+    observe(monkeypatch, display)
+    monkeypatch.setattr(fake, "_sse", send)
+    messages_api.script = [[fake.thinking("private", "opaque-signature"), fake.text("Accepted.")]]
+    assert run.main() == 0
+    assert early == [True, True]
+    assert observed == [{"phase": "thinking", "chars": 7}, {"phase": "writing", "chars": 16}]
+    assert capsys.readouterr().out.strip() == "Accepted."
+
+
+def test_anthropic_cancel_during_tool_input(messages_api, monkeypatch):
+    cancelled, closed = threading.Event(), threading.Event()
+
+    def display(kind, data):
+        if kind == "response_progress" and data["phase"] == "writing":
+            cancelled.set()
+
+    def send(handler, events):
+        headers(handler)
+        for name, frame in events:
+            handler.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+            if name == "content_block_delta":
+                break
+        handler.wfile.flush()
+        wait_for_close(handler, closed)
+
+    observe(monkeypatch, display, cancelled)
+    monkeypatch.setattr(fake, "_sse", send)
+    messages_api.script = [[fake.tool_use("mlld", 1, source='output "bad" to "bad.txt"')]]
+    assert run.main() == 1
+    assert cancelled.is_set() and closed.wait(1)
+    assert not Path("bad.txt").exists() and len(messages_api.requests) == 1
+
+
+@pytest.mark.parametrize("ending", ["missing_stop", "bad_index", "invalid_json", "end_turn", "refusal", "overloaded"])
+def test_anthropic_discard_unaccepted_blocks(messages_api, monkeypatch, tmp_path, capsys, ending):
+    original = fake._sse
+    marker = "discarded-messages-data"
+    observed = []
+    observe(monkeypatch, lambda kind, data: observed.append((kind, data)))
+
+    def send(handler, events):
+        if len(messages_api.requests) != 1:
+            return original(handler, events)
+        frames = list(events)
+        if ending == "missing_stop":
+            frames.pop()
+        elif ending == "bad_index":
+            frames[-3][1]["index"] += 1
+        elif ending == "invalid_json":
+            frames[-4][1]["delta"]["partial_json"] = "{"
+        elif ending in ("refusal", "end_turn"):
+            frames[-2][1]["delta"]["stop_reason"] = ending
+        else:
+            error = {"type": "overloaded_error", "retry_after_ms": 1}
+            frames[-1] = ("error", {"type": "error", "error": error})
+        original(handler, frames)
+
+    monkeypatch.setattr(fake, "_sse", send)
+    tool = fake.tool_use("mlld", 1, source='output "bad" to "bad.txt"')
+    messages_api.script = [[fake.thinking(marker, marker), fake.text(marker), tool], [fake.text("Accepted.")]]
+    assert run.main() == (0 if ending == "overloaded" else 1)
+    out, err = capsys.readouterr()
+    assert not Path("bad.txt").exists()
+    assert marker not in out + err + str(observed)
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert all(marker.encode() not in f.read_bytes() for f in directory.rglob("*") if f.is_file())
+    if ending == "overloaded":
+        first, second = messages_api.requests
+        assert first == second and out.strip() == "Accepted."
+        assert fakes.meta(directory)["model_calls"] == 1
+    else:
+        assert len(messages_api.requests) == 1
+        assert ("declined" if ending == "refusal" else "stream ended") in err
