@@ -46,6 +46,55 @@ This is a separate billed request to the session's provider and model, not a new
 snapshot (no images or private reasoning; tool results shortened to 2,000 characters). Neither the question nor
 the answer is added to that session's model context, trace or usage counters. Terminal input history still applies.
 
+## Talking to another harness
+
+Firmhand drives the installed, signed-in `claude`, `codex`, `pi` or `agy` CLI directly. No Fray server, remote
+plugin or model-facing subagent tool is required. In the terminal:
+
+```text
+/ask codex How would you test the new dispatch path?
+/ask agy:FULL-UUID Does this change the design review?
+/ask --fork claude:FULL-UUID Explore the alternative without appending to our original conversation.
+```
+
+Replace `FULL-UUID` with the native conversation ID. The answer appears with a reusable `harness:UUID` address.
+Use this in a follow-up `/ask`. Only your message is sent, not Firmhand's transcript. Like `/btw`, `/ask` displays
+its answer locally rather than steering the main model. Unlike `/btw`, **it runs a real native turn**. The other
+harness can use its own tools and permissions in the working directory, and the turn can cost money.
+A fork copies conversation history, not files or a sandbox. Claude, Codex and Pi support native forks. The installed
+agy CLI has no fork option; Firmhand refuses that request rather than continuing the original.
+
+```sh
+firmhand converse pi 'What would you test?' --json
+firmhand converse pi --session "$ID" --fork 'Try a different design.' --json
+firmhand converse agy --session "$ID" --dir /path/to/project --model "$MODEL" 'Why did we rule that out?'
+```
+
+Use `-` for the message to read stdin. Run from the native session's project or supply `--dir`. Without `--json`,
+the answer goes to stdout and the session ID to stderr. `--timeout` defaults to 300 seconds. On interruption or
+failure check the native history before resending: a turn may already be recorded. Firmhand doesn't retry it.
+
+### From mlld
+
+Put this version of `firmhand` on PATH. `firmhand converse --module` prints the absolute module path; substitute
+it on the import line. This uses the existing mlld command boundary, so project policy and the outer script's
+timeout still apply. The target is an object with `harness` and optional `dir`, `model` and `timeout` (seconds).
+To address an existing session, add `session` (a full UUID) and use `@send` or `@fork` instead of `@start`.
+
+```mlld
+import { @start, @send, @fork, @btw } from "/path/to/firmhand/conversations.mld"
+
+const @first = @start({ harness: "codex" }, "What alternatives did we miss?")
+const @branch = @fork(@first.ref, "Explore the second option.")
+const @followup = @send(@branch.ref, "Which assumption matters most?")
+show @followup.reply
+```
+
+The CLI's `--json` and the module return `{ref, mode, reply}`. The returned `ref` includes the resolved directory,
+harness and native session ID, plus any model or timeout you chose. `@btw("Why did we pick this?")` instead
+returns text from a tool-free side question to **Firmhand**. The module labels replies `.untrusted`. As with any
+mlld script, showing a reply in a model's tool call makes the output visible to that model.
+
 ## How the tool works
 
 The model calls `mlld(source, description, timeout_s?)`. Firmhand sends `source` to the session's mlld server as a
