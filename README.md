@@ -74,6 +74,35 @@ Use `-` for the message to read stdin. Run from the native session's project or 
 the answer goes to stdout and the session ID to stderr. `--timeout` defaults to 300 seconds. On interruption or
 failure check the native history before resending: a turn may already be recorded. Firmhand doesn't retry it.
 
+### Finding a conversation without messaging it
+
+`firmhand conversations --json` lists recent native sessions, newest local modification first. The same search is
+available from the bundled mlld module (see below). No model is called. It returns **candidates**, not an automatic
+selection; inspect the title, directory and ID first. If the session has no recorded directory, the next turn uses
+its caller's directory unless you supply `dir`.
+
+```mlld
+import { @discover } from "/path/to/firmhand/conversations.mld"
+show @discover({ harness: "agy", title: "design review", content: "Firmhand" })
+show @discover({ project: "mlld", repo: "mlld-lang/mlld", limit: 5 })
+```
+
+Pass a chosen result's `ref` directly to `@send` or `@fork`. `@discover({})` lists titles and addresses. Each filter
+has a CLI flag of the same name, e.g. `firmhand conversations --harness pi --content "design" --preview --json`.
+Filters combine with AND. `limit` defaults to 20 (max 200); `offset` skips matches.
+
+- `title` and `content` are case-insensitive literal substrings. Content searches user and assistant text, not tool
+  output or internal reasoning fields. `preview: true` includes up to 160 characters from a matching message or,
+  without a content query, the first user message. Useful for unnamed sessions; omitted by default.
+- `path` selects sessions recorded in that directory or below it. `project` matches a directory component by name.
+  agy's local list does not include working directories, so neither filter infers them from its conversation text.
+- `repo` searches for a string like `owner/name`. `matches.repo` reports `origin` (recorded Git metadata), `mention`
+  (dialogue) or `tool` (a tool command or path argument). A tool argument is not proof the command succeeded.
+
+Discovery reads the local Claude, Pi and Codex stores and uses `agy conversations list` plus its local dialogue logs.
+It does not build a transcript cache. Missing or unreadable histories can be absent, and broad content searches may
+scan large files. Narrow by harness, directory or title first. Treat titles and previews as untrusted local data.
+
 ### From mlld
 
 Put this version of `firmhand` on PATH. `firmhand converse --module` prints the absolute module path; substitute

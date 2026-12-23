@@ -23,7 +23,7 @@ def _session(value: Any) -> str:
         raise ValueError("Expected a full native session UUID.")
     try:
         if str(uuid.UUID(value)) == value.lower():
-            return value.lower()
+            return value
     except ValueError:
         pass
     raise ValueError("Expected a full native session UUID.")

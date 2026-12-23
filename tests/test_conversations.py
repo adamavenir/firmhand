@@ -31,6 +31,8 @@ if message == "slow":
     time.sleep(30)
 fork = any(x in flags for x in ("fork", "--fork", "--fork-session"))
 sid = CHILD if fork or CHILD in flags else PARENT
+if PARENT.upper() in flags:
+    sid = PARENT.upper()
 if message == "wrong":
     sid = PARENT if sid == CHILD else CHILD
 reply = "answer: " + message
@@ -211,3 +213,26 @@ def test_btw_from_real_mlld(harnesses, installed_mlld, monkeypatch):
         assert not harnesses.exists()
     finally:
         server.close()
+
+
+
+
+def test_real_mlld_discover_then_continue_exact_pi_session(harnesses, installed_mlld, monkeypatch):
+    root = harnesses.parent / "pi"
+    root.mkdir()
+    session = PARENT.upper()
+    path = root / f"date_{session}.jsonl"
+    path.write_text(json.dumps(dict(type="session", cwd=str(harnesses.parent), id=session)) + "\n" +
+                    json.dumps(dict(type="session_info", name="Review")) + "\n")
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(root))
+    script = f'import {{ @discover, @send }} from "{c.MODULE}"\n' + '''
+const @rows = @discover({ harness: "pi", title: "review" })
+show @rows[0].title
+const @reply = @send(@rows[0].ref, "follow up")
+show @reply.reply
+'''
+    result = _live(script, installed_mlld)
+    assert result["output"].split() == ["Review", "answer:", "follow", "up"]
+    assert ".untrusted" in result["output_security"]["labels"]
+    name, flags, message, _ = json.loads(harnesses.read_text())
+    assert name == "pi" and flags[flags.index("--session") + 1] == session and message == "follow up"
