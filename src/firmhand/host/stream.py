@@ -9,8 +9,11 @@ import shutil
 from firmhand.runtime import agent, auth, compaction, progress
 
 from . import AGENT_DIR, pinned_project, project
-from .driver import Driver, native_context, status_facts
+from .driver import Driver, host_call, native_context, status_facts, supports_host_modules, tool_timeout
 from .history import History, HistoryError
+
+STREAM_MODULE = "@firmhand/stream"
+STREAM_FUNCTIONS = {"exchange": ["action"]}
 
 
 def interpreter():
@@ -66,10 +69,16 @@ class StreamTurn:
     def apply(self, action):
         host = self.host
         host._check_cancel()
+        if not isinstance(action, dict) or not isinstance(action.get("op"), str):
+            raise HistoryError("Invalid streaming action")
         op = action["op"]
         if self.phase == "received" and op in ("accept", "empty"):
             if op == "empty":
-                error = host.empty_stream(self.items, action["count"], action["retry"])
+                count = action.get("count")
+                if (type(count) not in (int, float) or count < 1 or count % 1 != 0
+                        or type(action.get("retry")) is not bool):
+                    raise HistoryError("Invalid empty stream acknowledgement")
+                error = host.empty_stream(self.items, int(count), action["retry"])
                 if error:
                     self.failure = "error", error
                 self.phase = "stage"
@@ -81,6 +90,8 @@ class StreamTurn:
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stage":
+            if type(action.get("compacted")) is not bool:
+                raise HistoryError("Invalid streaming stage")
             self.compacted = action["compacted"]
             host.stage_stream(self.compacted)
             self.phase = "stream"
@@ -88,12 +99,16 @@ class StreamTurn:
             return dict(self.stream(), cost=host.meta["cost_usd"])
         elif op == "tool":
             call = self.calls[self.index]
-            if (action["index"] != self.index or action["id"] != call.get("call_id")
+            if (type(action.get("index")) not in (int, float) or action["index"] != self.index
+                    or action.get("id") != call.get("call_id")
                     or len(action.keys() & {"args", "error"}) != 1):
                 raise HistoryError("Out-of-order streaming dispatch")
-            host.seconds = action.get("timeout")
-            if "args" in action and (call.get("name") != agent.TOOL or type(host.seconds) is not int):
-                raise HistoryError("Invalid stream tool")
+            if "args" in action:
+                if call.get("name") != agent.TOOL or not isinstance(action["args"], dict):
+                    raise HistoryError("Invalid stream tool")
+                host.seconds = tool_timeout(action.get("timeout"))
+            elif not isinstance(action["error"], str):
+                raise HistoryError("Invalid stream tool rejection")
             host.apply_tool(self.index + 1, call, action.get("args", {}), action.get("error"))
             self.index += 1
             if self.index == len(self.calls):
@@ -114,12 +129,21 @@ class StreamTurn:
         payload = dict(limit=int(cfg.get("max_turns") or 0), budget=float(cfg.get("max_cost_usd") or 0),
                        cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"))
         pending = None
+        native = supports_host_modules(self.planner.live)
 
         def receive(frame):
             nonlocal pending
-            if frame["type"] == "state:write":
+            if frame["type"] == "host:call":
+                if not native:
+                    raise HistoryError("Unexpected streaming callback")
+                call_id, _, action = host_call(frame, req.id, module=STREAM_MODULE, functions=STREAM_FUNCTIONS)
+                receipt = self.apply(action)
+                host._check_cancel()
+                self.planner.request("host:result", requestId=req.id, callId=call_id, value=receipt,
+                                     labels=[".untrusted"])
+            elif frame["type"] == "state:write":
                 write = frame["write"]
-                if write["path"] != "action" or pending is not None:
+                if native or write["path"] != "action" or pending is not None:
                     raise HistoryError("Unexpected streaming action")
                 pending = write["value"]
             elif frame["type"] == "guard_ask":
@@ -131,8 +155,13 @@ class StreamTurn:
                 self.planner.request("state:update", requestId=req.id, path="receipt", value=receipt)
                 self.planner.request("ask:answer", requestId=req.id, askId=ask["askId"], chosen="1")
 
-        req = self.planner.live.request("execute", filepath=str(project() / "stream.mld"), payload=payload,
-                                        state={}, tape=False, asks="host", askTimeoutMs=86_400_000)
+        entry = "hosted-stream.mld" if native else "stream.mld"
+        if native:
+            options = {"hostModules": {STREAM_MODULE: STREAM_FUNCTIONS}}
+        else:
+            options = {"state": {}, "asks": "host", "askTimeoutMs": 86_400_000}
+        req = self.planner.live.request("execute", filepath=str(project() / entry), payload=payload,
+                                        tape=False, **options)
         frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
         if "error" in frame or pending is not None:
             raise HistoryError("Streaming turn failed in mlld")

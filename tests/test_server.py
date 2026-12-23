@@ -1363,22 +1363,42 @@ def test_identical_followups_deliver_with_their_own_ids_and_empty_the_queue(proj
     assert not c.queued and not c.deferred
 
 
-def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, monkeypatch):
-    from firmhand.runtime import agent
-    from firmhand.host.stream import StreamTurn
+@pytest.mark.parametrize("legacy", [False, True])
+def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, monkeypatch, legacy):
+    from firmhand.runtime import agent, mlldlive
+    from firmhand.host import stream
+
+    if legacy:
+        monkeypatch.setattr(stream, "supports_host_modules", lambda live: False)
+    probes, executions, results, receipts = [], [], [], []
+    request = mlldlive.LiveMlld.request
+
+    def observe(self, method, **params):
+        req = request(self, method, **params)
+        if method == "process" and params.get("hostModules") == {}:
+            probes.append(req.id)
+        if method == "execute" and params["filepath"].endswith("stream.mld"):
+            executions.append((req.id, params.get("hostModules")))
+        if method == "host:result":
+            results.append((params["requestId"], params["callId"], params["labels"]))
+        if method in ("state:update", "ask:answer"):
+            receipts.append(params.get("path", "answer"))
+        return req
+
+    monkeypatch.setattr(mlldlive.LiveMlld, "request", observe)
 
     def no_legacy(*args, **kwargs):
         raise AssertionError("streaming clients must not invoke the Python turn loop")
 
     monkeypatch.setattr(agent.Agent, "run_turn", no_legacy)
     actions = []
-    apply = StreamTurn.apply
+    apply = stream.StreamTurn.apply
 
     def record(self, action):
         actions.append(action["op"])
         return apply(self, action)
 
-    monkeypatch.setattr(StreamTurn, "apply", record)
+    monkeypatch.setattr(stream.StreamTurn, "apply", record)
     srv = FakeResponses([[call("mlld", 1, source="show 42", timeout_s=90000),
                           call("mlld", 2, source="show 24", timeout_s=0)]])
     try:
@@ -1391,9 +1411,41 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         assert project.request(f"/api/sessions/{sid}/message", {"text": "run"})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="native stream turn limit")
         assert actions == ["stage", "stream", "accept", "tool", "tool", "commit"]
+        assert len(probes) == (0 if legacy else 1)
+        (request_id, bindings), = executions
+        if bindings is not None:
+            assert not legacy and bindings == {"@firmhand/stream": {"exchange": ["action"]}}
+            assert not receipts and len(results) == len(actions)
+            assert len({call_id for _, call_id, _ in results}) == len(actions)
+            assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
+        else:
+            assert not results and receipts == ["receipt", "answer"] * len(actions)
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "stopped_max_turns"
         assert len(srv.requests) == 1
         transcript = (session.sessions_dir() / sid / "transcript.json").read_text()
         assert transcript.count("timeout_s must be between") == 2
     finally:
         srv.close()
+
+
+def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
+    from unittest.mock import Mock
+    from firmhand.host.connection import Stop
+    from firmhand.host.stream import HistoryError, StreamTurn
+
+    host = Mock(cfg={}, meta={"cost_usd": 0})
+    turn = StreamTurn(host, Mock())
+    turn.phase, turn.index = "tool", 0
+    turn.calls = [{"name": "mlld", "call_id": name} for name in ("first", "second")]
+    action = {"op": "tool", "index": 0.0, "id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
+    with pytest.raises(Stop, match="Unexpected workspace timeout"):
+        turn.apply({**action, "timeout": 2.5})
+    host.apply_tool.assert_not_called()
+    turn.apply(action)
+    assert type(host.seconds) is int and host.seconds == 2
+    with pytest.raises(HistoryError, match="Out-of-order"):
+        turn.apply(action)
+    with pytest.raises(HistoryError, match="Unexpected stream operation"):
+        turn.apply({"op": "commit"})
+    host.apply_tool.assert_called_once()
+    host.commit_stream.assert_not_called()

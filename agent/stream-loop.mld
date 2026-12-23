@@ -1,0 +1,45 @@
+import { @prepareTool } from "./tools.mld"
+import { @completion } from "./response.mld"
+import { @turnRoute } from "./transcript.mld"
+
+>> Browser and ACP users can stop mid-token. The host owns the open stream and provider-shaped
+>> transcript. Only dispatch inputs and response facts cross this channel, not credentials or raw events.
+exe @tools(calls, timeout, exchange) = [
+  for @call in @calls [
+    let @instruction = @prepareTool(@call, @timeout)
+    let @recorded = @exchange({ op: "tool", index: @mx.for.index, id: @call.call_id, ...@instruction })
+    if !@recorded.ok [ bail "Missing streamed tool result" ]
+  ]
+  => @exchange({ op: "commit" })
+]
+
+exe @streamTurn(cfg, exchange) = [
+  let @result = loop(endless) [
+    let @prior = @input ?? { turns: 0, blanks: 0, cost: @cfg.cost }
+    let @spent = @prior.turns
+    if @cfg.limit && @spent >= @cfg.limit => done "stopped_max_turns"
+    if @cfg.budget && @prior.cost >= @cfg.budget => done "stopped_max_cost"
+    let @stage = @exchange({ op: "stage", compacted: @prior.compacted ?? false })
+    if @cfg.budget && @stage.cost >= @cfg.budget => done "stopped_max_cost"
+    let @turns = @spent + 1
+    let @reply = @exchange({ op: "stream" })
+    if @reply.failed => done "failed"
+    if @reply.repaired [
+      continue { turns: @turns, cost: @reply.cost, blanks: @prior.blanks, compacted: @reply.compacted }
+    ]
+    let @plan = @completion(@reply.calls, @reply.incomplete, @reply.spoken, @prior.blanks)
+    let @action = { op: "empty", count: @plan.blanks, retry: @plan.more }
+    let @ack = @plan.empty ? @exchange(@action) : null
+    if @plan.empty && !@ack.ok => done "failed"
+    if @plan.empty [ continue { turns: @turns, cost: @reply.cost, blanks: @plan.blanks } ]
+    let @saved = @exchange({ op: "accept" })
+    if !@saved.ok => bail "Missing stream acknowledgement"
+    let @committed = @tools(@reply.calls, @cfg.timeout, @exchange)
+    if !@committed.ok => bail "Missing stream checkpoint"
+    if @turnRoute(@plan.more, false, false, false) == "stop" => done "replied"
+    continue { turns: @turns, cost: @reply.cost, blanks: 0 }
+  ]
+  => { status: @result }
+]
+
+export { @streamTurn }

@@ -1,0 +1,5 @@
+import { @exchange } from @firmhand/stream
+import { @streamTurn } from "./stream-loop.mld"
+
+const @result = @streamTurn(@input.sdk, @exchange)
+=> @result

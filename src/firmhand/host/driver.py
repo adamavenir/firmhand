@@ -38,13 +38,20 @@ LEGACY_RECEIPTS = {
 }
 
 
-def host_call(frame, request_id):
+def host_call(frame, request_id, *, module=HOST_MODULE, functions=HOST_FUNCTIONS):
     name, args, call_id = frame.get("function"), frame.get("args"), frame.get("callId")
-    if (frame.get("module") != HOST_MODULE or frame.get("requestId") != request_id
+    if (frame.get("module") != module or frame.get("requestId") != request_id
             or not isinstance(call_id, str) or not call_id or not isinstance(name, str)
-            or not isinstance(args, dict) or list(args) != HOST_FUNCTIONS.get(name)):
+            or not isinstance(args, dict) or list(args) != functions.get(name)):
         raise Stop("Unexpected host callback from agent.mld")
-    return call_id, name, args[HOST_FUNCTIONS[name][0]]
+    return call_id, name, args[functions[name][0]]
+
+
+def tool_timeout(seconds):
+    # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
+    if type(seconds) in (int, float) and 1 <= seconds <= 86400 and int(seconds) == seconds:
+        return int(seconds)
+    raise Stop("Unexpected workspace timeout from agent.mld")
 
 
 def workspace_call(batch, number, intent):
@@ -59,13 +66,9 @@ def workspace_call(batch, number, intent):
     if (intent.get("call_id") != batch["calls"][number - 1]
             or len(intent.keys() & {"args", "error", "skip"}) != 1):
         raise Stop("Unexpected tool dispatch from agent.mld")
-    # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
     call = {**intent, "turn": batch["turn"], "number": number}
     if "args" in call:
-        timeout = call.get("timeout")
-        if type(timeout) not in (int, float) or not 1 <= timeout <= 86400 or int(timeout) != timeout:
-            raise Stop("Unexpected workspace timeout from agent.mld")
-        call["timeout"] = int(timeout)
+        call["timeout"] = tool_timeout(call.get("timeout"))
     return call
 
 

@@ -399,15 +399,17 @@ against Python reference behavior using loopback fake providers and a mocked Cop
 
 ### Streaming clients
 
-Web, desktop and ACP run `stream.mld` through `host.stream.StreamingClient`. The client keeps its original editable,
-provider-shaped history and branch/rewind format, not a terminal tape. The live interpreter is required for these
-clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local tests the
-workspace runner can be a fake, but the loop itself needs the real interpreter.
+Web, desktop and ACP run `stream-loop.mld` through `host.stream.StreamingClient`. The client keeps its original
+editable, provider-shaped history and branch/rewind format, not a terminal tape. The live interpreter is required
+for these clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local
+tests the workspace runner can be a fake, but the loop itself needs the real interpreter.
 
+With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
+are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
 The turn loop issues ordered stage, stream, accept, tool and commit operations. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
-partial answers and cancellation working without sending credentials, raw streams or image bytes through the receipt
-channel. These clients still use the Python stream reader; native HTTP streaming applies to the terminal and direct
+partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
+These clients still use the Python stream reader; native HTTP streaming applies to the terminal and direct
 agent, not to this loop.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
