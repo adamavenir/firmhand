@@ -1,3 +1,4 @@
+import { @images } from "./images.mld"
 import { @loadEdit, @redact } from "./session-edits.mld"
 import { @submission, @checkpoint } from "./recording.mld"
 import { @commitPlan } from "./turn.mld"
@@ -16,7 +17,7 @@ exe @message(text) = [
   => @submission([@entry], "", false, false, {}, true)
 ]
 
-exe @openSession(start, input, save, read) = [
+exe @openSession(start, input, save, read, image) = [
   let @saved = @input.restored
   let @cache = @input.meta.session_id ?? @start.host.id
   let @prior = @saved.previous ?? { turn: 0 }
@@ -33,10 +34,9 @@ exe @openSession(start, input, save, read) = [
     @saved => @loadEdit(@read, @prefix, @tail, @hidden, @meta.last_context_tokens, true, @input.transfer, @fallback)
     * => { items: [], notices: [] }
   ]
-  let @old = @input.plan.convert ? @portable(@edit.items) : @edit.items
+  let @frozen = @edit.changed ? @images(@edit.items, @image, false, @start.options.image_max_bytes) : @edit.items
+  let @old = @input.plan.convert ? @portable(@frozen) : @frozen
   let @rollback = @input.plan.convert && @edit.rollback != null ? @portable(@edit.rollback) : @edit.rollback
-  let @parts = @old.filter(@item.role == "user" && @item.content.isArray()).map(@item.content).flat()
-  if @parts.some(@item.type == "input_image") [ bail "Resume a session with images using firmhand -p" ]
   if @saved.recovery [
     let @repair = @checkpoint(@saved.recovery, null, [], @saved.items, @saved.account_tag, false, null)
     @persist(@save, { records: @repair })
@@ -58,7 +58,7 @@ exe @openSession(start, input, save, read) = [
   }
   => {
     ...@start, host: { ...@start.host, id: @cache, prompt: @prompt }, items: @items, previous: @previous,
-    balance: @saved ? @balance : @start.balance, account: @input.account, save: @save, read: @read
+    balance: @saved ? @balance : @start.balance, account: @input.account, save: @save, read: @read, image: @image
   }
 ]
 
@@ -90,7 +90,8 @@ exe @endBatch(start, batch, items, results, meta, prior, hidden, next) = [
   let @notices = [...(@prior.notices ?? []), ...@edit.notices]
   let @plan = @refused ? null : @commitPlan(@batch, @model, @start.account, @changes, @notices, @stats,
                                              false, false, @edit.rollback)
-  let @context = [...@edit.items, ...(@plan.notes ?? [])]
+  let @frozen = @edit.changed ? @images(@edit.items, @start.image, false, @start.options.image_max_bytes) : @edit.items
+  let @context = [...@frozen, ...(@plan.notes ?? [])]
   let @rollback = @refused ? null : @plan.records.at(-1).data.rollback
   let @records = match [
     @refused || @plan.snapshot => @checkpoint(@batch, @model, @plan.notes ?? [], @context, @start.account,

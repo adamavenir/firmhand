@@ -137,6 +137,14 @@ while IFS= read -r frame <&5; do
             printf '%s\n' "${packet#*"$newline"}"
             exit 0 ;;
         read) MLLD_FIRMHAND_SHA=$MLLD_FIRMHAND_CURRENT ;;
+        image)
+            result=$(printf '%s\n' "${packet#*"$newline"}" | \
+                /bin/sh "$agent/image.sh" "$workspace" "$dir" "$tmp" "${TMPDIR:-/tmp}") ||
+                result='could not read image.'
+            reply=$(printf '%s' "$result" | "$bin" --no-checkpoint "$agent/session-store.mld" --image-reply)
+            wire "$reply" >&4
+            unset result reply
+            continue ;;
         save) ;;
         *) echo 'Invalid session callback' >&2; exit 1 ;;
     esac

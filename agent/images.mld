@@ -1,0 +1,49 @@
+>> Keep references in the editable conversation. Only the wire copy can contain expanded snapshot bytes.
+const @prefix = "firmhand-image:"
+const @types = ["input_image", "image_url", "image"]
+
+exe @location(part) = [
+  if @part.type == "image" [
+    if @part.source.type == "base64" && @part.source.data [ => null ]
+    => @part.source.url ?? @part.path
+  ]
+  let @raw = @part.image_url
+  => @raw.isObject() ? (@raw.url ?? @raw.image_url) : (@raw ?? @part.path)
+]
+
+exe @imagePart(part, service, expand, limit) = [
+  let @url = @location(@part)
+  if !@url.isString() || !@url.length [ => @part ]
+  let @snapshot = @url.startsWith(@prefix)
+  let @file = @url.toLowerCase().startsWith("file:")
+  if @expand != @snapshot || (!@expand && !@file && @url.match(/^[a-zA-Z][a-zA-Z0-9+.-]*:/)) [ => @part ]
+  let @mode = @expand ? "expand" : "capture"
+  let @source = @expand ? @url.slice(@prefix.length) : @url
+  let @value = match [
+    @source.match(/[\x00\r\n]/) => "invalid image path."
+    * => @service(@mode, @source, `${@limit}`)
+  ]
+  if !@value.startsWith(@expand ? "data:image/" : @prefix) [
+    => { type: "input_text", text: `[harness] image not sent: ${@value}` }
+  ]
+  let @level = @part.image_url.isObject() ? (@part.image_url.detail ?? @part.detail) : @part.detail
+  let @detail = ["auto", "low", "high"].includes(@level) ? @level : null
+  => { type: "input_image", image_url: @value, "detail"?: @detail }
+]
+
+exe @imageRow(row, service, expand, limit) = [
+  if @row.role != "user" || !@row.content.isArray() [ => @row ]
+  let @updated = for @part in @row.content [
+    let @image = @part.isObject() && @types.includes(@part.type)
+    => @image ? @imagePart(@part, @service, @expand, @limit) : @part
+  ]
+  => { ...@row, content: @updated }
+]
+
+exe @images(items, service, expand, cap) = [
+  let @limit = @cap.isNumber() && @cap > 0 && @cap % 1 == 0 && @cap < 20000000 ? @cap : 20000000
+  let @rows = for @row in @items => @imageRow(@row, @service, @expand, @limit)
+  => @rows
+]
+
+export { @images }

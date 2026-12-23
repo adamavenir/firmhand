@@ -1,4 +1,4 @@
-import { @save, @read } from @firmhand/session
+import { @save, @read, @image } from @firmhand/session
 import { @openSession } from "./session.mld"
 import { @process } from @mlld/run
 import { @direct, @keyName } from "./bootstrap.mld"
@@ -26,7 +26,7 @@ run cmd { true } using secret:reserved::)
   ]
 ]
 
-const @start = @openSession(@initial, @data, @save, @read)
+const @start = @openSession(@initial, @data, @save, @read, @image)
 
 llm @firmhand(prompt, config) = [
   let @harness = @mx.llm.harness

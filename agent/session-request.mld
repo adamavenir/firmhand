@@ -51,7 +51,7 @@ const @plan = @resumePlan(@restored.selection, {}, @choice, @transfer, @restored
 const @data = { ...@launch, account: @account, restored: @restored, meta: @meta, plan: @plan,
                 directory: @directory, transfer: @transfer }
 const @binding = { workspace: @launch.workspace, author: "model", maxTimeoutMs: 86400000 }
-const @modules = { "@firmhand/session": { save: ["packet"], read: [] } }
+const @modules = { "@firmhand/session": { save: ["packet"], read: [], image: ["mode", "source", "limit"] } }
 const @params = { filepath: `${@root}/workspace.mld`, payload: @data, workspaceRun: @binding,
                   hostModules: @modules, tape: false }
 => { method: "execute", id: 1, params: @params }

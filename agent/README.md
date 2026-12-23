@@ -487,9 +487,16 @@ Firmhand session.
 
 The prompt names the session's editable `transcript.json`. Edits replace the saved prefix, keeping the current
 tool batch and results. If a provider rejects an edit, the previous context can be restored without repeating
-the tools. An account change never authorizes that hidden fallback. Use `firmhand -p` for sessions with images.
+the tools. An account change never authorizes that hidden fallback.
 
-The launcher needs `sha256sum` or `shasum`, and `flock` or Perl for the session lock.
+A local image in a user message in the editable transcript is frozen on save, not reread from the original
+path on resume. Both launchers use the same session-relative `firmhand-image:` references. The standalone
+writer accepts PNG, JPEG, GIF and WebP from the workspace, session attachments and temporary directories,
+subject to `image_max_bytes` (20 MB maximum). Only the request copy expands verified snapshots. Missing,
+changed or invalid images produce a text warning instead of sending the file.
+
+The launcher needs `sha256sum` or `shasum`, and `flock` or Perl for the session lock. Local images also
+use `realpath`, `head -c`, `od` and `base64`; `file:` URL decoding uses Perl.
 
 For `auth: "api_key"`, export the selected provider's key before starting the launcher. The launcher passes only
 that provider key to the workspace interpreter, not to child commands. It checks that child scripts cannot

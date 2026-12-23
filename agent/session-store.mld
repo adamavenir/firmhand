@@ -2,6 +2,11 @@
 const @frame = @input.stdin
 const @tmp = @input.env.MLLD_FIRMHAND_TMP
 const @metaPath = `${@input.env.MLLD_FIRMHAND_SESSION}/.state/meta.json`
+const @receiptPath = `${@tmp}/image-receipt.json`
+if @input.cli.imageReply == true [
+  let @target = <@receiptPath>
+  => { method: "host:result", id: 2, params: { ...@target, value: @frame.text } }
+]
 const @event = @frame.event
 if !@event [
   if @frame.error [ bail @frame.error.message ]
@@ -21,6 +26,14 @@ if @event.module != "@firmhand/session" || @event.requestId != 1 || !@event.call
   bail "Unexpected standalone session callback"
 ]
 const @receipt = { requestId: 1, callId: @event.callId, labels: [".untrusted"] }
+if @event.function == "image" [
+  let @arg = @event.args
+  >> A command in the agent project's sandbox cannot write the user's session directory.
+  >> Only the launcher reads binary files; no command is assembled from the supplied path.
+  output @receipt to @receiptPath
+  let @fields = ["image", @arg.mode, @arg.limit, @arg.source]
+  => @fields.join("\n")
+]
 if @event.function == "read" [
   let @meta = <@metaPath>
   let @sha = @input.env.MLLD_FIRMHAND_CURRENT

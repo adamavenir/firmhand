@@ -1,4 +1,5 @@
 """Exercise the standalone workspace launcher without a Python agent or driver."""
+import base64
 import contextlib
 import hashlib
 import json
@@ -391,3 +392,104 @@ def test_standalone_edit_rollback_after_stop(standalone, monkeypatch, tmp_path, 
     assert "Test native input" in str(retry[0]) and "last accepted transcript" in str(retry[-1])
     assert len(outputs(server)) == 1 and len(server.requests) == 3
     assert fakes.transcript(tmp_path / ".firmhand/sessions" / sid)[0] == retry[0]
+
+
+def image_message(*paths):
+    blocks = [{"type": "input_image", "image_url": str(path), "detail": "low"} for path in paths]
+    return [{"type": "message", "role": "user", "content": blocks}]
+
+
+def test_standalone_image_snapshot(standalone, tmp_path):
+    server, invoke = standalone
+    path = Path("capture image $(touch unexpected).gif")
+    data = b"GIF89a\x00\xffexample"
+    path.write_bytes(data)
+    reply = invoke(edit_script(image_message(path)), [fakes.say("Seen")])
+    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    block = server.requests[-1]["input"][0]["content"][0]
+    encoded = "data:image/gif;base64," + base64.b64encode(data).decode()
+    assert block == {"type": "input_image", "image_url": encoded, "detail": "low"}
+    digest = hashlib.sha256(data).hexdigest()
+    ref = "firmhand-image:" + digest
+    assert fakes.transcript(folder)[0]["content"][0]["image_url"] == ref
+    blob = folder / "image-blobs" / digest
+    assert blob.read_bytes() == data and not Path("unexpected").exists()
+    path.unlink()
+    cfg = dict(provider="openai-responses", auth="none", api_base=server.url, model="local")
+    (folder.parent.parent / "config.json").write_text(json.dumps(cfg))
+    server.script.append([fakes.say("Hosted")])
+    assert run.main(["--resume", folder.name, "-p", "Hosted follow-up"]) == 0
+    assert server.requests[-1]["input"][0]["content"][0] == block
+    invoke([fakes.say("Again")], resume=folder.name)
+    assert server.requests[-1]["input"][0]["content"][0] == block
+    assert not any(encoded.encode() in f.read_bytes() for f in folder.rglob("*") if f.is_file())
+    blob.write_bytes(b"GIF89aChanged")
+    invoke([fakes.say("Ignored")], resume=folder.name)
+    assert "snapshot has changed" in server.requests[-1]["input"][0]["content"][0]["text"]
+
+
+def test_standalone_image_checks(standalone, tmp_path):
+    server, invoke = standalone
+    gif = Path("sample file.gif").resolve()
+    gif.write_bytes(b"GIF89aData")
+    Path("bad.png").write_bytes(b"not PNG")
+    Path("big.png").write_bytes(b"GIF89aTOOBIG")
+    Path("outside").symlink_to("/etc/hosts")
+    items = image_message(gif.as_uri(), "file://other" + str(gif), "bad.png", "big.png", "outside",
+                          "firmhand-image:../sample", "https://example.com/image.png")
+    reply = invoke(edit_script(items), [fakes.say("Checked")], image_max_bytes=10)
+    uri, remote, bad, big, link, invalid, public = server.requests[-1]["input"][0]["content"]
+    assert uri["image_url"].startswith("data:image/gif;")
+    assert "not a local file URL" in remote["text"]
+    assert "not a supported" in bad["text"] and "too large" in big["text"]
+    assert "outside the working" in link["text"] and "invalid image snapshot" in invalid["text"]
+    assert public == items[0]["content"][-1]
+    folder = tmp_path / ".firmhand/sessions" / reply["session"]
+    blob, = (folder / "image-blobs").iterdir()
+    blob.unlink()
+    blob.symlink_to(gif)
+    invoke([fakes.say("Blocked")], resume=folder.name)
+    assert "invalid image snapshot" in server.requests[-1]["input"][0]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("provider", ["openai-chat", "anthropic"])
+def test_standalone_image_provider(standalone, tmp_path, provider):
+    _, invoke = standalone
+    chat = provider == "openai-chat"
+    server = fake.FakeChat if chat else fake.FakeAnthropic
+    with contextlib.closing(server([])) as api:
+        pin_test_provider(api)
+        answer = {"content": "Done"} if chat else [fake.text("Done")]
+        options = dict(provider=provider, api=api, model="local")
+        sid = invoke(answer, **options)["session"]
+        folder = tmp_path / ".firmhand/sessions" / sid
+        data = b"GIF89aImage"
+        Path("image.gif").write_bytes(data)
+        (folder / "transcript.json").write_text(json.dumps(image_message("image.gif")))
+        invoke(answer, resume=sid, **options)
+        parts = [m["content"] for m in api.requests[-1]["messages"] if m["role"] == "user"][0]
+        encoded = base64.b64encode(data).decode()
+        if chat:
+            assert parts[0]["image_url"]["url"] == "data:image/gif;base64," + encoded
+        else:
+            assert parts[0]["source"] == {"type": "base64", "media_type": "image/gif", "data": encoded}
+        assert fakes.transcript(folder)[0]["content"][0]["image_url"].startswith("firmhand-image:")
+
+
+def test_standalone_image_rejection(standalone, tmp_path, monkeypatch):
+    server, invoke = standalone
+    Path("tiny.gif").write_bytes(b"GIF89a")
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 400, {"error": {"code": "invalid_image_url"}})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    sid = invoke(edit_script(image_message("tiny.gif")), [], [fakes.say("Recovered")])["session"]
+    assert "data:image/gif" in str(server.requests[1]["input"])
+    assert "data:image/" not in str(server.requests[2]["input"]) and len(outputs(server)) == 1
+    invoke([fakes.say("Again")], resume=sid)
+    assert "data:image/" not in str(server.requests[-1]["input"])
+    assert "firmhand-image:" not in str(fakes.transcript(tmp_path / ".firmhand/sessions" / sid))

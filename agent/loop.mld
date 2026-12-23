@@ -1,3 +1,4 @@
+import { @images } from "./images.mld"
 import { @scriptEvent } from "./events.mld"
 import { @repairEdit } from "./session-edits.mld"
 import { @persist, @batchMeta, @beginBatch, @endBatch } from "./session.mld"
@@ -165,6 +166,7 @@ exe @drive(start, harness, services) = [
     let @options = { ...@cfg, no_options: @prior.no_options }
     let @reply = match [
       @cfg.provider == "copilot" => @copilot(@cfg, @items, @services)
+      @harness != null => @apiComplete(@options, @images(@items, @start.image, true, null))
       @cfg.provider => @apiComplete(@options, @items)
       * => @complete(@cfg, @items)
     ]
