@@ -1,4 +1,4 @@
-import { @event, @readBlock, @progress } from "./sse.mld"
+import { @display, @event, @readBlock, @progress } from "./sse.mld"
 import { @failure, @deployment, @inputText } from "./openai.mld"
 import { @mlldTool } from "../tools.mld"
 
@@ -148,6 +148,7 @@ exe @extendBlock(state, delta, live) = [
   let @block = @state.block
   if @delta.type == "signature_delta" [
     if @block.type != "thinking" || !@delta.signature.isString() [ => null ]
+    if @live == "display" [ @display("activity") ]
     let @signature = `${@block.signature ?? ""}${@delta.signature}`
     => { ...@state, block: { ...@block, signature: @signature } }
   ]
@@ -162,12 +163,17 @@ exe @extendBlock(state, delta, live) = [
   let @piece = @delta[@field]
   if !@piece.isString() [ => null ]
   let @phase = @field == "thinking" ? "thinking" : "writing"
-  let @meter = @live ? @progress(@phase, @piece.length, @state.meter) : null
+  let @meter = @live == "progress" ? @progress(@phase, @piece.length, @state.meter) : null
   if @field == "partial_json" [
     if @block.type != "tool_use" [ => @state ]
+    if @live == "display" [ @display("activity") ]
     => { ...@state, raw: `${@state.raw}${@piece}`, meter: @meter }
   ]
   if @block.type != @field [ => null ]
+  if @live == "display" [
+    let @eventName = @field == "thinking" ? "response.reasoning_summary_text.delta" : "response.output_text.delta"
+    @display(@eventName, @piece)
+  ]
   let @value = `${@block[@field] ?? ""}${@piece}`
   => { ...@state, block: { ...@block, [@field]: @value }, meter: @meter }
 ]
@@ -184,7 +190,8 @@ exe @advance(state, frame, live) = [
   let @kind = @frame.type
   if @kind == "message_start" [
     if @state.started || !@frame.message.isObject() [ => null ]
-    => { ...@state, started: true, model: @frame.message.model, usage: @frame.message.usage ?? {} }
+    => { ...@state, started: true, model: @frame.message.model, usage: @frame.message.usage ?? {},
+         transformations: @frame.message.input_transformations }
   ]
   if @kind == "message_delta" [
     if !@state.started || @state.block [ => null ]
@@ -205,16 +212,24 @@ exe @advance(state, frame, live) = [
   if @kind == "content_block_delta" [ => @extendBlock(@state, @frame.delta, @live) ]
   let @itemBlock = @finishBlock(@state.block, @state.raw)
   if !@itemBlock [ => null ]
+  if @live == "display" [
+    @display(@itemBlock.type == "thinking" ? "response.reasoning_summary_part.done" : "response.output_item.done")
+  ]
   => { ...@state, block: null, raw: "", content: [...@state.content, @itemBlock] }
 ]
 
-exe @finishStream(state, diagnostic) = [
+exe @finishStream(state, diagnostic, live) = [
   if !@state.started || @state.block || !@state.stop [ => { status: "interrupted" } ]
   if @state.stop != "tool_use" && @state.stop != "refusal" && @state.content.some(@item.type == "tool_use") [
     => { status: "interrupted" }
   ]
-  let @reply = @message({ model: @state.model, content: @state.content, usage: @state.usage,
-                          stop_reason: @state.stop, stop_details: @state.details })
+  let @data = { model: @state.model, content: @state.content, usage: @state.usage,
+                stop_reason: @state.stop, stop_details: @state.details, input_transformations: @state.transformations }
+  if @live == "display" [
+    @display("response.completed")
+    => { status: "completed", message: @data }
+  ]
+  let @reply = @message(@data)
   if !@diagnostic [ => @reply ]
   let @counts = { completed: @reply.status == "completed" ? 1 : 0,
                   items: @reply.output.length, count: @state.count + 1 }
@@ -230,7 +245,7 @@ exe @readAnthropic(stream, blocks, diagnostic, live) = [
     if !@frame => continue { ...@prior, index: @prior.index + 1 }
     if @frame.type == "error" => done @failure(@frame, null, null)
     if @frame.type == "invalid" || @frame.type == "[DONE]" => done { status: "interrupted" }
-    if @frame.type == "message_stop" => done @finishStream(@prior, @diagnostic)
+    if @frame.type == "message_stop" => done @finishStream(@prior, @diagnostic, @live)
     let @next = @advance(@prior, @frame, @live)
     if !@next => done { status: "interrupted" }
     continue { ...@next, index: @prior.index + 1, count: @prior.count + 1 }

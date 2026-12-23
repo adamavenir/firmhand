@@ -157,13 +157,7 @@ class Connection:
             return
         if self.mode not in ("api_key", "auto", "none"):
             raise Stop("Unsupported provider authentication or subscription address.")
-        url = urlsplit(self.base)
-        self.local = url.hostname in ("localhost", "127.0.0.1")
-        if (not url.hostname or not re.fullmatch(r"[a-zA-Z0-9.-]+(:[0-9]+)?", url.netloc)
-                or url.query or url.fragment or any(ord(c) <= 32 for c in self.base)
-                or not (url.scheme == "https" or (self.local and url.scheme == "http"))):
-            raise Stop("Set api_base to an HTTPS endpoint or a local server without embedded credentials.")
-        self.hostname, self.authority = url.hostname, url.netloc
+        self.hostname, self.authority, self.local = endpoint(self.base)
         if self.mode == "none":
             self.env = None
         self.access = self.key()
@@ -211,13 +205,29 @@ class Connection:
         if self.sdk:
             yield root
             return
-        # mlld requires a literal host in a secret declaration. Only substitute a validated DNS name;
-        # no secret, user data or arbitrary URL enters the module source.
-        with copy_project(root) as path:
-            module = path / "providers/transport.mld"
-            script = module.read_text().replace("provider.invalid", self.hostname)
-            if self.local:
-                hosts = json.dumps([self.authority])
-                script = "policy @endpoint = { * { http: { private_hosts: " + hosts + " } } }\n" + script
-            module.write_text(script)
+        with provider_project(root, self.hostname, self.authority, self.local) as path:
             yield path
+
+
+def endpoint(base):
+    url = urlsplit(base)
+    local = url.hostname in ("localhost", "127.0.0.1")
+    if (not url.hostname or not re.fullmatch(r"[a-zA-Z0-9.-]+(:[0-9]+)?", url.netloc)
+            or url.query or url.fragment or any(ord(c) <= 32 for c in base)
+            or not (url.scheme == "https" or (local and url.scheme == "http"))):
+        raise Stop("Set api_base to an HTTPS endpoint or a local server without embedded credentials.")
+    return url.hostname, url.netloc, local
+
+
+@contextlib.contextmanager
+def provider_project(root, hostname, authority, local):
+    # mlld requires a literal host in a secret declaration. Only substitute a validated DNS name;
+    # no secret, user data or arbitrary URL enters the module source.
+    with copy_project(root) as path:
+        module = path / "providers/transport.mld"
+        script = module.read_text().replace("provider.invalid", hostname)
+        if local:
+            hosts = json.dumps([authority])
+            script = "policy @endpoint = { * { http: { private_hosts: " + hosts + " } } }\n" + script
+        module.write_text(script)
+        yield path

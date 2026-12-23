@@ -692,6 +692,9 @@ def _hook_httpx_sockets(client: Any, tracker: _SocketTracker) -> None:
 
 def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], read_stream: Any) -> dict[str, Any]:
     """POST a JSON body; read a stream when one was asked for (the ChatGPT route sends no Content-Type), else JSON."""
+    post = getattr(agent, "provider_post", None)
+    if post and body.get("stream"):
+        return post(url, headers, body)
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
     if not req.has_header("User-agent"):
         req.add_header("User-Agent", agent.user_agent)
@@ -1507,25 +1510,58 @@ class Anthropic:
         return params
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
+        if not token:
+            env = key_env(agent.cfg, self)
+            need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
+            raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
+        params = self.params(agent)
+        points = self.cache_points(agent.request_ends, params["messages"])
+        agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
+        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+        started = time.monotonic()  # generation time counts against the cache lifetime
+        post = getattr(agent, "provider_post", None)
+        if post and agent.cfg.get("auth") != "google":
+            url = str(agent.cfg.get("api_base") or self.api_base).rstrip("/") + "/v1/messages"
+            headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
+            data = post(url, headers, dict(wire, stream=True))
+        else:
+            data = self._sdk_stream(agent, token, wire)
+        if not data.get("stop_reason"):
+            # The SDK assembles whatever arrived: a stream cut before message_delta/message_stop (a dropped connection,
+            # a proxy that closes cleanly on an upstream failure) yields a message with no stop reason, often a thinking
+            # block without its signature. It is not a reply; retry rather than keep it.
+            agent._check_cancel()
+            raise StreamInterrupted("the stream ended before message_stop (no stop_reason)")
+        agent.request_ends = (agent.request_ends + [len(params["messages"])])[-3:]
+        u = self.usage(data)
+        stop = data.get("stop_reason")
+        agent._last_wire = None
+        if stop == "tool_use" and agent.cfg.get("cache_keepalive_s") and not agent._keepalive_off:
+            tokens = u["input_tokens_details"]
+            agent._last_cache_tokens = tokens["cached_tokens"] + tokens["cache_write_tokens"]
+            if agent._last_cache_tokens:
+                # The transcript can change after the call. A different prefix would pay for a new write.
+                agent._last_wire = copy.deepcopy(wire)
+                agent._cache_t0 = started
+        details = {"reason": stop, **({"stop_details": data["stop_details"]} if data.get("stop_details") else {})}
+        return {"output": data.get("content") or [], "model": data.get("model"), "stop_reason": stop,
+                "status": "incomplete" if stop in ("max_tokens", "model_context_window_exceeded") else "completed",
+                "incomplete_details": details if stop in ("max_tokens", "refusal", "model_context_window_exceeded")
+                else None,
+                "refusal": (data.get("stop_details") or {"type": "refusal"}) if stop == "refusal" else None,
+                "input_transformations": data.get("input_transformations"), "usage": u}
+
+    def _sdk_stream(self, agent: Any, token: str, wire: dict[str, Any]) -> dict[str, Any]:
         try:
             import anthropic
         except ImportError:
             raise HTTPStatusError(400, json.dumps({"error": {"message": "the Anthropic provider needs the anthropic "
                                                              "package: pip install anthropic"}})) from None
-        if not token:
-            env = key_env(agent.cfg, self)
-            need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
-            raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
         client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
                                   timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
-        params = self.params(agent)
-        points = self.cache_points(agent.request_ends, params["messages"])
-        agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
-        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         try:
             with _SocketTracker(agent) as tracker:
                 _hook_httpx_sockets(client, tracker)
-                started = time.monotonic()  # generation time counts against the cache lifetime
                 with client.beta.messages.stream(**wire) as stream:
                     agent._response_started = True
                     agent._resp = stream
@@ -1558,31 +1594,7 @@ class Anthropic:
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
-        data = msg.to_dict()
-        if not data.get("stop_reason"):
-            # The SDK assembles whatever arrived: a stream cut before message_delta/message_stop (a dropped connection,
-            # a proxy that closes cleanly on an upstream failure) yields a message with no stop reason, often a thinking
-            # block without its signature. It is not a reply; retry rather than keep it.
-            agent._check_cancel()
-            raise StreamInterrupted("the stream ended before message_stop (no stop_reason)")
-        agent.request_ends = (agent.request_ends + [len(params["messages"])])[-3:]
-        u = self.usage(data)
-        stop = data.get("stop_reason")
-        agent._last_wire = None
-        if stop == "tool_use" and agent.cfg.get("cache_keepalive_s") and not agent._keepalive_off:
-            tokens = u["input_tokens_details"]
-            agent._last_cache_tokens = tokens["cached_tokens"] + tokens["cache_write_tokens"]
-            if agent._last_cache_tokens:
-                # The transcript can change after the call. A different prefix would pay for a new write.
-                agent._last_wire = copy.deepcopy(wire)
-                agent._cache_t0 = started
-        details = {"reason": stop, **({"stop_details": data["stop_details"]} if data.get("stop_details") else {})}
-        return {"output": data.get("content") or [], "model": data.get("model"), "stop_reason": stop,
-                "status": "incomplete" if stop in ("max_tokens", "model_context_window_exceeded") else "completed",
-                "incomplete_details": details if stop in ("max_tokens", "refusal", "model_context_window_exceeded")
-                else None,
-                "refusal": (data.get("stop_details") or {"type": "refusal"}) if stop == "refusal" else None,
-                "input_transformations": data.get("input_transformations"), "usage": u}
+        return msg.to_dict()
 
     @staticmethod
     def usage(data: dict[str, Any]) -> dict[str, Any]:

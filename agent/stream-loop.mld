@@ -2,8 +2,8 @@ import { @prepareTool } from "./tools.mld"
 import { @completion } from "./response.mld"
 import { @turnRoute } from "./transcript.mld"
 
->> Browser and ACP users can stop mid-token. The host owns the open stream and provider-shaped
->> transcript. Only dispatch inputs and response facts cross this channel, not credentials or raw events.
+>> Browser and ACP users can stop mid-token. The provider stream runs separately from this turn planner.
+>> Only dispatch inputs and response facts cross this channel, not credentials or raw events.
 exe @tools(calls, timeout, exchange) = [
   for @call in @calls [
     let @instruction = @prepareTool(@call, @timeout)

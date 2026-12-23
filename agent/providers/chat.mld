@@ -1,4 +1,4 @@
-import { @event, @readBlock, @progress } from "./sse.mld"
+import { @display, @event, @readBlock, @progress } from "./sse.mld"
 import { @mlldTool } from "../tools.mld"
 import { @chatOptions } from "./chat_options.mld"
 import { @failure, @deployment, @inputText, @messageText, @pick } from "./openai.mld"
@@ -165,7 +165,27 @@ exe @chatProgress(delta, thinking, previous) = [
   => @progress(@writing ? "writing" : "thinking", @size, @previous)
 ]
 
-exe @finishChat(state, done, diagnostic) = [
+>> The GUI transcript keeps Chat messages as-is, including vendor fields on tool calls and reasoning.
+exe @displayChat(state, calls, reply) = [
+  if @reply.status == "interrupted" [ => @reply ]
+  if @state.reason [ @display("response.reasoning_summary_part.done") ]
+  @display("response.output_item.done")
+  @display("response.completed")
+  let @tools = for @call in @calls [
+    let @keys = @call.mx.keys.filter(@item != "index")
+    let @id = @call.id ? @call.id : `call_${@mx.for.index}`
+    let @fields = @pick(@call, @keys)
+    => { type: "function", ...@fields, id: @id }
+  ]
+  let @msg = {
+    role: "assistant", content: @state.text || @tools.length ? @state.text : null,
+    "tool_calls"?: @tools.length ? @tools : null, "reasoning_content"?: @state.reason ? @state.reason : null,
+    "reasoning_details"?: @state.details.length ? @state.details : null
+  }
+  => { ...@reply, output: @reply.refusal ? {} : @msg }
+]
+
+exe @finishChat(state, done, diagnostic, live) = [
   >> Some compatible servers omit [DONE]; a tool call always needs an explicit finish reason.
   let @calls = @state.slots.mx.keys.map(@state.slots[@item]).sortBy(@item.index)
   if !@state.finish && (!@done || @calls.length) [ => { status: "interrupted" } ]
@@ -174,6 +194,7 @@ exe @finishChat(state, done, diagnostic) = [
     "reasoning_content"?: @state.reason, "reasoning_details"?: @state.details.length ? @state.details : null
   }
   let @reply = @chatReply(@msg, @state.finish, @state.model, @state.usage)
+  if @live == "display" [ => @displayChat(@state, @calls, @reply) ]
   if !@diagnostic [ => @reply ]
   let @counts = { completed: @reply.status == "completed" ? 1 : 0,
                   items: @reply.output.length, count: @state.count + (@done ? 1 : 0) }
@@ -186,11 +207,11 @@ exe @readChat(stream, blocks, diagnostic, live) = [
     let @prior = @input ?? { index: 0, count: 0, text: "", reason: "", details: [], slots: {},
                              refused: false, meter: { chars: 0, sent: 0 } }
     let @block = @stream == null ? @blocks[@prior.index] : @readBlock(@stream)
-    if @block == null => done @finishChat(@prior, false, @diagnostic)
+    if @block == null => done @finishChat(@prior, false, @diagnostic, @live)
     >> Dropping a malformed delta could turn two unrelated fragments into a valid tool argument.
     let @frame = @event(@block, @prior.index, { type: "invalid" })
     if !@frame => continue { ...@prior, index: @prior.index + 1 }
-    if @frame.type == "[DONE]" => done @finishChat(@prior, true, @diagnostic)
+    if @frame.type == "[DONE]" => done @finishChat(@prior, true, @diagnostic, @live)
     if @frame.error || @frame.type == "error" => done @failure(@frame, null, null)
     if @frame.type == "invalid" => done { status: "interrupted" }
     let @choice = @frame.choices[0]
@@ -200,7 +221,12 @@ exe @readChat(stream, blocks, diagnostic, live) = [
     if @choice.finish_reason == "error" => done { status: "interrupted" }
     let @details = @delta.reasoning_details ?? []
     let @thinking = @delta.reasoning_content ?? @delta.reasoning ?? ""
-    let @meter = @live ? @chatProgress(@delta, @thinking, @prior.meter) : null
+    if @live == "display" [
+      if @pieces.length || @details.length [ @display("activity") ]
+      @display("response.reasoning_summary_text.delta", @thinking)
+      @display("response.output_text.delta", @delta.content)
+    ]
+    let @meter = @live == "progress" ? @chatProgress(@delta, @thinking, @prior.meter) : null
     continue {
       index: @prior.index + 1, count: @prior.count + 1, meter: @meter,
       text: `${@prior.text}${@delta.content ?? ""}`, reason: `${@prior.reason}${@thinking}`,

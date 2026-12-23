@@ -1370,13 +1370,15 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
 
     if legacy:
         monkeypatch.setattr(stream, "supports_host_modules", lambda live: False)
-    probes, executions, results, receipts = [], [], [], []
+    probes, executions, results, receipts, posts = [], [], [], [], []
     request = mlldlive.LiveMlld.request
 
     def observe(self, method, **params):
         req = request(self, method, **params)
         if method == "process" and params.get("hostModules") == {}:
             probes.append(req.id)
+        if method == "execute" and params["filepath"].endswith("display.mld"):
+            posts.append((params["payload"]["provider"], params["tape"]))
         if method == "execute" and params["filepath"].endswith("stream.mld"):
             executions.append((req.id, params.get("hostModules")))
         if method == "host:result":
@@ -1414,18 +1416,150 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         assert len(probes) == (0 if legacy else 1)
         (request_id, bindings), = executions
         if bindings is not None:
+            assert posts == [("openai-responses", False)]
             assert not legacy and bindings == {"@firmhand/stream": {"exchange": ["action"]}}
             assert not receipts and len(results) == len(actions)
             assert len({call_id for _, call_id, _ in results}) == len(actions)
             assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
         else:
-            assert not results and receipts == ["receipt", "answer"] * len(actions)
+            assert not posts and not results and receipts == ["receipt", "answer"] * len(actions)
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "stopped_max_turns"
         assert len(srv.requests) == 1
         transcript = (session.sessions_dir() / sid / "transcript.json").read_text()
         assert transcript.count("timeout_s must be between") == 2
     finally:
         srv.close()
+
+
+@pytest.mark.parametrize("provider", ["openai-responses", "openai-chat", "anthropic"])
+def test_stream_display_preserves_provider_history_without_exposing_tool_deltas(project, monkeypatch, provider):
+    import uuid
+    import fakes
+    from fake_providers import FakeAnthropic, text, thinking, tool_use
+    from firmhand.host import stream
+    from firmhand.runtime import mlldlive
+
+    source = 'show "tool-private"'
+    if provider == "openai-responses":
+        send = fakes.send_sse
+
+        def with_summary(handler, events):
+            frames = [{"type": "response.reasoning_summary_text.delta", "delta": "Reviewing"},
+                      {"type": "response.reasoning_summary_part.done"},
+                      {"type": "response.function_call_arguments.delta", "delta": source}]
+            send(handler, [*frames, *events] if len(srv.requests) == 1 else events)
+
+        monkeypatch.setattr(fakes, "send_sse", with_summary)
+        srv = FakeResponses([[call("mlld", 1, source=source)], [say("Ready")]])
+    elif provider == "openai-chat":
+        extra = {"extra_content": {"google": {"thought_signature": "signed-data"}}}
+        srv = FakeChat([{"reasoning": "Reviewing", "tool_calls": [("mlld", {"source": source}, extra)]},
+                        {"content": "Ready"}])
+    else:
+        srv = FakeAnthropic([[thinking("Reviewing", "signed-data"), tool_use("mlld", 1, source=source)],
+                             [text("Ready")]])
+    marker = uuid.uuid4().hex
+    monkeypatch.setenv("DISPLAY_TEST", marker)
+    native, posts, leaks = [], [], []
+    probe, request = stream.supports_host_modules, mlldlive.LiveMlld.request
+
+    def check(live):
+        native.append(probe(live))
+        return native[-1]
+
+    def observe(self, method, **params):
+        if marker in str(params):
+            leaks.append(method)
+        if method == "execute" and params["filepath"].endswith("display.mld"):
+            posts.append(params["payload"]["provider"])
+        return request(self, method, **params)
+
+    monkeypatch.setattr(stream, "supports_host_modules", check)
+    monkeypatch.setattr(mlldlive.LiveMlld, "request", observe)
+    try:
+        session.save_setting("provider", provider)
+        session.save_setting("api_base", srv.url)
+        session.save_setting("api_key_env", "DISPLAY_TEST")
+        session.set_trust(project.hub.cwd, True)
+        sid, seen = project.request("/api/sessions", {})[1]["id"], []
+        project.events(sid, seen)
+        project.request(f"/api/sessions/{sid}/message", {"text": "check"})
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="display stream")
+    finally:
+        srv.close()
+    assert next(e for e in seen if e["type"] == "turn_end")["status"] == "replied"
+    assert native and posts == ([provider, provider] if native[0] else [])
+    assert len(srv.requests) == 2 and not leaks
+    assert all(marker in str(headers) for headers in srv.headers)
+    assert "".join(e["delta"] for e in seen if e["type"] == "reasoning") == "Reviewing"
+    assert "".join(e["delta"] for e in seen if e["type"] == "text") == "Ready"
+    assert len([e for e in seen if e["type"] == "tool_start"]) == 1
+    replay = json.dumps(srv.requests[1])
+    assert "tool-private" in replay and ("enc0" if provider == "openai-responses" else "signed-data") in replay
+
+
+@pytest.mark.parametrize("ending", ["refusal", "cut", "stall"])
+def test_stream_display_before_rejection_never_authorizes_a_tool(project, monkeypatch, ending):
+    import fakes
+    from test_stream_stall import PING, stall_first
+
+    send = fakes.send_sse
+
+    def reject(handler, events):
+        frames = list(events)
+        if ending == "refusal":
+            frames[-1]["response"]["refusal"] = {"type": "refusal"}
+        else:
+            frames.pop()
+        send(handler, frames)
+
+    srv = FakeResponses([[say("Provisional"), call("mlld", 1, source="show 42")]])
+    if ending == "stall":
+        head = b'data: {"type":"response.output_text.delta","delta":"Provisional"}\n\n'
+        stall = stall_first(srv, head, PING)
+    else:
+        monkeypatch.setattr(fakes, "send_sse", reject)
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid, seen = project.request("/api/sessions", {})[1]["id"], []
+        host = project.hub.controller(sid).agent
+        host.cfg.update(stream_max_retries=0, request_max_retries=0, stream_idle_timeout_ms=300)
+        project.events(sid, seen)
+        project.request(f"/api/sessions/{sid}/message", {"text": "check"})
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="rejected stream")
+        if ending == "stall":
+            assert stall.client_gave_up() and stall.calls == 1
+        else:
+            assert len(srv.requests) == 1
+    finally:
+        srv.close()
+    assert "".join(e["delta"] for e in seen if e["type"] == "text") == "Provisional"
+    assert not any(e["type"] == "tool_start" for e in seen)
+    expected = "stopped_refusal" if ending == "refusal" else "error"
+    assert next(e for e in seen if e["type"] == "turn_end")["status"] == expected
+    assert not any(item.get("role") == "assistant" or item.get("type") == "function_call" for item in host.items)
+
+
+def test_stream_display_retries_without_unsupported_options_and_accepts_json(project):
+    srv = FakeChat([("error", 400, {"error": {"message": "unsupported stream_options"}}),
+                    ("json", {"content": "Finished"})])
+    try:
+        session.save_setting("provider", "openai-chat")
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid, seen = project.request("/api/sessions", {})[1]["id"], []
+        project.events(sid, seen)
+        project.request(f"/api/sessions/{sid}/message", {"text": "check"})
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="compatible JSON reply")
+    finally:
+        srv.close()
+    first, second = srv.requests
+    assert "stream_options" in first and "stream_options" not in second
+    assert first["messages"] == second["messages"]
+    assert next(e for e in seen if e["type"] == "turn_end")["status"] == "replied"
+    history = project.request(f"/api/sessions/{sid}")[1]["history"]
+    assert [e["text"] for e in history if e["type"] == "assistant"] == ["Finished"]
 
 
 def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():

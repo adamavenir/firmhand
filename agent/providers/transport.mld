@@ -93,4 +93,35 @@ exe @apiComplete(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-export { @apiComplete }
+>> Streaming GUI clients keep provider-shaped history. Never return response headers, request options or secrets.
+exe @displayPost(request) = [
+  let @cfg = { provider: @request.provider, keyed: @request.keyed, display: true,
+               stream_idle_timeout_ms: @request.idle }
+  let @sent = try @send(@cfg, @request.url, { method: "POST", headers: @request.headers, body: @request.body })
+  if !@sent.ok [ => { reply: @transportFailure(@sent.error) } ]
+  let @r = @sent.value
+  let @after = @retryAfter(@r.retryAfter ?? @r.headers["retry-after"], @now.parseTime())
+  if !@r.ok [ => { http: @r.status, body: @r.body, after: @after } ]
+  let @result = @r.reply ?? @r.body
+  let @cut = { reply: { status: "interrupted" } }
+  >> Some gateways ignore stream:true. Don't let a partial JSON tool through the non-SSE path either.
+  if !@result.isObject() [ => @cut ]
+  if @cfg.provider == "openai-responses" && @result.output.isArray() [
+    let @calls = @result.output.filter(@item.type == "function_call")
+    let @unfinished = @calls.some(@item.status != null && @item.status != "completed")
+    if @unfinished || (@calls.length && @result.status == "incomplete") [ => @cut ]
+  ]
+  if @r.reply [ => { reply: @r.reply, after: @after } ]
+  if @cfg.provider == "openai-chat" [
+    let @choice = @result.choices[0]
+    if @result.output || (@choice.message.tool_calls && @choice.finish_reason == "length") [ => @cut ]
+  ]
+  if @cfg.provider == "anthropic" [
+    if !@result.content.isArray() [ => @cut ]
+    let @tool = @result.content.some(@item.type == "tool_use")
+    if @tool && @result.stop_reason != "tool_use" && @result.stop_reason != "refusal" [ => @cut ]
+  ]
+  => { body: @r.body }
+]
+
+export { @apiComplete, @displayPost }

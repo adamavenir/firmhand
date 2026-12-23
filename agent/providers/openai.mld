@@ -1,4 +1,4 @@
-import { @event, @readBlock, @progress, @streamResult } from "./sse.mld"
+import { @display, @event, @readBlock, @progress, @streamResult } from "./sse.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
 import { @mlldTool } from "../tools.mld"
 
@@ -129,8 +129,12 @@ exe @readEvents(stream, blocks, diagnostic, live) = [
     if @block == null => done { status: "interrupted" }
     let @frame = @event(@block, @prior.index)
     if !@frame => continue { ...@prior, index: @prior.index + 1 }
+    if @live == "display" [
+      let @hidden = ["response.function_call_arguments.delta", "response.output_item.added", "response.created"]
+      @display(@hidden.includes(@frame.type) ? "activity" : @frame.type, @frame.delta)
+    ]
     if @terminal.includes(@frame.type) => done @finishResponse(@frame, @prior, @diagnostic)
-    let @meter = @live ? @responseProgress(@frame, @prior.meter) : null
+    let @meter = @live == "progress" ? @responseProgress(@frame, @prior.meter) : null
     let @added = @frame.type == "response.output_item.added" && @frame.item.type == "function_call"
     let @kept = @frame.type == "response.output_item.done" && @frame.item.isObject()
     let @pos = (@frame.output_index ?? @prior.items.length) * 1

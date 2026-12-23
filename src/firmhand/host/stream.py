@@ -5,10 +5,12 @@ import contextlib
 import json
 import os
 import shutil
+import time
 
-from firmhand.runtime import agent, auth, compaction, progress
+from firmhand.runtime import agent, auth, compaction, mlldlive, progress, providers
 
 from . import AGENT_DIR, pinned_project, project
+from .connection import Stop, endpoint, provider_project
 from .driver import Driver, host_call, native_context, status_facts, supports_host_modules, tool_timeout
 from .history import History, HistoryError
 
@@ -43,6 +45,80 @@ class StreamTurn:
         self.phase = "stage"
         self.failure = None
         self.progress = progress.Reminder() if host.cfg.get("progress_updates") is True else None
+
+    def provider_post(self, url, headers, body):
+        host = self.host
+        try:
+            target = endpoint(url)
+        except (ValueError, Stop) as exc:
+            raise agent.ModelError(0, "Invalid provider endpoint.") from exc
+        # Keep the credential out of the planner, workspace and all live RPCs, including on refresh.
+        env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}
+        key = headers.get("x-api-key") or headers.get("Authorization", "").removeprefix("Bearer ")
+        if key:
+            env["FIRMHAND_NEXT_ACCESS"] = key
+        allowed = ("Content-Type", "session_id", "x-session-id", "anthropic-version")
+        public = {k: v for k, v in headers.items() if k in allowed}
+        public["User-Agent"] = host.user_agent
+        payload = dict(provider=host.provider.name, url=url, headers=public, body=body, keyed=bool(key),
+                       idle=round(1000 * providers.response_timeout(host)))
+
+        # mlld enforces the byte-idle limit. Pings can keep that socket alive without advancing the reply.
+        limit = providers.stall_timeout(host)
+        last = None
+
+        def check(*_):
+            host._check_cancel()
+            if last is not None and time.monotonic() - last > limit:
+                raise providers.StreamStalled(f"only keep-alives and no reply data for {limit:g} s")
+
+        def receive(frame):
+            nonlocal last
+            if frame["type"] != "state:write":
+                return
+            write = frame["write"]
+            event = write["value"]
+            if write["path"] != "display" or not isinstance(event, dict):
+                raise HistoryError("Unexpected provider display event")
+            last = time.monotonic()
+            host._response_started = True
+            if event["event"] != "activity":
+                host._on_stream(event["event"], {"delta": event["delta"]} if "delta" in event else {})
+
+        with provider_project(project(), *target) as root:
+            with contextlib.closing(mlldlive.LiveMlld(self.planner.live.argv, str(root), env, os.devnull)) as live:
+                host._check_cancel()
+                req = live.request("execute", filepath=str(root / "display.mld"), payload=payload, state={}, tape=False)
+                frame = req.wait(float("inf"), receive, check)
+        host._check_cancel()
+        if "error" in frame:
+            raise HistoryError("Provider request failed in mlld")
+        result = json.loads(frame["result"]["output"])
+        # A gateway may quote its incoming headers in an error. Never pass the credential into call tracing.
+        if result.get("http") and key and key in str(result["body"]):
+            result["body"] = "Provider rejected the request (details withheld)."
+        return self.provider_result(result)
+
+    def provider_result(self, result):
+        after = result.get("after")
+        if result.get("http"):
+            error = result["body"]
+            detail = error if isinstance(error, str) else json.dumps(error)
+            raise providers.HTTPStatusError(int(result["http"]), detail, after)
+        if "body" in result:
+            return result["body"]
+        reply = result["reply"]
+        if reply.get("status") in ("completed", "incomplete"):
+            return reply["message"] if self.host.provider.name == providers.ANTHROPIC else reply
+        if reply.get("status") == "interrupted":
+            raise providers.StreamInterrupted("the stream ended before a complete reply")
+        if reply.get("status") == "network":
+            raise TimeoutError("provider connection failed")
+        if reply.get("category") == "provider":
+            code = reply.get("code")
+            error = json.dumps({"error": {"code": code, "message": code or "provider stream failed"}})
+            raise providers.StreamFailure(code, error, reply.get("after", after))
+        raise agent.ModelError(0, "Provider HTTP transport failed.")
 
     def stream(self):
         host = self.host
@@ -162,7 +238,11 @@ class StreamTurn:
             options = {"state": {}, "asks": "host", "askTimeoutMs": 86_400_000}
         req = self.planner.live.request("execute", filepath=str(project() / entry), payload=payload,
                                         tape=False, **options)
-        frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
+        host.provider_post = self.provider_post if native else None
+        try:
+            frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
+        finally:
+            host.provider_post = None
         if "error" in frame or pending is not None:
             raise HistoryError("Streaming turn failed in mlld")
         status = json.loads(frame["result"]["output"])["status"]

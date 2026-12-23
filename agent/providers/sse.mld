@@ -12,8 +12,19 @@ exe @event(block, index, invalid = null) = [
   => { ...@parsed.value, slot: @parsed.value.index, index: @index, type: @kind }
 ]
 
->> A refusal can arrive after the last delta. Only fixed phases and counts may leave the interpreter before then.
-state external .untrusted @activity = { progress: object? }
+>> Terminal progress never carries provisional text. Only the separate display entry opts in to live deltas.
+state external .untrusted @activity = { progress: object?, display: object? }
+
+exe @display(kind, delta = null) = [
+  let @text = ["response.output_text.delta", "response.reasoning_summary_text.delta"]
+  let @ends = ["response.output_item.done", "response.completed", "response.reasoning_summary_part.done"]
+  if @text.includes(@kind) && @delta.isString() && @delta.length [
+    @activity.set({ display: { event: @kind, delta: @delta } })
+  ]
+  if @ends.includes(@kind) [ @activity.set({ display: { event: @kind } }) ]
+  if @kind == "activity" [ @activity.set({ display: { event: "activity" } }) ]
+  => null
+]
 
 exe @progress(phase, size, previous) = [
   let @chars = @previous.chars + @size
@@ -52,7 +63,9 @@ exe @streamResult(opened, cfg, reader) = [
     => { ok: @stream.ok, status: @stream.status, headers: @stream.headers,
          body: @parsed.ok ? @parsed.value : @raw.value }
   ]
-  let @events = try @reader(@stream, null, @cfg.diagnostic, @cfg.report_progress)
+  let @mode = @cfg.display ? "display" : (@cfg.report_progress ? "progress" : null)
+  if @cfg.display [ @display("activity") ]
+  let @events = try @reader(@stream, null, @cfg.diagnostic, @mode)
   >> A terminal event is not proof of a complete framed body. Check the remaining framing without
   >> accepting any more events. A close-delimited provider may keep the connection open indefinitely.
   if @events.ok && (@stream.headers["content-length"] || @stream.headers["transfer-encoding"]) [
@@ -60,7 +73,8 @@ exe @streamResult(opened, cfg, reader) = [
     if !@tail.ok [ => { ok: true, reply: { status: "interrupted" } } ]
   ]
   let @closed = @stream.close()
-  => { ok: true, reply: @events.ok ? @events.value : { status: "interrupted" } }
+  => { ok: true, reply: @events.ok ? @events.value : { status: "interrupted" },
+       retryAfter: @stream.headers["retry-after"] }
 ]
 
-export { @event, @readBlock, @progress, @streamResult }
+export { @display, @event, @readBlock, @progress, @streamResult }

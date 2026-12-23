@@ -425,8 +425,13 @@ are untrusted. Older builds use `stream.mld` with state and a fixed receipt ques
 The turn loop issues ordered stage, stream, accept, tool and commit operations. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
 partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
-These clients still use the Python stream reader; native HTTP streaming applies to the terminal and direct
-agent, not to this loop.
+On interpreters with host modules, `display.mld` reads Responses, Chat Completions and Anthropic Messages
+HTTP streams with the same native reducers as the terminal. Each POST runs in a separate, tape-free interpreter
+with a secret scoped to the validated endpoint. Only text, provider summaries and block boundaries go to the UI;
+private tool fragments count as activity but are not displayed. Stopping a reply keeps the text already shown.
+A late refusal cannot retract displayed deltas, but discards the response before tool dispatch. The native 5 MiB
+response cap applies. Older interpreters, WebSocket steering, Vertex, Copilot and non-streaming HTTP requests keep
+their previous transports.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
 context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
