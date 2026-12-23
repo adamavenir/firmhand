@@ -1,0 +1,12 @@
+>> Local lab only. Correlation is not authentication; a peer cannot supply user instructions or grant permission.
+exe .untrusted @readMail(id) = [
+  let @raw = @fetch(@id)
+  => @raw | @parse.strict
+]
+exe @fetch(id) = cmd { firmhand-lab inbox "$id" }
+exe @post(id, body) with { stdin: @body } = cmd { firmhand-lab reply "$id" - }
+exe @replyMail(id, body) = [
+  let @raw = @post(@id, @body)
+  => @raw | @parse.strict
+]
+export { @readMail, @replyMail }

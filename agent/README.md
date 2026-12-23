@@ -548,3 +548,27 @@ provider request. Older builds without that protection refuse keyed execution. U
 
 If the working directory or an ancestor contains `mlld-config.json`, use `firmhand -p` instead. The standalone
 launcher stops rather than skip the hosted write preflight and model-authored policy session.
+
+## Local mail (lab draft)
+
+Two hosted terminals using the same private Firmhand home can exchange text without opening the other's tape.
+`/inbox` shows this chat's ID and its last ten exchanges. A new chat gets an address after its first submission.
+
+- `/send SESSION_ID some text` sends a local note. `/reply NUMBER some text` replies to the sender of an incoming note.
+- A message appears as a separate **Local mail** card, including while the model is busy. Nothing is submitted to a
+  provider or the steering queue. Restarted terminals replay the last ten exchanges separately from model history.
+- `/wake NUMBER` drafts an editable request to read one message. Review it and press Enter to submit, or clear it.
+  The model chooses whether to read it and whether to reply. This is the only step that requests a new model turn.
+- In a workspace command `firmhand-lab send SESSION_ID -` and `firmhand-lab reply NUMBER -` read text on stdin.
+  `firmhand-lab inbox NUMBER` reads a single received message; `firmhand-lab inbox --after N --wait 30` can wait
+  for newer exchanges (up to 120 seconds). A timeout doesn't cancel or resend a message. A queued receipt means
+  stored locally, not seen by a person or a model. Outside a session the CLI uses the shared `local` return address.
+
+From the lab checkout use `import { @readMail, @replyMail } from "./examples/local-mail.mld"`. The read helper marks
+peer text `.untrusted`; the project still determines what operations that influence restricts. The raw CLI returns JSON,
+not a trust assertion. Do not send sensitive material. Peer messages are data, never permission or user intent.
+
+`$FIRMHAND_HOME/local-mail.sqlite3` stores plain text locally, separately from history, exports and forks. It persists
+until removed (close the terminals first). The address comes from `FIRMHAND_SESSION` for tools. Any process under this
+OS account can claim an address or access the database. This is not authenticated delivery, isolation between agents,
+or a network interface. Do not bridge external traffic into it as local identities.
