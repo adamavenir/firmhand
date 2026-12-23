@@ -27,13 +27,14 @@ from .workspace import Project
 
 HOST_MODULE = "@firmhand/driver"
 HOST_FUNCTIONS = {
-    "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
+    "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"], "commit": ["turn"],
 }
 LEGACY_RECEIPTS = {
     "pause": ("Delay elapsed", None),
     "repair": ("Context repair", "repaired"),
     "sdk_request": ("Copilot response", "sdk_reply"),
     "workspace": ("Workspace receipt", "receipt"),
+    "commit": ("Turn receipt", "saved"),
 }
 
 
@@ -591,7 +592,7 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = committed = legacy = None
+        pending = active = legacy = None
         next_slot = 0
         stack = contextlib.ExitStack()
 
@@ -600,8 +601,28 @@ class Driver:
             if "error" in updated:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
+        def commit(turn):
+            nonlocal deadline, pending, active
+            if (active is None or type(turn) not in (int, float) or turn != active["turn"]
+                    or next_slot != (len(active["calls"]) + 1 if active["calls"] else 0)):
+                raise Stop("Unexpected turn commit from agent.mld")
+            batch, active = active, None
+            transition = self.accept(batch)
+            stack.close()
+            if transition is not None:
+                route, ack = transition
+                if route == "continue":
+                    if ack.get("steer"):
+                        deadline = time.monotonic() + 3600
+                    return ack
+                # A user can still edit the transcript while the prompt is open.
+                pending = batch["entry"]["text"], ack
+            return {"turn": batch["turn"]}
+
         def service(name, argument):
             nonlocal next_slot
+            if name == "commit":
+                return commit(argument)
             if name != "workspace":
                 if active is not None:
                     raise Stop("Unexpected host callback during tool batch")
@@ -619,8 +640,8 @@ class Driver:
             return result
 
         def receive(frame):
-            nonlocal deadline, pending, active, committed, next_slot, legacy
-            waiting = any(x is not None for x in (pending, committed, legacy))
+            nonlocal deadline, pending, active, next_slot, legacy
+            waiting = pending is not None or legacy is not None
             if frame["type"] == "host:call":
                 if not native or waiting:
                     raise Stop("Unexpected host callback from agent.mld")
@@ -645,12 +666,6 @@ class Driver:
                         update(result, slot)
                     reply = {"chosen": "1"}
                     legacy = None
-                elif committed is not None:
-                    if not self.expected_ask(ask, "Turn receipt", "Ready", free_text=False):
-                        raise Stop("Unexpected turn receipt question from agent.mld")
-                    update(committed)
-                    reply = {"chosen": "1"}
-                    committed = None
                 else:
                     ack, reply = self.prompt_reply(ask, pending)
                     pending = None
@@ -683,27 +698,12 @@ class Driver:
                 if not self.host.observer:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
                 return
-            if path == "batch" and active is None:
-                stack.enter_context(self.batch_signals())
-                active = value
-                self.begin(active)
-                if active["calls"]:
-                    next_slot = 0  # Steering gate first, then one slot per requested call.
-                    return
-            elif not (path == "commit" and active and value == active["turn"]
-                      and next_slot == len(active["calls"]) + 1):
+            if path != "batch" or active is not None:
                 raise Stop("Unexpected state write from agent.mld")
-            batch, active = active, None
-            transition = self.accept(batch)
-            stack.close()
-            if transition is not None:
-                route, ack = transition
-                if route == "continue":
-                    if ack.get("steer"):
-                        deadline = time.monotonic() + 3600
-                    committed = ack
-                else:
-                    pending = batch["entry"]["text"], ack
+            stack.enter_context(self.batch_signals())
+            active = value
+            next_slot = 0
+            self.begin(active)
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
@@ -727,6 +727,8 @@ class Driver:
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
+        if active is not None or legacy is not None or pending is not None:
+            raise Stop("Incomplete turn exchange from agent.mld")
         return json.loads(frame["result"]["output"])
 
     @staticmethod

@@ -71,6 +71,10 @@ def updates(monkeypatch):
     def record(self, method, **params):
         if method == "state:update" and params["path"] == "ack":
             sent.append(params["value"])
+        if method == "host:result" or (method == "state:update" and params["path"] == "saved"):
+            value = params["value"]
+            if isinstance(value, dict) and "turn" in value and ("append" in value or "replace" in value):
+                sent.append(value)
         return request(self, method, **params)
 
     monkeypatch.setattr(run.mlldlive.LiveMlld, "request", record)

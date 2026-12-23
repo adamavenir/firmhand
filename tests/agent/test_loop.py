@@ -154,6 +154,52 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     assert len(server.requests) == 1
 
 
+@pytest.mark.parametrize("fault", ["early", "wrong_turn", "duplicate", "missing"])
+def test_checkpoint_requires_one_commit_after_last_tool(launch, tmp_path, monkeypatch, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")]]
+    execute = Mock(return_value="Done.")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    script = run.AGENT_DIR / "loop.mld"
+    source = script.read_text()
+    commit = "let @saved = @services.commit(@turn)"
+    if fault == "early":
+        dispatch = "let @results = @dispatch("
+        source = source.replace(dispatch, "let @early = @services.commit(@turn)\n    " + dispatch)
+    elif fault == "wrong_turn":
+        source = source.replace(commit, "let @saved = @services.commit(@turn + 1)")
+    elif fault == "duplicate":
+        source = source.replace(commit, commit + "\n    let @again = @services.commit(@turn)")
+    else:
+        source = source.replace(commit, 'done { status: "done", answer: "Not saved" }')
+    assert source != script.read_text(), "fault was not injected"
+    script.write_text(source)
+    assert run.main() == 1
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    expected = "Incomplete turn exchange" if fault == "missing" else "Unexpected turn commit"
+    assert expected in fakes.meta(directory)["finish_summary"]
+    assert execute.call_count == (0 if fault == "early" else 1)
+    assert len(server.requests) == 1
+    assert sum(e["type"] == "firmhand.context" for e in history_events(directory)) == (fault == "duplicate")
+
+
+def test_failed_commit_does_not_acknowledge_or_repeat_tool(launch, tmp_path, monkeypatch, updates):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Resumed.")]]
+    execute = Mock(return_value="Done.")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    with monkeypatch.context() as patch:
+        patch.setattr(run.History, "commit", Mock(side_effect=run.HistoryError("Checkpoint failed")))
+        assert run.main() == 1
+    assert not updates and len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    assert "Checkpoint failed" in fakes.meta(directory)["finish_summary"]
+    assert run.main(["--resume", directory.name, "-p", "Continue."]) == 0
+    execute.assert_called_once()
+    result, = [item for item in server.requests[1]["input"] if item["type"] == "function_call_output"]
+    assert result["output"] == "Done."
+
+
 def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatch):
     server, _ = launch
     execute = Mock(return_value="ran")

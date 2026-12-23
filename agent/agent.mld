@@ -4,7 +4,7 @@ import { @drive } from "./loop.mld"
 >> Older interpreters need a state slot and a wake-up question for each synchronous host call.
 state external .untrusted @legacy = {
   sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?, pause: number?,
-  workspace: object?, receipt: object?
+  workspace: object?, receipt: object?, commit: number?, saved: object?
 }
 
 exe @sdk_request(body) = [
@@ -27,9 +27,14 @@ exe @workspace(intent) = [
   => match ask "Workspace receipt" [ "Ready" => @legacy.receipt ]
 ]
 
+exe @commit(turn) = [
+  @legacy.set({ commit: @turn })
+  => match ask "Turn receipt" [ "Ready" => @legacy.saved ]
+]
+
 const @start = @bootstrap(@input.sdk, @input.cli)
 const @services = @start.standalone ? null : {
-  pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace
+  pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace, commit: @commit
 }
 const @result = @drive(@start, null, @services)
 => @result

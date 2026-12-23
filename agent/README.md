@@ -132,9 +132,9 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
 after its checkpoint. `loop.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
-limit). The launcher handles only fixed chat and receipt questions, never a guard or
-policy review. Ordinary follow-ups send
-only the new text and context delta. Edits replace context; restarting uses the tape. A provider error
+limit). With host modules this is the only question. Older builds also use fixed receipt questions. The
+launcher never answers guard or policy reviews. Ordinary follow-ups send only the new text and context delta.
+Edits replace context; restarting uses the tape. A provider error
 ends the run. Only credential refresh or changing model settings restarts the driver between prompts.
 
 In an interactive POSIX terminal, **Enter steers**: type a new message while the agent works. A running script
@@ -224,7 +224,7 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
 - With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)` and `workspace(intent)` use
+  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `workspace(intent)` and `commit(turn)` use
   `host:call` and `host:result` with untrusted results. The host accepts SDK calls only on a Copilot
   connection. One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
@@ -335,9 +335,10 @@ checkpoints a pending batch before any script can start. `loop.mld` calls `works
 steering and interruption, then sends one validated script, validation error or skip reason per numbered slot.
 The host checks turn, sequence number and call ID before executing. Each callback returns the recorded transcript
 item and the steering and interruption flags for the next call. Neither script text nor tool output travels through
-chat input. After the last result, mlld emits `commit` and appends the ordered results to its own conversation.
-A turn receipt wakes the loop after the host saves the checkpoint.
-It carries only the delta unless an edit or image snapshot requires replacing the entire context.
+chat input. Every accepted turn, even a tool-free final answer, waits for `commit(turn)` before continuing.
+The host checks that all slots have returned and saves the checkpoint before acknowledging the turn. For a
+continuation, the callback returns a context delta or replacement and any steering. For a chat follow-up, the
+host sends the context update separately with the next message so it can include edits made while waiting.
 
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 

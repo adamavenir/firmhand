@@ -11,9 +11,9 @@ import { @callRecord } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
->> One outstanding turn at a time: state:update is a slot, not an event queue.
+>> Only real follow-up input needs an external ack: edits and images stay out of the chat answer.
 state external .untrusted @bridge = {
-  retry: object?, batch: object?, commit: number?, ack: object
+  retry: object?, batch: object?, ack: object
 }
 
 exe @dispatch(turn, calls, timeout, services) = [
@@ -41,13 +41,7 @@ exe @dispatch(turn, calls, timeout, services) = [
     if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
     continue { receipt: @next, items: [...@previous.items, @next.item] }
   ]
-  @bridge.set({ commit: @turn })
   => @results
-]
-
->> A tool receipt precedes the checkpoint. Wait for the host to persist the turn before continuing.
-exe @committed() = match ask "Turn receipt" [
-  "Ready" => @bridge.ack
 ]
 
 >> Wait for the next message without polling external state while the user is thinking.
@@ -199,6 +193,9 @@ exe @drive(start, harness, services) = [
     @bridge.set({ batch: @batch })
     if @batch.disposition == "refused" => done { status: "refused" }
     let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services)
+    >> Wait for the durable checkpoint even on final answers and tool-free retries.
+    let @saved = @services.commit(@turn)
+    if @saved.turn != @turn => bail "Unexpected checkpoint acknowledgement"
     let @empty = @batch.disposition == "empty"
     let @more = @batch.more
     if @empty && !@more => done { status: "empty" }
@@ -206,8 +203,8 @@ exe @drive(start, harness, services) = [
     if @route == "stop" => done { status: "done", answer: @batch.entry.text }
     let @message = @route == "prompt" ? @prompt() : null
     if !@more && @message == null => done { status: "done", answer: @batch.entry.text }
-    let @ack = @more ? @committed() : @bridge.ack
-    if @ack.turn != @turn => bail "Unexpected turn receipt"
+    let @ack = @more ? @saved : @bridge.ack
+    if @ack.turn != @turn => bail "Unexpected follow-up context"
     >> Steering arrives at a tool boundary, after every requested call has an outcome.
     let @messages = @more ? (@ack.steer ?? []) : [@message]
     let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)

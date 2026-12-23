@@ -16,6 +16,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
     executions = []
     callbacks = []
+    commits = []
     receipts = []
     answers = []
     request = run.mlldlive.LiveMlld.request
@@ -26,10 +27,15 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
             executions.append(req.proc)
             if "hostModules" in params:
                 assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
+                assert params["hostModules"]["@firmhand/driver"]["commit"] == ["turn"]
                 callbacks.append(req.id)
         if method == "host:result":
             assert params["requestId"] == callbacks[-1] and params["labels"] == [".untrusted"]
-            receipts.append(params["value"])
+            value = params["value"]
+            if "number" in value:
+                receipts.append(value)
+            else:
+                commits.append(value["turn"])
         if method == "state:update" and params["path"] == "receipt":
             assert not callbacks
             receipts.append(params["value"])
@@ -51,9 +57,10 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
     if callbacks:
         assert not legacy
-        assert answers == ["1", "Second?", "1", "Third?", "1"]
+        assert commits == [1, 2, 3, 4, 5]
+        assert answers == ["Second?", "Third?", "1"]
     else:
-        assert answers == ["1", "1", "1", "Second?", "1", "1", "1", "Third?", "1"]
+        assert answers == ["1"] * 4 + ["Second?"] + ["1"] * 4 + ["Third?", "1", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
     assert receipts[1]["item"]["output"].startswith("one\n") and receipts[3]["item"]["output"].startswith("two\n")
     assert all(len(u["append"]) == 1 for u in updates)
