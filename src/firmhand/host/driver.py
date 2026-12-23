@@ -23,6 +23,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
 from .history import History, HistoryError
+from .activity import workspace_pid
 from .workspace import Project
 
 HOST_MODULE = "@firmhand/driver"
@@ -1304,6 +1305,7 @@ def run_session(args, link, binary, screen):
             # Direct stderr writes move the cursor behind the full-screen renderer’s back.
             worker.host.log_to_stderr = False
             worker.host.observer = screen.event
+            screen.workspace_jobs.pid = lambda: workspace_pid(worker.host)
             worker.steering = screen.steering
         try:
             rc = worker.run()

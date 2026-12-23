@@ -1,0 +1,119 @@
+import subprocess
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from firmhand.host import activity
+
+
+def observed(text):
+    return activity.label(activity.observe(activity.parse(text), 10, 1))
+
+
+def test_counts_jobs_without_wrappers_helpers_or_unrelated_processes():
+    assert observed("""
+      10 1 /opt/bin/mlld
+      11 10 /bin/sh
+      12 11 claude
+      13 12 /bin/zsh
+      14 13 rg
+      15 10 node
+      16 15 /opt/bin/claude
+      17 10 -bash
+      18 17 cargo
+      19 18 rustc
+      20 1 codex
+      21 10 sh
+    """) == "2 agents: claude ×2 · 1 process: cargo"
+
+
+def test_agent_under_a_build_tool_and_plain_runtime():
+    assert observed("10 1 mlld\n11 10 make\n12 11 codex\n13 10 python3.12") == \
+        "1 agent: codex · 1 process: python3.12"
+
+
+def test_recycled_missing_and_cyclic_processes_are_ignored():
+    assert observed("10 2 mlld\n11 10 claude") == ""
+    assert observed("11 10 claude") == ""
+    assert observed("10 1 mlld\n11 12 cargo\n12 11 cargo") == ""
+
+
+@pytest.mark.parametrize("comm, name", [
+    ("npm exec tool --token SECRET", "npm"), ("/bin/tool /private/SECRET", "other"), ("node: worker", "node"),
+    ("\x1b[31mred", "other"), ("x" * 25, "other"), ("", "other"), ("-zsh", "zsh")])
+def test_names_are_safe_and_bounded(comm, name):
+    assert activity.safe_name(comm) == name
+
+
+def test_label_is_bounded():
+    assert activity.label([(False, name) for name in "abcde"]) == "5 processes: a, b, c, +2 more"
+
+
+def test_poll_clears_after_failure_and_does_not_sample_without_a_workspace(monkeypatch):
+    changes = []
+    monitor = activity.Monitor(threading.Event(), lambda: changes.append(monitor.text))
+    monkeypatch.setattr(activity.os, "getpid", lambda: 1)
+    calls = []
+
+    def run(argv, **options):
+        calls.append(argv)
+        if len(calls) > 1:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return SimpleNamespace(stdout=b"10 1 mlld\n11 10 claude\n")
+
+    monkeypatch.setattr(activity.subprocess, "run", run)
+    monitor.poll()
+    assert not calls
+    monitor.pid = lambda: 10
+    monitor.poll()
+    monitor.poll()
+    assert changes == ["1 agent: claude", ""]
+    assert calls[0][1:] == ["-axo", "pid=,ppid=,comm="]
+
+
+def test_tui_line_appears_only_with_activity(launch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host.terminal import Terminal
+
+    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
+          Terminal(list) as client):
+        def shown():
+            screen = client.app.renderer.last_rendered_screen
+            return screen and any("Running now · 1 agent: claude" in
+                                  "".join(row[x].char for x in range(80)) for row in screen.data_buffer.values())
+
+        assert not shown()
+        client.workspace_jobs.text = "1 agent: claude"
+        client.app.invalidate()
+        wait_until(shown, timeout=3)
+        client.workspace_jobs.text = ""
+        client.app.invalidate()
+        wait_until(lambda: not shown(), timeout=3)
+
+
+def test_four_native_agent_families():
+    assert observed("10 1 mlld-cli\n11 10 pi\n12 10 claude\n13 10 codex\n14 10 agy") == \
+        "4 agents: agy, claude, codex, +1 more"
+
+@pytest.mark.skipif(not activity.sys.platform.startswith(("darwin", "linux")), reason="requires POSIX ps")
+def test_workspace_descendant_is_visible_until_it_exits():
+    import sys
+
+    from repl_driver import wait_until
+
+    monitor = activity.Monitor(threading.Event(), lambda: None)
+    script = "import subprocess; subprocess.run(['sleep', '10'])"
+    with subprocess.Popen([sys.executable, "-c", script], start_new_session=True) as child:
+        host = SimpleNamespace(_live=SimpleNamespace(proc=child))
+        monitor.pid = lambda: activity.workspace_pid(host)
+        try:
+            wait_until(lambda: monitor.poll() or monitor.text == "1 process: sleep", timeout=3)
+        finally:
+            activity.os.killpg(child.pid, 15)
+            child.wait(timeout=3)
+    monitor.poll()
+    assert not monitor.text

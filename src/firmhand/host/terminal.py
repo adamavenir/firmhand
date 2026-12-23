@@ -29,7 +29,7 @@ from firmhand import __version__, attachments, brand, connections, inputs, mcp, 
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
-from . import accounts, export
+from . import accounts, activity, export
 from .toolview import ScriptViewer
 
 
@@ -293,7 +293,12 @@ class Composer(tui.InputArea):
         picker = Window(FormattedTextControl(self.host._picker))
         current = DynamicContainer(lambda: picker if self.host.picker else preview if self.host.viewing else chat)
         progress = Window(FormattedTextControl(self._shell_progress), dont_extend_height=True, wrap_lines=False)
-        return HSplit([current, ConditionalContainer(progress, filter=Condition(lambda: bool(self.host.shell)))])
+        workspace = Window(FormattedTextControl(self._workspace_activity), height=1, wrap_lines=False)
+        return HSplit([current, ConditionalContainer(progress, filter=Condition(lambda: bool(self.host.shell))),
+                       ConditionalContainer(workspace, filter=Condition(lambda: bool(self.host.workspace_jobs.text)))])
+
+    def _workspace_activity(self):
+        return [("class:dim", tui.fit(" Running now · " + self.host.workspace_jobs.text, max(1, self._width() - 1)))]
 
     def _shell_progress(self):
         job = self.host.shell
@@ -616,6 +621,7 @@ class Terminal(ui.PasteBuffer):
         self.turn_t0 = 0.0
         self.ready = threading.Event()
         self.closed = threading.Event()
+        self.workspace_jobs = activity.Monitor(self.closed, lambda: self.app.invalidate())
         self.error = None
         self.thread = threading.Thread(target=self._run, name="terminal")
         self.editor = Composer(self, vim=settings.get("editor_mode") == "vim")
@@ -1065,6 +1071,7 @@ class Terminal(ui.PasteBuffer):
     def __enter__(self):
         self.thread.start()
         self.ready.wait()
+        self.workspace_jobs.start()
         return self
 
     def __exit__(self, *exc):
