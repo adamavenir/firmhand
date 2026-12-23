@@ -67,14 +67,20 @@ def read(db, sid, key):
     return dict(row)
 
 
-def post(db, sid, destination, text, *, reply=False):
+def check_text(text):
+    if "#k=" in text and "&t=" in text:
+        raise MailError("Keep private WWWave links out of chat.")
     if not text.strip() or len(text.encode()) > 8192:
         raise MailError("Send 1–8192 bytes of text.")
     if any(c != "\n" and unicodedata.category(c) in ("Cc", "Cf") for c in text):
         raise MailError("Message contains control characters.")
+
+
+def post(db, sid, destination, text, *, reply=False):
+    check_text(text)
     parent = read(db, sid, destination) if reply else None
     peer = parent["sender"] if parent else address(destination)
-    if parent and peer != "local":
+    if parent and peer != "local" and not peer.startswith("wave:"):
         address(peer)
     if peer == sid:
         raise MailError("Choose another session.")
@@ -131,7 +137,9 @@ def command(argv):
             if argv[0] != "inbox":
                 text = sys.stdin.read(8193) if args.text == "-" else args.text
                 key = post(db, sid, args.target, text, reply=argv[0] == "reply")
-                result = {"id": key, "sender": sid, "status": "queued"}
+                recipient = db.execute("SELECT recipient FROM mail WHERE id=?", (key,)).fetchone()[0]
+                status = "draft: owner review required" if recipient.startswith("wave:") else "queued"
+                result = {"id": key, "sender": sid, "status": status}
             elif args.id:
                 result = read(db, sid, args.id)
             else:

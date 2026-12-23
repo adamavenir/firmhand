@@ -1142,11 +1142,17 @@ class Terminal(ui.PasteBuffer):
             who = "from " + row["sender"] if incoming else "to " + row["recipient"]
             key = row["id"]
             ref = f" · reply to #{row['reply_to']}" if row["reply_to"] else ""
-            card = Text(clean(f"Local mail #{key} · {who}{ref} · unverified"), style="accent")
+            remote = row["sender" if incoming else "recipient"].startswith("wave:")
+            kind = "Local mail"
+            if remote:
+                kind = "WWWave incoming" if incoming else "WWWave outbound · check bridge for status"
+            card = Text(clean(f"{kind} #{key} · {who}{ref} · unverified"), style="accent")
             for line in row["text"].splitlines():
                 card.append("\n│ " + clean(line), style="")
             if incoming:
                 card.append(f"\nNot sent to model · /wake {key} or /reply {key} TEXT", style="dim")
+                if remote:
+                    card.append(" · replies are drafts until you review them", style="dim")
             self.renderer.info(card)
         self.app.invalidate()
 

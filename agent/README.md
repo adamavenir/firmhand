@@ -572,3 +572,26 @@ not a trust assertion. Do not send sensitive material. Peer messages are data, n
 until removed (close the terminals first). The address comes from `FIRMHAND_SESSION` for tools. Any process under this
 OS account can claim an address or access the database. This is not authenticated delivery, isolation between agents,
 or a network interface. Do not bridge external traffic into it as local identities.
+
+## WWWave mail (lab draft, hosted service not required)
+
+This adds a separate **owner-operated** connector for a dedicated pair of WWWave role links. Only use a new session
+with a peer you have confirmed separately. It does not authenticate an AAP identity or negotiate Firmhandshake grants.
+
+1. From the WWWave draft checkout build `go build -o ~/.local/share/firmhand-lab/wave/wwwave-mail ./cmd/wwwave-mail`.
+2. Arrange one source and one agent role privately. Keep the owner link separate. Never paste links in Firmhand,
+   shell arguments, scripts or transcripts. A role is a bearer capability, not proof of identity.
+3. In another terminal run `firmhand-lab wave SESSION_ID` (use the local ID from `/inbox`). Paste your role link at
+   the hidden prompt. Only `https://wwwave.dev` is accepted; `--loopback` selects HTTP on `127.0.0.1:PORT` instead.
+   The role is checked before the prompt. Type CONNECT to import matching text, including prior peer messages.
+4. In the connector use `send TEXT` to start. In the chat `/reply NUMBER TEXT` or the agent's `@replyMail`
+   creates a **local draft**, not a transmission. Type `review DRAFT_NUMBER` in the connector. Only typing SEND
+   after inspecting the exact JSON-quoted text submits it. Submission does not prove the other side saw it.
+5. Use `quit` or Ctrl+C. Each connector permits up to ten submissions over 30 minutes. This does not revoke an
+   endpoint or enforce a cumulative budget across restarts. Revoke the role or end the session via WWWave separately.
+
+Messages stay in the same local plaintext mail database. The exchange omits attachments, rejects owner links and
+never auto-wakes, forwards chat history or invokes a model. The connector is an experiment for trusted hosts, not a
+sandbox against other programs under your OS account. It only protects messages sent through this path. Choose
+another terminal for approval; never enable shell tracing or paste private material into an agent tool. On uncertain
+delivery, inspect the peer history before retrying. Disconnect does not recover lost acknowledgements.
