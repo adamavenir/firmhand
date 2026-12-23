@@ -13,17 +13,13 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> One outstanding turn at a time: state:update is a slot, not an event queue.
 state external .untrusted @bridge = {
-  retry: object?, batch: object?, dispatch: object?, commit: number?, receipt: object?, ack: object
+  retry: object?, batch: object?, commit: number?, ack: object
 }
 
->> Block on a fixed host-only question instead of polling while a workspace script is running.
-exe @receipt() = match ask "Workspace receipt" [
-  "Ready" => @bridge.receipt
-]
-
-exe @dispatch(turn, calls, timeout) = [
+exe @dispatch(turn, calls, timeout, services) = [
   if !@calls.length [ => [] ]
-  let @first = @receipt()
+  >> Steering can arrive while the model is responding, before the first tool starts.
+  let @first = @services.workspace({ turn: @turn, number: 0 })
   let @results = loop(endless) [
     let @previous = @input ?? { receipt: @first, items: [] }
     let @gate = @previous.receipt
@@ -40,8 +36,8 @@ exe @dispatch(turn, calls, timeout) = [
     let @intent = { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action }
     let @records = @skip == null ? @callRecord(@intent) : []
     let @display = @scriptEvent(@call.call_id, @action.args, false, true)
-    @bridge.set({ dispatch: { ...@intent, records: @records, "display"?: @display } })
-    let @next = @receipt()
+    let @request = { ...@intent, records: @records, "display"?: @display }
+    let @next = @services.workspace(@request)
     if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
     continue { receipt: @next, items: [...@previous.items, @next.item] }
   ]
@@ -202,7 +198,7 @@ exe @drive(start, harness, services) = [
     if @start.standalone => done @step
     @bridge.set({ batch: @batch })
     if @batch.disposition == "refused" => done { status: "refused" }
-    let @results = @dispatch(@turn, @response.calls, @start.host.timeout)
+    let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services)
     let @empty = @batch.disposition == "empty"
     let @more = @batch.more
     if @empty && !@more => done { status: "empty" }

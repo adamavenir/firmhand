@@ -26,11 +26,14 @@ from .history import History, HistoryError
 from .workspace import Project
 
 HOST_MODULE = "@firmhand/driver"
-HOST_FUNCTIONS = {"pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"]}
+HOST_FUNCTIONS = {
+    "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
+}
 LEGACY_RECEIPTS = {
     "pause": ("Delay elapsed", None),
     "repair": ("Context repair", "repaired"),
     "sdk_request": ("Copilot response", "sdk_reply"),
+    "workspace": ("Workspace receipt", "receipt"),
 }
 
 
@@ -41,6 +44,28 @@ def host_call(frame, request_id):
             or not isinstance(args, dict) or list(args) != HOST_FUNCTIONS.get(name)):
         raise Stop("Unexpected host callback from agent.mld")
     return call_id, name, args[HOST_FUNCTIONS[name][0]]
+
+
+def workspace_call(batch, number, intent):
+    if (batch is None or not isinstance(intent, dict) or number > len(batch["calls"])
+            or type(intent.get("turn")) not in (int, float) or intent["turn"] != batch["turn"]
+            or type(intent.get("number")) not in (int, float) or intent["number"] != number):
+        raise Stop("Unexpected tool dispatch from agent.mld")
+    if number == 0:
+        if set(intent) != {"turn", "number"}:
+            raise Stop("Unexpected workspace gate from agent.mld")
+        return None
+    if (intent.get("call_id") != batch["calls"][number - 1]
+            or len(intent.keys() & {"args", "error", "skip"}) != 1):
+        raise Stop("Unexpected tool dispatch from agent.mld")
+    # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
+    call = {**intent, "turn": batch["turn"], "number": number}
+    if "args" in call:
+        timeout = call.get("timeout")
+        if type(timeout) not in (int, float) or not 1 <= timeout <= 86400 or int(timeout) != timeout:
+            raise Stop("Unexpected workspace timeout from agent.mld")
+        call["timeout"] = int(timeout)
+    return call
 
 
 def supports_host_modules(live):
@@ -566,8 +591,8 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = receipt = committed = legacy = None
-        dispatched = 0
+        pending = active = committed = legacy = None
+        next_slot = 0
         stack = contextlib.ExitStack()
 
         def update(ack, path="ack"):
@@ -575,14 +600,32 @@ class Driver:
             if "error" in updated:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
+        def service(name, argument):
+            nonlocal next_slot
+            if name != "workspace":
+                if active is not None:
+                    raise Stop("Unexpected host callback during tool batch")
+                return self.host_service(name, argument, deadline)
+            call = workspace_call(active, next_slot, argument)
+            result = {"turn": active["turn"], "number": next_slot}
+            next_slot += 1
+            if call is not None:
+                item = self.tool(call)
+                self.host.items.append(item)
+                result["item"] = item
+            if self.next_prompt and not self.interrupted and not self.redirects:
+                self.redirects = self.steering()
+            result.update(interrupted=self.interrupted, redirected=bool(self.redirects))
+            return result
+
         def receive(frame):
-            nonlocal deadline, pending, active, receipt, committed, dispatched, legacy
-            waiting = any(x is not None for x in (pending, receipt, committed, legacy))
+            nonlocal deadline, pending, active, committed, next_slot, legacy
+            waiting = any(x is not None for x in (pending, committed, legacy))
             if frame["type"] == "host:call":
-                if not native or active is not None or waiting:
+                if not native or waiting:
                     raise Stop("Unexpected host callback from agent.mld")
                 call_id, name, argument = host_call(frame, req.id)
-                value = self.host_service(name, argument, deadline)
+                value = service(name, argument)
                 check_timeout(None, None)
                 result = live.request("host:result", requestId=req.id, callId=call_id,
                                       value=value, labels=[".untrusted"]).wait(10)
@@ -596,7 +639,7 @@ class Driver:
                     question, slot = LEGACY_RECEIPTS[name]
                     if not self.expected_ask(ask, question, "Ready", free_text=False):
                         raise Stop("Unexpected host question from agent.mld")
-                    result = self.host_service(name, value, deadline)
+                    result = service(name, value)
                     check_timeout(None, None)
                     if slot:
                         update(result, slot)
@@ -608,15 +651,6 @@ class Driver:
                     update(committed)
                     reply = {"chosen": "1"}
                     committed = None
-                elif receipt is not None:
-                    if not self.expected_ask(ask, "Workspace receipt", "Ready", free_text=False):
-                        raise Stop("Unexpected question from agent.mld")
-                    if self.next_prompt and not self.interrupted and not self.redirects:
-                        self.redirects = self.steering()
-                    receipt.update(interrupted=self.interrupted, redirected=bool(self.redirects))
-                    update(receipt, "receipt")
-                    reply = {"chosen": "1"}
-                    receipt = None
                 else:
                     ack, reply = self.prompt_reply(ask, pending)
                     pending = None
@@ -632,7 +666,7 @@ class Driver:
             path, value = frame["write"]["path"], frame["write"]["value"]
             if waiting:
                 raise Stop("Unexpected state write from agent.mld")
-            if not native and active is None and path in LEGACY_RECEIPTS:
+            if not native and path in LEGACY_RECEIPTS:
                 legacy = path, value
                 return
             if self.auxiliary is not None:
@@ -652,24 +686,12 @@ class Driver:
             if path == "batch" and active is None:
                 stack.enter_context(self.batch_signals())
                 active = value
-                dispatched = 0
                 self.begin(active)
                 if active["calls"]:
-                    receipt = {"turn": active["turn"], "number": 0}
+                    next_slot = 0  # Steering gate first, then one slot per requested call.
                     return
-            elif path == "dispatch" and active is not None:
-                number = value["number"]
-                if (value["turn"] != active["turn"] or number != dispatched + 1
-                        or number > len(active["calls"])
-                        or value.get("call_id") != active["calls"][number - 1]
-                        or len(value.keys() & {"args", "error", "skip"}) != 1):
-                    raise Stop("Unexpected tool dispatch from agent.mld")
-                dispatched = number
-                item = self.tool(value)
-                self.host.items.append(item)
-                receipt = {"turn": active["turn"], "number": number, "item": item}
-                return
-            elif not (path == "commit" and active and value == active["turn"] and dispatched == len(active["calls"])):
+            elif not (path == "commit" and active and value == active["turn"]
+                      and next_slot == len(active["calls"]) + 1):
                 raise Stop("Unexpected state write from agent.mld")
             batch, active = active, None
             transition = self.accept(batch)

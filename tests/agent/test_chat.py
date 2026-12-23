@@ -9,9 +9,13 @@ from firmhand.host import driver as run
 from .support import chat, history_events
 
 
-def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeypatch, capsys):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeypatch, capsys, legacy):
     server, store = launch
+    if legacy:
+        monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
     executions = []
+    callbacks = []
     receipts = []
     answers = []
     request = run.mlldlive.LiveMlld.request
@@ -20,7 +24,14 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         req = request(self, method, **params)
         if method == "execute" and params.get("filepath", "").endswith("agent.mld"):
             executions.append(req.proc)
+            if "hostModules" in params:
+                assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
+                callbacks.append(req.id)
+        if method == "host:result":
+            assert params["requestId"] == callbacks[-1] and params["labels"] == [".untrusted"]
+            receipts.append(params["value"])
         if method == "state:update" and params["path"] == "receipt":
+            assert not callbacks
             receipts.append(params["value"])
         if method == "ask:answer":
             answers.append(params.get("text", params.get("chosen")))
@@ -38,7 +49,11 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     store.access_token.assert_called_once()
     assert len(server.requests) == 5
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
-    assert answers == ["1", "1", "1", "Second?", "1", "1", "1", "Third?", "1"]
+    if callbacks:
+        assert not legacy
+        assert answers == ["1", "Second?", "1", "Third?", "1"]
+    else:
+        assert answers == ["1", "1", "1", "Second?", "1", "1", "1", "Third?", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
     assert receipts[1]["item"]["output"].startswith("one\n") and receipts[3]["item"]["output"].startswith("two\n")
     assert all(len(u["append"]) == 1 for u in updates)

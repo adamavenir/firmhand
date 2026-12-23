@@ -119,7 +119,7 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
     assert fakes.meta(directory)["input_tokens"] == 4006
 
 
-@pytest.mark.parametrize("fault", ["duplicate", "question", "mixed"])
+@pytest.mark.parametrize("fault", ["duplicate", "question", "mixed", "turn", "call_id", "timeout", "gate"])
 def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatch, tmp_path, fault):
     server, _ = launch
     server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
@@ -128,12 +128,21 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     script = run.AGENT_DIR / "loop.mld"
     source = script.read_text()
     if fault == "duplicate":
-        dispatch = next(line for line in source.splitlines() if "@bridge.set({ dispatch:" in line)
-        source = source.replace("    let @next = @receipt()", "    let @next = @receipt()\n" + dispatch)
+        dispatch = "    let @next = @services.workspace(@request)"
+        source = source.replace(dispatch, dispatch + "\n    let @again = @services.workspace(@request)")
     elif fault == "mixed":
         source = source.replace("...@intent, records:", '...@intent, skip: "interrupted", records:')
+    elif fault == "turn":
+        source = source.replace("...@intent, records:", "...@intent, turn: 99, records:")
+    elif fault == "call_id":
+        source = source.replace("...@intent, records:", '...@intent, call_id: "other", records:')
+    elif fault == "timeout":
+        source = source.replace("...@intent, records:", "...@intent, timeout: 1.5, records:")
+    elif fault == "gate":
+        source = source.replace("@services.workspace({ turn: @turn, number: 0 })", "{ turn: @turn, number: 0 }")
     else:
-        source = source.replace('match ask "Workspace receipt"', 'match ask "Unrelated question"')
+        source = source.replace("@services.workspace({ turn: @turn, number: 0 })",
+                                'match ask "Unrelated question" [ "Ready" => null ]')
     assert source != script.read_text(), "fault was not injected"
     script.write_text(source)
     previous = signal.getsignal(signal.SIGINT)

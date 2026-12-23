@@ -315,6 +315,28 @@ def test_live_steer_finishes_current_script_and_skips_rest(launch, tmp_path, mon
     assert json.loads(capsys.readouterr().out)["items"] == before
 
 
+def test_workspace_result_reports_steering_before_next_tool(launch, monkeypatch, updates):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2, 3)], [fakes.say("Redirected.")]]
+    waiting = []
+
+    def tool(self, args, number):
+        assert number == 1
+        waiting.append(["Report instead."])
+        return "First finished."
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    monkeypatch.setattr(run, "read_steering", lambda: waiting.pop() if waiting else [])
+    assert chat(monkeypatch, "Start.\n") == 0
+    assert len(server.requests) == 2 and updates[0]["steer"] == ["Report instead."]
+    context = server.requests[1]["input"]
+    results = [item for item in context if item.get("type") == "function_call_output"]
+    assert [r["call_id"] for r in results] == ["call_mlld_1", "call_mlld_2", "call_mlld_3"]
+    assert results[0]["output"] == "First finished."
+    assert all("Not started" in r["output"] and "redirected" in r["output"] for r in results[1:])
+    assert context[-1]["content"][0]["text"] == "Report instead."
+
+
 def test_steering_at_last_tool_after_edit_resets_turn_budget(launch, tmp_path, monkeypatch, updates):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]

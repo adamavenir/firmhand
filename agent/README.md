@@ -224,9 +224,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
 - With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `pause(seconds)`, `repair(reason)` and `sdk_request(body)` use `host:call` and `host:result`
-  with untrusted results. The host accepts SDK calls only on a Copilot connection and rejects pauses and repairs
-  during one-shot UI requests. Workspace scripts run in a separate process without these bindings.
+  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)` and `workspace(intent)` use
+  `host:call` and `host:result` with untrusted results. The host accepts SDK calls only on a Copilot
+  connection. One-shot UI requests cannot pause, repair context or dispatch tools.
+  Workspace scripts run in a separate process without these bindings.
   An empty, tape-free request checks support before execution. Older builds use the `agent.mld` state and
   fixed-question adapter; a failed agent execution is never replayed to switch protocols.
 - `settings.mld` restores model choices and reconciles reasoning effort on startup, switches and resume. Explicit
@@ -329,13 +330,13 @@ The policy history, unlike the conversation, is **not** rolled back. The origina
 **TODO:** Revisit workspace snapshots and file restoration in a future release. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
-Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. `loop.mld`
-checks for steering and interruption before each call to the one `mlld` tool. It sends one `dispatch` at a time:
-a validated script, validation error or skip reason. The host runs at most one script per dispatch, records the
-outcome and returns the same transcript item via untrusted external state. A fixed `match ask` wakes the driver without
-polling; neither tool output nor script text travels through the chat input channel. The host checks turn,
-sequence number and call ID before executing. After the last receipt, mlld emits `commit` and appends the ordered
-results to its own conversation. A turn receipt wakes the loop after the host saves the checkpoint.
+Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. The host
+checkpoints a pending batch before any script can start. `loop.mld` calls `workspace` with slot zero to check for
+steering and interruption, then sends one validated script, validation error or skip reason per numbered slot.
+The host checks turn, sequence number and call ID before executing. Each callback returns the recorded transcript
+item and the steering and interruption flags for the next call. Neither script text nor tool output travels through
+chat input. After the last result, mlld emits `commit` and appends the ordered results to its own conversation.
+A turn receipt wakes the loop after the host saves the checkpoint.
 It carries only the delta unless an edit or image snapshot requires replacing the entire context.
 
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
