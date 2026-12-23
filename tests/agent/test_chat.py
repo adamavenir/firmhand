@@ -18,6 +18,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     callbacks = []
     commits = []
     receipts = []
+    facts = []
     answers = []
     request = run.mlldlive.LiveMlld.request
 
@@ -27,18 +28,25 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
             executions.append(req.proc)
             if "hostModules" in params:
                 assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
+                assert params["hostModules"]["@firmhand/driver"]["save_result"] == ["packet"]
                 assert params["hostModules"]["@firmhand/driver"]["commit"] == ["turn"]
                 callbacks.append(req.id)
         if method == "host:result":
             assert params["requestId"] == callbacks[-1] and params["labels"] == [".untrusted"]
             value = params["value"]
-            if "number" in value:
+            if "call_id" in value:
+                facts.append(value)
+            elif "number" in value:
                 receipts.append(value)
             else:
                 commits.append(value["turn"])
         if method == "state:update" and params["path"] == "receipt":
             assert not callbacks
-            receipts.append(params["value"])
+            value = params["value"]
+            if "call_id" in value:
+                facts.append(value)
+            else:
+                receipts.append(value)
         if method == "ask:answer":
             answers.append(params.get("text", params.get("chosen")))
         return req
@@ -60,9 +68,10 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         assert commits == [1, 2, 3, 4, 5]
         assert answers == ["Second?", "Third?", "1"]
     else:
-        assert answers == ["1"] * 4 + ["Second?"] + ["1"] * 4 + ["Third?", "1", "1"]
+        assert answers == ["1"] * 5 + ["Second?"] + ["1"] * 5 + ["Third?", "1", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
-    assert receipts[1]["item"]["output"].startswith("one\n") and receipts[3]["item"]["output"].startswith("two\n")
+    assert [f["output"]["text"] for f in facts] == ["one\n", "two\n"]
+    assert all("item" not in receipt for receipt in receipts)
     assert all(len(u["append"]) == 1 for u in updates)
     assert all("replace" not in u for u in updates)
     items = server.requests[-1]["input"]

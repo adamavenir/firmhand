@@ -128,8 +128,8 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     script = run.AGENT_DIR / "loop.mld"
     source = script.read_text()
     if fault == "duplicate":
-        dispatch = "    let @next = @services.workspace(@request)"
-        source = source.replace(dispatch, dispatch + "\n    let @again = @services.workspace(@request)")
+        dispatch = "    let @facts = match ["
+        source = source.replace(dispatch, "    let @again = @services.workspace(@request)\n" + dispatch)
     elif fault == "mixed":
         source = source.replace("...@intent, records:", '...@intent, skip: "interrupted", records:')
     elif fault == "turn":
@@ -152,6 +152,39 @@ def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatc
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "Unexpected" in fakes.meta(directory)["finish_summary"]
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "wrong_slot", "wrong_id", "wrong_event", "write_failed"])
+def test_result_required_before_next_script(launch, tmp_path, monkeypatch, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]]
+    execute = Mock(return_value="Done.")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    script = run.AGENT_DIR / "loop.mld"
+    source = script.read_text()
+    save = "@services.save_result({ ...@slot, plan: @plan })"
+    if fault == "write_failed":
+        def fail(self, key, plan):
+            raise run.HistoryError("Cannot save result")
+
+        monkeypatch.setattr(run.History, "result", fail)
+    else:
+        replacement = {
+            "missing": "@slot",
+            "duplicate": save + "\n    let @again = " + save,
+            "wrong_slot": "@services.save_result({ ...@slot, number: 2, plan: @plan })",
+            "wrong_id": '@services.save_result({ ...@slot, plan: { ...@plan, item: { call_id: "other" } } })',
+            "wrong_event": '@services.save_result({ ...@slot, plan: { ...@plan, event: { kind: "notice" } } })',
+        }[fault]
+        assert save in source
+        script.write_text(source.replace(save, replacement))
+    assert run.main() == 1
+    execute.assert_called_once()
+    assert len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    events = [event["type"] for event in history_events(directory)]
+    assert events.count("tool_call") == 1 and "firmhand.context" not in events
+    assert events.count("tool_failed") == (fault == "duplicate")
 
 
 @pytest.mark.parametrize("fault", ["early", "wrong_turn", "duplicate", "missing"])

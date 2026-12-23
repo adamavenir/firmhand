@@ -115,6 +115,14 @@ def test_submission_records_shared_context_and_snapshots_atomically(launch, tmp_
                                                     *([image] if t == "first" else [])]) for t in texts]
 
 
+def save_result(history, call, status, text, security):
+    key = call["call_id"]
+    facts = history.tool_facts(key, status, text, security)
+    error = None if facts["withheld"] else call.get("error")
+    plan = history.pure("results.mld", "outcome", id=facts.pop("call_id"), skip=call.get("skip"), error=error, **facts)
+    return history.result(key, plan)
+
+
 def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
     # Only the installed module can construct records, even with a same-named file in the session.
     (tmp_path / "recording.mld").write_text('bail "not trusted"')
@@ -128,9 +136,9 @@ def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
         history.submit([{"text": "hello", "before": [], "images": []}], "")
         history.checkpoint(batch, [], None, "account", pending=True, model="fallback")
         history.write("callRecord", call={"call_id": "id"})
-        history.result({"call_id": "id"}, "denied", "rejected", {"untrusted": True})
+        save_result(history, {"call_id": "id"}, "denied", "rejected", {"untrusted": True})
         history.checkpoint(batch, [], [], "account")
-        history.result({"call_id": "other"}, "ok", "", {})
+        save_result(history, {"call_id": "other"}, "ok", "", {})
     user, (assistant, intent), call, failure, end, success = writes
     assert user == [{"kind": "user", "conversation": "main", "text": "hello"}]
     assert json.loads(assistant.pop("message")) == output
@@ -206,6 +214,19 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
 
     monkeypatch.setattr(run.History, "request", check)
 
+    returned = []
+    rpc = run.mlldlive.LiveMlld.request
+
+    def inspect(self, method, **params):
+        if method in ("host:result", "state:update"):
+            value = params["value"]
+            assert "private example output" not in json.dumps(value)
+            if isinstance(value, dict) and "call_id" in value:
+                returned.append(value)
+        return rpc(self, method, **params)
+
+    monkeypatch.setattr(run.mlldlive.LiveMlld, "request", inspect)
+
     def tool(self, args, number):
         self.tool_status = "ok"
         self.tool_security = {"secret": True} if edit else {"labels": [".secret"]}
@@ -217,7 +238,8 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["submission", "checkpoint", "outcome", "commitPlan", "commitPlan"]
+    assert functions == ["submission", "checkpoint", "commitPlan", "commitPlan"]
+    assert len(returned) == 1 and returned[0]["withheld"] and returned[0]["output"] is None
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
         assert "private example output" not in json.dumps(items)
@@ -375,7 +397,7 @@ def test_mlld_outcomes_pair_transcript_and_record(launch, tmp_path, monkeypatch)
             ({"error": "bad arguments"}, None, None, "bad arguments"),
             ({"skip": "redirected"}, None, None, "Not started: the user redirected this batch."),
         ]:
-            item, event = history.result({"call_id": "id", **call}, status, text, marks)
+            item, event = save_result(history, {"call_id": "id", **call}, status, text, marks)
             assert item == {"type": "function_call_output", "call_id": "id", "output": expected}
             failed = status != "ok"
             if "skip" in call:
@@ -405,7 +427,7 @@ def test_reused_protected_id_never_sends_text_to_outcome_planner(launch, tmp_pat
             ({}, "ok", {}),
             ({"error": "private marker"}, None, {}),
         ]:
-            item, event = history.result({"call_id": "id", **call}, status, "private marker", security)
+            item, event = save_result(history, {"call_id": "id", **call}, status, "private marker", security)
             assert item["output"] == "[withheld: secret]" and event["failed"] is (status != "ok")
 
 
@@ -415,7 +437,7 @@ def test_mlld_tool_output_parity(launch, tmp_path, monkeypatch):
         monkeypatch.setattr(history, "record", lambda records: None)
 
         def rendered(facts, flags):
-            item, _ = history.result({"call_id": "id"}, "error", facts, flags)
+            item, _ = save_result(history, {"call_id": "id"}, "error", facts, flags)
             return item["output"]
 
         for text, limit in [("", 5), (" \n\t\x85", 1_000), ("\ufeff\n", -1), ("a\n\n", 3), ("x\r\n", 3),

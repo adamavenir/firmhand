@@ -2,7 +2,8 @@ import { @images } from "./images.mld"
 import { @scriptEvent } from "./events.mld"
 import { @repairEdit } from "./session-edits.mld"
 import { @persist, @batchMeta, @beginBatch, @endBatch } from "./session.mld"
-import { @executeCalls } from "./direct.mld"
+import { @executeCall } from "./direct.mld"
+import { @outcome } from "./results.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
@@ -19,16 +20,17 @@ state external .untrusted @bridge = {
   retry: object?, batch: object?, ack: object
 }
 
-exe @dispatch(turn, calls, timeout, services) = [
-  if !@calls.length [ => [] ]
+exe @dispatch(turn, calls, timeout, services, direct) = [
+  let @initial = { items: [], withheld: @direct.withheld ?? [] }
+  if !@calls.length [ => @initial ]
   >> Steering can arrive while the model is responding, before the first tool starts.
-  let @first = @services.workspace({ turn: @turn, number: 0 })
+  let @first = @direct ? { turn: @turn, number: 0 } : @services.workspace({ turn: @turn, number: 0 })
   let @results = loop(endless) [
-    let @previous = @input ?? { receipt: @first, items: [] }
+    let @previous = @input ?? { receipt: @first, ...@initial }
     let @gate = @previous.receipt
     let @index = @previous.items.length
     if @gate.turn != @turn || @gate.number != @index => bail "Unexpected workspace receipt"
-    if @index == @calls.length => done @previous.items
+    if @index == @calls.length => done @previous
     let @call = @calls[@index]
     let @skip = match [
       @gate.interrupted => "interrupted"
@@ -38,11 +40,23 @@ exe @dispatch(turn, calls, timeout, services) = [
     let @action = @skip != null ? { skip: @skip } : @prepareTool(@call, @timeout)
     let @intent = { turn: @turn, number: @index + 1, call_id: @call.call_id, ...@action }
     let @records = @skip == null ? @callRecord(@intent) : []
-    let @display = @scriptEvent(@call.call_id, @action.args, false, true)
+    let @display = @direct ? null : @scriptEvent(@call.call_id, @action.args, false, true)
     let @request = { ...@intent, records: @records, "display"?: @display }
-    let @next = @services.workspace(@request)
-    if @next.item.call_id != @call.call_id => bail "Unexpected workspace result"
-    continue { receipt: @next, items: [...@previous.items, @next.item] }
+    let @hidden = @previous.withheld.includes(@call.call_id)
+    let @facts = match [
+      @direct => @executeCall(@direct, @request, @hidden)
+      * => @services.workspace(@request)
+    ]
+    if !@direct && @facts.call_id != @call.call_id => bail "Unexpected workspace result"
+    let @error = @facts.withheld ? null : (@action.error ?? @facts.error)
+    let @plan = @outcome(@call.call_id, @skip, @error, @facts.status, @facts.output, @facts.security, @facts.withheld)
+    >> Persist before checking steering or dispatching another script. A lost acknowledgement is never retried.
+    let @slot = { turn: @turn, number: @index + 1 }
+    if @direct [ @persist(@direct.save, { records: @plan.records }) ]
+    let @next = @direct ? @slot : @services.save_result({ ...@slot, plan: @plan })
+    let @protect = @direct && @facts.withheld && !@hidden
+    let @ids = @protect ? [...@previous.withheld, @call.call_id] : @previous.withheld
+    continue { receipt: @next, items: [...@previous.items, @plan.item], withheld: @ids }
   ]
   => @results
 ]
@@ -108,7 +122,8 @@ exe @directStep(harness, start, prior, batch, response, items, turn, spent) = [
   let @meta = @durable ? @batchMeta(@prior, @batch) : null
   if @durable && @batch.pending [ @beginBatch(@start, @batch, @items, @meta, @prior.pending) ]
   let @hidden = @prior.withheld
-  let @tools = @running ? @executeCalls(@harness, @response.calls, @start, @hidden) : null
+  let @direct = { harness: @harness, save: @start.save, withheld: @hidden, limit: @start.options.tool_output_max_chars }
+  let @tools = @running ? @dispatch(@turn, @response.calls, @start.options.bash_timeout_s, null, @direct) : null
   let @results = @tools.items ?? []
   let @follow = @final ? [@next] : []
   let @protected = @tools.withheld ?? @hidden
@@ -212,7 +227,7 @@ exe @drive(start, harness, services) = [
     if @start.standalone => done @step
     @bridge.set({ batch: @batch })
     if @batch.disposition == "refused" => done { status: "refused" }
-    let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services)
+    let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services, null)
     >> Wait for the durable checkpoint even on final answers and tool-free retries.
     let @saved = @services.commit(@turn)
     if @saved.turn != @turn => bail "Unexpected checkpoint acknowledgement"
@@ -227,7 +242,7 @@ exe @drive(start, harness, services) = [
     if @ack.turn != @turn => bail "Unexpected follow-up context"
     >> Steering arrives at a tool boundary, after every requested call has an outcome.
     let @messages = @more ? (@ack.steer ?? []) : [@message]
-    let @context = @advance(@items, @batch.reply.output, @results, @ack, @messages)
+    let @context = @advance(@items, @batch.reply.output, @results.items, @ack, @messages)
     let @continuing = @messages.length == 0
     if @empty && @continuing [ let @delay = @services.pause(0.2) ]
     continue {

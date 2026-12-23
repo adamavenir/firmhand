@@ -27,13 +27,15 @@ from .workspace import Project
 
 HOST_MODULE = "@firmhand/driver"
 HOST_FUNCTIONS = {
-    "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"], "commit": ["turn"],
+    "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
+    "save_result": ["packet"], "commit": ["turn"],
 }
 LEGACY_RECEIPTS = {
     "pause": ("Delay elapsed", None),
     "repair": ("Context repair", "repaired"),
     "sdk_request": ("Copilot response", "sdk_reply"),
     "workspace": ("Workspace receipt", "receipt"),
+    "save_result": ("Result receipt", "receipt"),
     "commit": ("Turn receipt", "saved"),
 }
 
@@ -54,16 +56,20 @@ def tool_timeout(seconds):
     raise Stop("Unexpected workspace timeout from agent.mld")
 
 
+def workspace_slot(batch, number, packet):
+    return (batch is not None and number <= len(batch["calls"]) and isinstance(packet, dict)
+            and type(packet.get("turn")) in (int, float) and packet["turn"] == batch["turn"]
+            and type(packet.get("number")) in (int, float) and packet["number"] == number)
+
+
 def workspace_call(batch, number, intent):
-    if (batch is None or not isinstance(intent, dict) or number > len(batch["calls"])
-            or type(intent.get("turn")) not in (int, float) or intent["turn"] != batch["turn"]
-            or type(intent.get("number")) not in (int, float) or intent["number"] != number):
+    if not workspace_slot(batch, number, intent):
         raise Stop("Unexpected tool dispatch from agent.mld")
     if number == 0:
         if set(intent) != {"turn", "number"}:
             raise Stop("Unexpected workspace gate from agent.mld")
         return None
-    if (intent.get("call_id") != batch["calls"][number - 1]
+    if (not isinstance(intent.get("call_id"), str) or intent["call_id"] != batch["calls"][number - 1]
             or len(intent.keys() & {"args", "error", "skip"}) != 1):
         raise Stop("Unexpected tool dispatch from agent.mld")
     call = {**intent, "turn": batch["turn"], "number": number}
@@ -435,9 +441,7 @@ class Driver:
                 self.tool_status = "interrupted"
             finally:
                 self.executing = False
-        item, event = self.history.result(call, self.tool_status, output, self.tool_security)
-        self.host.observe(**event)
-        return item
+        return self.history.tool_facts(self.tool_id, self.tool_status, output, self.tool_security)
 
     def begin(self, batch):
         self.redirects = []
@@ -595,7 +599,7 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = legacy = None
+        pending = active = legacy = awaiting_result = None
         next_slot = 0
         stack = contextlib.ExitStack()
 
@@ -606,7 +610,8 @@ class Driver:
 
         def commit(turn):
             nonlocal deadline, pending, active
-            if (active is None or type(turn) not in (int, float) or turn != active["turn"]
+            if (active is None or awaiting_result is not None
+                    or type(turn) not in (int, float) or turn != active["turn"]
                     or next_slot != (len(active["calls"]) + 1 if active["calls"] else 0)):
                 raise Stop("Unexpected turn commit from agent.mld")
             batch, active = active, None
@@ -623,20 +628,29 @@ class Driver:
             return {"turn": batch["turn"]}
 
         def service(name, argument):
-            nonlocal next_slot
+            nonlocal next_slot, awaiting_result
             if name == "commit":
                 return commit(argument)
-            if name != "workspace":
+            if name == "save_result":
+                if awaiting_result is None or not workspace_slot(active, next_slot, argument):
+                    raise Stop("Unexpected workspace result from agent.mld")
+                item, event = self.history.result(awaiting_result, argument.get("plan"))
+                self.host.items.append(item)
+                self.host.observe(**event)
+                awaiting_result = None
+            elif name == "workspace":
+                if awaiting_result is not None:
+                    raise Stop("Unexpected dispatch before saving workspace result")
+                call = workspace_call(active, next_slot, argument)
+                if call is not None:
+                    awaiting_result = call["call_id"]
+                    return self.tool(call)
+            else:
                 if active is not None:
                     raise Stop("Unexpected host callback during tool batch")
                 return self.host_service(name, argument, deadline)
-            call = workspace_call(active, next_slot, argument)
             result = {"turn": active["turn"], "number": next_slot}
             next_slot += 1
-            if call is not None:
-                item = self.tool(call)
-                self.host.items.append(item)
-                result["item"] = item
             if self.next_prompt and not self.interrupted and not self.redirects:
                 self.redirects = self.steering()
             result.update(interrupted=self.interrupted, redirected=bool(self.redirects))

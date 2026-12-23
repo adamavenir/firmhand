@@ -224,9 +224,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
 - With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `workspace(intent)` and `commit(turn)` use
-  `host:call` and `host:result` with untrusted results. The host accepts SDK calls only on a Copilot
-  connection. One-shot UI requests cannot pause, repair context or dispatch tools.
+  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `workspace(intent)`, `save_result(packet)` and
+  `commit(turn)` use `host:call` and `host:result` with untrusted results. The host accepts SDK calls only on a
+  Copilot connection. One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
   An empty, tape-free request checks support before execution. Older builds use the `agent.mld` state and
   fixed-question adapter; a failed agent execution is never replayed to switch protocols.
@@ -259,7 +259,8 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   in its original position without starting a workspace script.
 - `results.mld` truncates the visible output by Unicode code point and adds status and labels. It builds the
   transcript item, failure flag and corresponding tape record for each completed, rejected, skipped or interrupted
-  call. Python withholds protected results before either module call and supplies only bounded windows of large logs.
+  call. Both launchers do this in the running agent. The hosted runner withholds protected output before
+  returning execution facts and supplies only bounded windows of large logs.
 - `usage.mld` tracks tokens, cumulative cost and model latency, and builds each model-call journal entry.
   The host supplies the saved cost and latency when starting or refreshing the driver, timestamps journal entries
   and persists them locally. Tape checkpoints keep only per-call tokens, token totals and the unrounded call cost.
@@ -284,6 +285,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   The trusted driver and workspace use separate live processes. Only the driver gets the access credential.
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
+
+The hosted runner still uses live `process` to capture stderr and output before errors. Native `@mlld/run`
+currently loses those effects ([mlld #726](https://github.com/mlld-lang/mlld/issues/726)). Replaying a script
+for missing diagnostics could repeat writes.
 
 In an mlld project, the normal write gate and the workspace script share a file-backed policy session.
 The host closes its handle before a model-authored launch and reopens it to record the result labels.
@@ -333,9 +338,11 @@ It leaves workspace files untouched, even when they differ from what the earlier
 Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. The host
 checkpoints a pending batch before any script can start. `loop.mld` calls `workspace` with slot zero to check for
 steering and interruption, then sends one validated script, validation error or skip reason per numbered slot.
-The host checks turn, sequence number and call ID before executing. Each callback returns the recorded transcript
-item and the steering and interruption flags for the next call. Neither script text nor tool output travels through
-chat input. Every accepted turn, even a tool-free final answer, waits for `commit(turn)` before continuing.
+The host checks turn, sequence number and call ID before executing. `workspace` returns execution facts;
+the shared mlld dispatch loop builds the transcript item, UI event and tape record. `save_result` persists that
+slot and returns steering and interruption flags. Until that save succeeds the host rejects further dispatches
+and commits. Neither script text nor tool output travels through chat input. Every accepted turn, even a
+tool-free final answer, waits for `commit(turn)` before continuing.
 The host checks that all slots have returned and saves the checkpoint before acknowledging the turn. For a
 continuation, the callback returns a context delta or replacement and any steering. For a chat follow-up, the
 host sends the context update separately with the next message so it can include edits made while waiting.

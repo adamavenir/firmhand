@@ -94,24 +94,40 @@ class History:
         return dict(text=text, last=last, chars=chars, limit=limit, path=path, exit=rc, duration=duration,
                     timeout=timeout)
 
-    def result(self, call, status, output, security):
-        key = call["call_id"]
-        # Mask before the module call, including validation errors for a reused protected ID.
+    def tool_facts(self, key, status, output, security):
+        # Withhold at the process boundary, including hooks and reused protected IDs.
         if mlldlive._secret(security):
             self.withheld.add(key)
         hidden = key in self.withheld
         marks = {k: security[k] for k in ("labels", "influenced", "untrusted") if k in security}
-        plan = self.pure("results.mld", "outcome", id=key, skip=call.get("skip"), status=status,
-                         error=None if hidden else call.get("error"), output=None if hidden else output,
-                         security=marks, withheld=hidden)
+        return dict(call_id=key, status=status, output=None if hidden else output, security=marks, withheld=hidden)
+
+    def result(self, key, plan):
         item = plan.get("item") if isinstance(plan, dict) else None
         if (not isinstance(item, dict) or item.get("call_id") != key or item.get("type") != "function_call_output"
                 or not isinstance(item.get("output"), str) or not isinstance(plan.get("failed"), bool)
                 or not isinstance(plan.get("records"), list) or len(plan["records"]) != 1
-                or not isinstance(plan["records"][0], dict) or plan["records"][0].get("toolUseId") != key):
+                or not isinstance(plan.get("event"), dict)):
             raise HistoryError("Invalid tool outcome")
+        record, = plan["records"]
+        if (not isinstance(record, dict) or record.get("kind") != "tool_result" or record.get("toolUseId") != key
+                or record.get("tool") != mlldlive.HostSession.TOOL or not isinstance(record.get("labels"), list)):
+            raise HistoryError("Invalid tool result record")
+        event = plan["event"]
+        if event.get("kind") == "skipped":
+            if event.get("reason") not in ("redirected", "interrupted") or not plan["failed"]:
+                raise HistoryError("Invalid skipped tool event")
+        elif (event.get("kind") != "outcome" or event.get("id") != key or event.get("output") != item["output"]
+              or event.get("failed") is not plan["failed"]):
+            raise HistoryError("Inconsistent tool event")
+        if key in self.withheld:
+            if (".secret" not in record["labels"] or "value" in record or "error" in record
+                    or item["output"] != "[withheld: secret]"):
+                raise HistoryError("Invalid protected tool outcome")
+        elif mlldlive._secret(record) or record.get("error" if plan["failed"] else "value") != item["output"]:
+            raise HistoryError("Inconsistent tool outcome")
         self.record(plan["records"])
-        return item, plan["event"]
+        return item, event
 
     def redact(self, items):
         # An external edit can restore the original text of a previously withheld call.
