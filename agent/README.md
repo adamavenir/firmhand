@@ -549,6 +549,13 @@ provider request. Older builds without that protection refuse keyed execution. U
 If the working directory or an ancestor contains `mlld-config.json`, use `firmhand -p` instead. The standalone
 launcher stops rather than skip the hosted write preflight and model-authored policy session.
 
+## Hosted command directory (lab draft)
+
+The private lab launcher sets `FIRMHAND_LAB_COMMAND_CWD=invocation` for the patched interpreter. Workspace
+`process` calls then request `commandCwd: "invocation"`: commands default to the selected workdir, not an enclosing
+project. Explicit command and box directories still win. This does not move `@root`, policy or project tapes.
+An older server that rejects the option will not cause a second execution of the script.
+
 ## Local mail (lab draft)
 
 Two hosted terminals using the same private Firmhand home can exchange text without opening the other's tape.

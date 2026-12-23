@@ -85,6 +85,9 @@ class Project(mlldlive.HostSession):
     @classmethod
     def execute(cls, host, live, args, cmd, timeout, write):
         def run(**options):
+            # This lab uses a pinned build. Never replay a model script if an older server rejects the option.
+            if os.environ.get("FIRMHAND_LAB_COMMAND_CWD") == "invocation":
+                options["commandCwd"] = "invocation"
             writes = [] if os.environ.get("FIRMHAND_LAB_REPLY") == "1" else None
             result = host.process_script(live, cmd, timeout, write, collect_writes=writes, **options)
             if writes:
