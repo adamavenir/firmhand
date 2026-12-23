@@ -10,7 +10,7 @@ tools @scripts = { mlld: { call: @script, description: "Run an mlld script" } }
 
 const @data = @input.sdk
 const @args = { ...@data.args, model: @data.plan.model, effort: @data.plan.effort }
-const @initial = @direct(@args, @data.workspace, @data.prompts)
+const @initial = @direct(@args, @data.workspace, @data.prompts, @data.facts)
 const @connection = @initial.host.connection
 if @connection.provider != @data.provider || @connection.base != @data.base [ bail "Standalone connection changed" ]
 const @expected = @connection.directKey ? @keyName(@connection.provider) : "none"

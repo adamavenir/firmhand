@@ -46,7 +46,7 @@ exe @openSession(start, input, save, read, image) = [
   let @info = { id: @input.id, cwd: @input.workspace, project: @input.workspace, created: @now,
                 interactive: false, title: @first.title }
   let @config = { workdir: @input.workspace, model: @start.options.model, provider: @input.provider,
-                  project_instructions: false }
+                  project_instructions: @input.facts.trusted == true }
   let @files = @saved ? {} : { info: @info, config: @config, task: @first.task }
   let @opened = { ...@meta, transcript_edits: (@meta.transcript_edits ?? 0) + (@edit.changed ? 1 : 0) }
   @persist(@save, { ...@files, items: @items, records: @first.records, meta: @opened })

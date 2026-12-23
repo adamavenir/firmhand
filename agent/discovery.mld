@@ -1,0 +1,96 @@
+>> Only the uncredentialed launcher reads settings. Never pass the settings or MCP definitions to the live run.
+exe @servers(settings, available) = [
+  let @configured = @settings.mcp_servers
+  if !@available || !@configured.isObject() [ => null ]
+  let @names = for @name, @entry in @configured if @entry.isObject() && (@entry.command || @entry.url) => @name
+  => @names.length ? { names: @names, command: "firmhand mcp" } : null
+]
+
+exe @ancestors(base, cwd) = [
+  if @base == @cwd [ => [@cwd] ]
+  let @parts = @cwd.slice(@base.length + 1).split("/")
+  let @dirs = for @part in @parts [
+    let @tail = @parts.slice(0, @mx.for.index + 1).join("/")
+    => `${@base}/${@tail}`
+  ]
+  => [@base, ...@dirs]
+]
+
+exe @discovery(cwd, env) = [
+  let @home = @env.MLLD_FIRMHAND_HOME
+  let @repo = @env.MLLD_FIRMHAND_REPO
+  let @rootDir = @repo ? @repo : @cwd
+  if @home.match(/[\r\n]/) || @cwd.match(/[\r\n]/) || @rootDir.match(/[\r\n]/) [ bail "Invalid context directory" ]
+  if @cwd != @rootDir && !@cwd.startsWith(`${@rootDir}/`) [ bail "Invalid Git root" ]
+  let @config = `${@home}/config.json`
+  let @settings = @fileExists(@config) ? <@config> : {}
+  if !@settings.isObject() [ bail "Firmhand config.json must hold an object" ]
+  let @projects = @settings.projects
+  let @trusted = @projects.isObject() && @projects[@rootDir] == "trusted"
+  let @dirs = @trusted ? @ancestors(@rootDir, @cwd) : []
+  let @instructions = for @dir in @dirs => `project_instructions ${@dir}`
+  let @roots = @trusted ? [@rootDir, @cwd] : []
+  let @skills = for @dir in @roots.unique() => [`skill ${@dir}/.agents/skills`, `skill ${@dir}/.firmhand/skills`]
+  let @paths = [`user_instructions ${@home}`, ...@instructions, `skill ${@home}/skills`, ...@skills.flat()]
+  let @git = @repo ? [`git repository: ${@repo}`] : []
+  let @lines = [`cwd: ${@cwd}`, `os: ${@env.MLLD_FIRMHAND_OS}`,
+                `shell: ${@env.MLLD_FIRMHAND_SHELL} (commands run in bash -lc)`,
+                `date: ${@env.MLLD_FIRMHAND_TODAY}`, ...@git]
+  let @mcp = @servers(@settings, @env.MLLD_FIRMHAND_MCP == "yes")
+  => { paths: @paths, facts: { trusted: @trusted, environment: @lines.join("\n"), mcp: @mcp } }
+]
+
+>> Match the hosted subset, including folded descriptions that mx.fm does not yet parse.
+exe @field(state, line) = [
+  let @key = @state.key
+  if @key && @line.match(/^[ \t]/) [
+    let @prior = @state.values[@key]
+    let @joined = `${@prior} ${@line}`
+    => { key: @key, values: { ...@state.values, [@key]: @joined.trim() } }
+  ]
+  let @colon = @line.indexOf(":")
+  if @colon < 1 [ => @state ]
+  let @name = @line.slice(0, @colon).trim()
+  if !@name || @name.startsWith("#") [ => @state ]
+  let @raw = @line.slice(@colon + 1).trim()
+  let @value = @raw.match(/^[>|]-?$/) ? "" : @raw.replaceAll(/^["']+|["']+$/g, "")
+  => { key: @name, values: { ...@state.values, [@name]: @value } }
+]
+
+exe @excerpt(text, limit) = [
+  if @text.length <= @limit [ => { text: @text, truncated: false } ]
+  let @chars = @text.match(/[\s\S]/gu)
+  => { text: @chars.slice(0, @limit).join(""), truncated: @chars.length > @limit }
+]
+
+exe @skill(path, text) = [
+  let @lines = @excerpt(@text, 8000).text.split("\n")
+  let @tail = @lines[0].trim() == "---" ? @lines.slice(1) : []
+  let @stop = @tail.map(@item.trim()).indexOf("---")
+  let @header = @stop < 0 ? @tail : @tail.slice(0, @stop)
+  let @meta = @header.reduce(@field(@acc, @item), { values: {} }).values
+  let @description = (@meta.description ?? "").trim().replaceAll(/\s+/gu, " ")
+  let @name = @meta.name ? @meta.name : @path.split("/").at(-2)
+  => { name: @name, description: @excerpt(@description, 500).text, path: @path,
+       disabled: @meta["disable-model-invocation"] ?? "" }
+]
+
+exe @contextFacts(tmp) = [
+  let @facts = <@tmp/facts.json>
+  let @index = <@tmp/index.txt>
+  let @lines = @index.mx.text.split("\n").filter(@item.length)
+  let @rows = for @line in @lines [
+    let @space = @line.indexOf(" ")
+    let @tag = @line.slice(0, @space)
+    let @path = @line.slice(@space + 1)
+    let @file = `${@tmp}/${@mx.for.index}.txt`
+    let @loaded = <@file>
+    let @text = @loaded.mx.text.replaceAll(/\r\n?/g, "\n")
+    let @cut = @excerpt(@text, 40000)
+    let @entry = @tag == "skill" ? @skill(@path, @text) : { tag: @tag, path: @path, ...@cut }
+    => @entry
+  ]
+  => { ...@facts, files: @rows.filter(@item.tag), skills: @rows.filter(!@item.tag) }
+]
+
+export { @discovery, @contextFacts }

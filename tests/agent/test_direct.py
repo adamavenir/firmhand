@@ -31,7 +31,7 @@ def standalone(launch, agent_mlld, tmp_path):
     server, _ = launch
 
     def invoke(*responses, prompts=None, reject=None, shell=False, api=server, keys=None, resume=None,
-               transfer=False, **options):
+               transfer=False, environment=None, **options):
         api.script = api.script[:len(api.requests)] + list(responses)
         count = len(api.requests)
         config = tmp_path / "direct.json"
@@ -44,6 +44,7 @@ def standalone(launch, agent_mlld, tmp_path):
             command.append("--allow-account-change")
         env = dict(HOME=str(tmp_path), FIRMHAND_MLLD_BIN=agent_mlld, TMPDIR=os.environ.get("TMPDIR", "/tmp"))
         env.update(keys if keys is not None else dict(OPENAI_API_KEY="marker", ANTHROPIC_API_KEY="marker"))
+        env.update(environment or {})
         if shell:
             # Do not nest a second kernel box inside the test runner for these fixed local commands.
             env["MLLD_BOX"] = "off"
@@ -493,3 +494,104 @@ def test_standalone_image_rejection(standalone, tmp_path, monkeypatch):
     invoke([fakes.say("Again")], resume=sid)
     assert "data:image/" not in str(server.requests[-1]["input"])
     assert "firmhand-image:" not in str(fakes.transcript(tmp_path / ".firmhand/sessions" / sid))
+
+
+def skill(root, folder, name, description, disabled=""):
+    path = root / "skills" / folder / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_text(f'---\nname: "{name}"\ndescription: {description}\ndisable-model-invocation: {disabled}\n---\n'
+                    "Never include skill bodies.")
+
+
+@pytest.mark.parametrize("trust", ["trusted", "untrusted", None])
+def test_standalone_context(standalone, tmp_path, monkeypatch, trust):
+    server, invoke = standalone
+    home = tmp_path / "personal settings"
+    repo = Path.cwd()
+    subprocess.run(["git", "init", "-q"], check=True)
+    work = repo / "sub dir" / "leaf"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+    env = dict(FIRMHAND_HOME=str(home), SHELL="/bin/zsh")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    skill(home, "first", "shared", "personal skill")
+    skill(home, "second", "", "personal fallback")
+    skill(repo / ".agents", "first", "shared", "disabled override", "YeS")
+    skill(repo / ".firmhand", "second", "project", ">-\n  a multi-line\n  description")
+    skill(work / ".agents", "first", "overridden", "root skill")
+    skill(work / ".firmhand", "last", "overridden", "'visible override'")
+    skill(work.parent / ".agents", "hidden", "other", "intermediate skills not included")
+    (home / "AGENTS.md").write_text("Personal instructions.")
+    (repo / "AGENTS.md").write_text("Outer rules.")
+    (repo / "CLAUDE.md").write_text("Ignore when AGENTS.md exists.")
+    (work.parent / "CLAUDE.md").write_text("Middle rules.")
+    (work / "AGENTS.md").write_text("Inner rules. 🎈")
+    projects = {str(work): "trusted"}
+    if trust:
+        projects[str(repo)] = trust
+    (home / "config.json").write_text(json.dumps(dict(projects=projects, unrelated="settings stay private")))
+    trusted = trust == "trusted"
+    expected = run.session.context_block(work, project=trusted) + "Test native input\n"
+    reply = invoke([fakes.say("Read")], environment=env, project_instructions=True, projects={str(repo): "trusted"})
+    actual = server.requests[0]["input"][0]["content"][0]["text"]
+    assert actual == expected
+    assert ("Outer rules" in actual) == trusted and ("personal skill" in actual) != trusted
+    assert "Never include" not in actual and "disabled override" not in actual
+    folder = home / "sessions" / reply["session"]
+    assert json.loads((folder / "config.json").read_text())["project_instructions"] is trusted
+    assert (folder / "task.md").read_text().rstrip() == expected.rstrip()
+    for f in folder.rglob("*"):
+        if f.is_file():
+            data = f.read_bytes()
+            assert b"settings stay private" not in data and b"Never include skill bodies" not in data
+    if trusted:
+        (home / "config.json").write_text("{}")
+        (home / "AGENTS.md").write_text("Changed personal instructions.")
+        (work / "AGENTS.md").write_text("Changed project instructions.")
+        invoke([fakes.say("Again")], resume=folder.name, environment=env)
+        follow = server.requests[-1]["input"]
+        assert follow[0]["content"][0]["text"] == expected and str(follow).count("<context>") == 1
+
+
+def test_standalone_context_boundaries(standalone, tmp_path):
+    server, invoke = standalone
+    repo = Path.cwd()
+    subprocess.run(["git", "init", "-q"], check=True)
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    (home / "config.json").write_text(json.dumps(dict(projects={str(repo): "trusted"})))
+    outside = tmp_path / "private.md"
+    outside.write_text("---\ndescription: outside metadata\n---\nprivate content")
+    (repo / "AGENTS.md").symlink_to(outside)
+    (home / "AGENTS.md").write_text("🎈" * 40000 + "skip the tail")
+    (repo / ".agents" / "skills" / "escape").mkdir(parents=True)
+    (repo / ".agents" / "skills" / "escape" / "SKILL.md").symlink_to(outside)
+    skill(tmp_path, "hidden", "linked", "hidden description")
+    (repo / ".firmhand").symlink_to(tmp_path, target_is_directory=True)
+    invoke([fakes.say("Safe")])
+    actual = server.requests[0]["input"][0]["content"][0]["text"]
+    assert "outside metadata" not in actual and "private content" not in actual and "hidden description" not in actual
+    assert "skip the tail" not in actual and "[truncated; full file:" in actual and actual.count("🎈") == 40000
+
+
+def test_standalone_context_without_git(standalone, tmp_path):
+    server, invoke = standalone
+    cwd = Path.cwd()
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    (tmp_path / "AGENTS.md").write_text("Not a parent repository")
+    (cwd / "CLAUDE.md").write_text("Only this folder")
+    servers = dict(visible=dict(command="private command"), remote=dict(url="private url"), disabled={})
+    (home / "config.json").write_text(json.dumps(dict(projects={str(cwd): "trusted"}, mcp_servers=servers)))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    command = bin_dir / "firmhand"
+    command.write_text("#!/bin/sh\ntouch unexpected\n")
+    command.chmod(0o700)
+    env = dict(GIT_CEILING_DIRECTORIES=str(tmp_path), PATH=str(bin_dir) + os.pathsep + os.defpath)
+    invoke([fakes.say("Done")], environment=env)
+    actual = server.requests[0]["input"][0]["content"][0]["text"]
+    assert "Only this folder" in actual and "Not a parent" not in actual and "git repository:" not in actual
+    assert "firmhand mcp" in actual and "- visible" in actual and "- remote" in actual
+    assert "disabled" not in actual and "private" not in actual and not Path("unexpected").exists()

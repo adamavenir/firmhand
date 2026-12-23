@@ -53,7 +53,7 @@ packages = ["firmhand", "firmhand.runtime", "firmhand.integrations", "firmhand.h
 package-dir = {"" = "src", "firmhand.agent" = "agent"}
 
 [tool.setuptools.package-data]
-"firmhand.agent" = ["*.mld", "direct.sh", "image.sh", "providers/*.mld", "*.json", "prompt.md", "progress.md"]
+"firmhand.agent" = ["*.mld", "*.sh", "providers/*.mld", "*.json", "prompt.md", "progress.md"]
 firmhand = [
     "prompt.md", "model-icons.json", "model-icons.LICENSE", "model-metadata.json",
     "runtime/*.sh", "runtime/catalog.json", "runtime/progress.md", "web/*",

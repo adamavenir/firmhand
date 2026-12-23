@@ -427,11 +427,8 @@ from subscription settings: direct mode does not read account state or switch to
 - `{"auth":"none","api_base":"https://example.org/v1"}` uses an unkeyed endpoint. Set `provider` as above to
   select its wire format. The interpreter's private-host policy still applies.
 
-`--model` and `--effort` override the file. Direct mode does not load project instructions or session files.
-Use the hosted launcher for project context. The host restricts discovery to approved roots, and mlld
-selects the visible skills from their metadata. In particular, a manual-only override hides an earlier
-skill with the same name. Do not use a loaded file’s `mx.absolute` as proof of containment: for a file
-outside the script root it can report a symlink's requested path instead of the target.
+`--model` and `--effort` override the file. Plain file invocation does not load project instructions or session
+files. Use the standalone workspace launcher below or `firmhand -p` for project context.
 
 Direct mode shares the hosted request and stream retry budgets. Waits use mlld pacing. A failed attempt adds
 no usage, whereas an empty completion counts toward usage and stops after three consecutive blanks.
@@ -468,6 +465,18 @@ working directory and model authorship. No Python host is involved. The mlld loo
 dispatches validated calls in order through the harness and runs each script in a fresh `@mlld/run` child.
 `direct.mld` withholds protected output, clips long results and returns ordered results to the provider.
 
+New sessions use the hosted first-message format. The launcher supplies environment facts and bounded file
+reads to `discovery.mld`. It reads trust from `$FIRMHAND_HOME/config.json` (default `~/.firmhand/config.json`),
+not the provider configuration. Personal `AGENTS.md` and skills apply even in an unknown or untrusted folder.
+Only an explicit `trusted` entry under `projects` for the Git root (or working directory outside Git) enables:
+
+- `AGENTS.md`, falling back to `CLAUDE.md` in each directory from the repository root down to the working directory.
+- `.agents/skills` and `.firmhand/skills` at the root and working directory. Only metadata is listed. A later
+  manual-only override hides an earlier skill of the same name.
+
+Discovery skips symlinked files and directories. When `firmhand` is on PATH, the context lists configured MCP
+server names, not commands or connection details. Resume reuses saved context instead of discovering it again.
+
 The launcher automatically saves each conversation under `$FIRMHAND_HOME/sessions` (default
 `~/.firmhand/sessions`). It prints the session ID on stderr and includes `session` in the JSON reply.
 Resume from the original working directory with either launcher:
@@ -495,8 +504,8 @@ writer accepts PNG, JPEG, GIF and WebP from the workspace, session attachments a
 subject to `image_max_bytes` (20 MB maximum). Only the request copy expands verified snapshots. Missing,
 changed or invalid images produce a text warning instead of sending the file.
 
-The launcher needs `sha256sum` or `shasum`, and `flock` or Perl for the session lock. Local images also
-use `realpath`, `head -c`, `od` and `base64`; `file:` URL decoding uses Perl.
+The launcher needs `sha256sum` or `shasum`, and `flock` or Perl for the session lock. Context discovery uses
+`realpath`, `head -c` and `iconv`. Local images also use `od` and `base64`; `file:` URL decoding uses Perl.
 
 For `auth: "api_key"`, export the selected provider's key before starting the launcher. The launcher passes only
 that provider key to the workspace interpreter, not to child commands. It checks that child scripts cannot

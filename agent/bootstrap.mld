@@ -14,7 +14,7 @@ exe @directConfig(args) = [
 exe @keyName(provider) = [ => @provider == "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY" ]
 
 >> Direct invocation is opt-in: no discovery of account state or implicit change in billing.
-exe @direct(args, workspace, prompts) = [
+exe @direct(args, workspace, prompts, context) = [
   let @series = @args.conversation == true
   if @series && @args.task != null [ bail "Use either --task or --conversation" ]
   let @questions = @series ? (@prompts ?? @input.stdin.value) : [@args.task]
@@ -62,9 +62,9 @@ exe @direct(args, workspace, prompts) = [
                   enabled: @resolved.progress_updates == true }
   let @host = { id: @uuid().replaceAll("-", ""), user: @config.user, prompt: @prompt, connection: @connection }
   let @message = { text: `${@questions[0]}\n`, images: [], before: [] }
-  let @facts = { environment: `cwd: ${@workspace ?? @root}`, files: [], skills: [] }
-  let @state = { edited: false, pending: false }
-  let @first = @submission([@message], @facts, true, false, @state, false)
+  let @facts = @context ?? { environment: `cwd: ${@workspace ?? @root}`, files: [], skills: [] }
+  let @editState = { edited: false, pending: false }
+  let @first = @submission([@message], @facts, true, false, @editState, false)
   => {
     standalone: true, first: @first, series: @series, questions: @questions,
     host: @host, options: @resolved, prices: { cached: {} }, items: @first.items,
@@ -74,7 +74,7 @@ exe @direct(args, workspace, prompts) = [
 
 exe @bootstrap(sdk, cli) = [
   if @sdk.host [ => @sdk ]
-  => @direct(@cli, null, null)
+  => @direct(@cli, null, null, null)
 ]
 
 export { @bootstrap, @direct, @directConfig, @keyName }

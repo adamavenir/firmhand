@@ -1,6 +1,13 @@
+import { @discovery, @contextFacts } from "./discovery.mld"
 import { @resumePlan } from "./resume.mld"
 
 const @launch = @input.stdin
+const @stage = `${@input.env.MLLD_FIRMHAND_TMP}/context`
+if @input.cli.discover == true [
+  let @roots = @discovery(@launch.workspace, @input.env)
+  output @roots.facts to `${@stage}/facts.json`
+  => @roots.paths.join("\n")
+]
 const @directory = @input.env.MLLD_FIRMHAND_SESSION
 const @reading = @input.cli.read == true
 const @history = @input.env.MLLD_FIRMHAND_HISTORY
@@ -48,8 +55,9 @@ if @transfer && @launch.args.allowAccountChange != true [
 const @choice = { model: @launch.args.model, effort: @launch.args.effort, defaultModel: @launch.model }
 const @plan = @resumePlan(@restored.selection, {}, @choice, @transfer, @restored.replace_pending,
                           @restored.rollback != null)
-const @data = { ...@launch, account: @account, restored: @restored, meta: @meta, plan: @plan,
-                directory: @directory, transfer: @transfer }
+const @facts = @isResume ? null : @contextFacts(@stage)
+const @data = { ...@launch, facts: @facts, account: @account, restored: @restored, meta: @meta,
+                plan: @plan, directory: @directory, transfer: @transfer }
 const @binding = { workspace: @launch.workspace, author: "model", maxTimeoutMs: 86400000 }
 const @modules = { "@firmhand/session": { save: ["packet"], read: [], image: ["mode", "source", "limit"] } }
 const @params = { filepath: `${@root}/workspace.mld`, payload: @data, workspaceRun: @binding,

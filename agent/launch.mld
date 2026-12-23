@@ -4,7 +4,7 @@ const @args = @input.cli
 if @args.allowAccountChange && @args.session == null [ bail "--allow-account-change requires --resume" ]
 const @workspace = @input.env.MLLD_FIRMHAND_WORKSPACE
 const @prompts = @args.conversation == true ? @input.stdin.value : null
-const @start = @direct(@args, @workspace, @prompts)
+const @start = @direct(@args, @workspace, @prompts, null)
 const @connection = @start.host.connection
 const @credential = @connection.directKey ? @keyName(@connection.provider) : "none"
 const @sid = @args.session ?? `${@input.env.MLLD_FIRMHAND_DATE}-${@start.host.id.slice(0, 6)}`

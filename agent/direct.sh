@@ -81,6 +81,9 @@ if [ "$mode" = resume ]; then
     history=${replay%%"$newline"*}
     tape verify > "$tmp/verified.json"
     wire "${replay#*"$newline"}" | "$bin" serve live --stdio | tail -n 1 > "$tmp/history.json"
+else
+    mkdir "$tmp/context"
+    ( . "$agent/discover.sh" )
 fi
 # Match Connection.identity and Driver.account_tag without placing the key in argv or the live protocol.
 quote() { printf '%s' "$1" | sed 's/["\\]/\\&/g'; }
@@ -104,6 +107,8 @@ transcript_sha() {
 }
 MLLD_FIRMHAND_SHA=$(transcript_sha)
 request=$(plan)
+# Raw skill excerpts must be gone before the first model-authored script can run.
+if [ "$mode" = new ]; then rm -rf "$tmp/context"; fi
 
 # Keep the credentialed process isolated from history, including the lock descriptor and all host callbacks.
 mkfifo "$tmp/input" "$tmp/output"
