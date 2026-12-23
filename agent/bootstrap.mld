@@ -4,6 +4,15 @@ import { @submission } from "./recording.mld"
 
 import { @HOME } from @input
 
+exe @directConfig(args) = [
+  let @file = @args.config ?? `${@HOME}/.firmhand/direct.json`
+  if !@file.isString() || !@file.endsWith(".json") || @file.includes("://") [ bail "Expected a local JSON config" ]
+  if !@fileExists(@file) [ bail "Supply --config PATH or create ~/.firmhand/direct.json" ]
+  => <@file>
+]
+
+exe @keyName(provider) = [ => @provider == "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY" ]
+
 >> Direct invocation is opt-in: no discovery of account state or implicit change in billing.
 exe @direct(args, workspace, prompts) = [
   let @series = @args.conversation == true
@@ -13,17 +22,14 @@ exe @direct(args, workspace, prompts) = [
   for @q in @questions [
     if !@q.isString() || !@q.trim().length [ bail "Every prompt must be a nonempty string" ]
   ]
-  let @file = @args.config ?? `${@HOME}/.firmhand/direct.json`
-  if !@file.isString() || !@file.endsWith(".json") || @file.includes("://") [ bail "Expected a local JSON config" ]
-  if !@fileExists(@file) [ bail "Supply --config PATH or create ~/.firmhand/direct.json" ]
-  let @config = <@file>
+  let @config = @directConfig(@args)
   let @provider = @config.provider ?? "openai-responses"
   let @supported = ["openai-responses", "openai-chat", "anthropic"]
   if !@supported.includes(@provider) [ bail "Unsupported standalone provider" ]
   let @keyed = @config.auth == "api_key"
   let @claude = @provider == "anthropic"
   let @official = @claude ? "https://api.anthropic.com" : @catalog.defaults.api_base
-  let @variable = @claude ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"
+  let @variable = @keyName(@provider)
   let @url = @config.api_base ?? @official
   let @base = @url.replace(/[\x2f]+$/, "")
   if @keyed && (@base != @official || (@config.api_key_env ?? @variable) != @variable) [
@@ -71,4 +77,4 @@ exe @bootstrap(sdk, cli) = [
   => @direct(@cli, null, null)
 ]
 
-export { @bootstrap, @direct }
+export { @bootstrap, @direct, @directConfig, @keyName }

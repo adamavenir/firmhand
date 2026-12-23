@@ -1,5 +1,5 @@
 import { @process } from @mlld/run
-import { @direct } from "./bootstrap.mld"
+import { @direct, @keyName } from "./bootstrap.mld"
 import { @drive } from "./loop.mld"
 
 >> The launcher pins the workspace. Model arguments can only narrow the execution timeout.
@@ -7,7 +7,19 @@ exe .op:tool:w @script(source, timeout_s, description) = @process(@source, { tim
 tools @scripts = { mlld: { call: @script, description: "Run an mlld script" } }
 
 const @start = @direct(@input.sdk.args, @input.sdk.workspace, @input.sdk.prompts)
-if @start.host.connection.directKey [ bail "Use firmhand -p for workspace execution with an API key" ]
+const @connection = @start.host.connection
+const @expected = @connection.directKey ? @keyName(@connection.provider) : "none"
+if @input.sdk.credential != @expected [ bail "Standalone credential selection changed during launch" ]
+
+>> Pre-merge #719 builds also support workspaceRun. Require #723's specific denial on an unset,
+>> parent-reserved source from the imported transport before sending a keyed request.
+if @connection.directKey [
+  let @check = @process(::secret @reserved = { from: "env:FIRMHAND_NEXT_ACCESS", as: "CHECK" }
+run cmd { true } using secret:reserved::)
+  if @check.error.code != "POLICY_DENIED" || !@check.error.message.includes("reserved to the parent run") [
+    bail "Standalone API keys require mlld with workspace credential isolation (mlld #723)"
+  ]
+]
 
 llm @firmhand(prompt, config) = [
   let @harness = @mx.llm.harness

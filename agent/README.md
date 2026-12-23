@@ -439,14 +439,14 @@ The same loop returns JSON with `status`, `answer`, `usage` and `balance` for a 
 
 ### Standalone workspace execution
 
-With a build including [mlld #719](https://github.com/mlld-lang/mlld/pull/719) (tested at `bc9aea9901`),
+With a build including [mlld #719](https://github.com/mlld-lang/mlld/pull/719) (tested at `a7713618cf`),
 use the POSIX launcher from the directory where you want scripts to run:
 
 ```sh
 sh /absolute/path/to/agent/direct.sh --task "Read README.md and summarize this repository."
 ```
 
-This **executes model-authored scripts**. Use a trusted installation and an unkeyed `direct.json` as above.
+This **executes model-authored scripts**. Use a trusted installation and a `direct.json` as above.
 The same `--config`, `--model`, `--effort` and `--conversation` options work here. Set `FIRMHAND_MLLD_BIN`
 to select an absolute binary path instead of `mlld` on PATH. The launcher defaults to `MLLD_BOX=on`.
 The working directory anchors relative paths; it is not a guarantee of filesystem isolation.
@@ -458,10 +458,10 @@ dispatches validated calls in order through the harness and runs each script in 
 `direct.mld` withholds protected output, clips long results and returns ordered results to the provider.
 The conversation stays in memory. There is no transcript editing, full output log or durable resume.
 
-Use `firmhand -p` instead for either of these cases:
+For `auth: "api_key"`, export the selected provider's key before starting the launcher. The launcher passes only
+that provider key to the workspace interpreter, not to child commands. It checks that child scripts cannot
+redeclare a parent credential source ([mlld #723](https://github.com/mlld-lang/mlld/issues/723)) before the first
+provider request. Older builds without that protection refuse keyed execution. Use a current build or `firmhand -p`.
 
-- **API keys.** On the tested build, child commands lose declared parent secrets but a child can resolve an
-  environment-backed source under a new declaration. The launcher starts the workspace interpreter with a
-  minimal environment and refuses keyed configurations before the first request.
-- **mlld projects.** If this directory or an ancestor contains `mlld-config.json`, the launcher stops rather
-  than skip the hosted write preflight and model-authored policy session.
+If the working directory or an ancestor contains `mlld-config.json`, use `firmhand -p` instead. The standalone
+launcher stops rather than skip the hosted write preflight and model-authored policy session.
