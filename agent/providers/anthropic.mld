@@ -1,4 +1,5 @@
-import { @event, @failure, @deployment, @inputText } from "./openai.mld"
+import { @event } from "./sse.mld"
+import { @failure, @deployment, @inputText } from "./openai.mld"
 import { @mlldTool } from "../tools.mld"
 
 exe @part(block) = [

@@ -1,6 +1,7 @@
+import { @event, @readBlock, @progress } from "./sse.mld"
 import { @mlldTool } from "../tools.mld"
 import { @chatOptions } from "./chat_options.mld"
-import { @event, @failure, @deployment, @inputText, @messageText, @pick } from "./openai.mld"
+import { @failure, @deployment, @inputText, @messageText, @pick } from "./openai.mld"
 
 exe @part(block) = [
   if @block.type == "input_image" [ => { type: "image_url", image_url: { url: @block.image_url } } ]
@@ -154,7 +155,66 @@ exe @mergeDetail(list, part) = [
   => [...@list.slice(0, @i), { ...@prev, ...@part, ...@joined }, ...@list.slice(@i + 1)]
 ]
 
-exe @assembleChat(body) = [
+exe @chatProgress(delta, thinking, previous) = [
+  let @calls = @delta.tool_calls ?? []
+  let @text = @delta.content ?? ""
+  let @writing = @text.length || @calls.length
+  if !@writing && !@thinking && !@delta.reasoning_details [ => @previous ]
+  let @parts = [@text, @thinking, ...@calls.map(@item.function.arguments)]
+  let @size = @parts.filter(@item.isString()).reduce(@acc + @item.length, 0)
+  => @progress(@writing ? "writing" : "thinking", @size, @previous)
+]
+
+exe @finishChat(state, done, diagnostic) = [
+  >> Some compatible servers omit [DONE]; a tool call always needs an explicit finish reason.
+  let @calls = @state.slots.mx.keys.map(@state.slots[@item]).sortBy(@item.index)
+  if !@state.finish && (!@done || @calls.length) [ => { status: "interrupted" } ]
+  let @msg = {
+    content: @state.text, refusal: @state.refused, tool_calls: @calls,
+    "reasoning_content"?: @state.reason, "reasoning_details"?: @state.details.length ? @state.details : null
+  }
+  let @reply = @chatReply(@msg, @state.finish, @state.model, @state.usage)
+  if !@diagnostic [ => @reply ]
+  let @counts = { completed: @reply.status == "completed" ? 1 : 0,
+                  items: @reply.output.length, count: @state.count + (@done ? 1 : 0) }
+  => { ...@reply, _events: @counts }
+]
+
+>> Usage and errors may follow finish_reason. Keep reducing until [DONE] or clean EOF, not the last choice.
+exe @readChat(stream, blocks, diagnostic, live) = [
+  let @reply = loop(endless) [
+    let @prior = @input ?? { index: 0, count: 0, text: "", reason: "", details: [], slots: {},
+                             refused: false, meter: { chars: 0, sent: 0 } }
+    let @block = @stream == null ? @blocks[@prior.index] : @readBlock(@stream)
+    if @block == null => done @finishChat(@prior, false, @diagnostic)
+    >> Dropping a malformed delta could turn two unrelated fragments into a valid tool argument.
+    let @frame = @event(@block, @prior.index, { type: "invalid" })
+    if !@frame => continue { ...@prior, index: @prior.index + 1 }
+    if @frame.type == "[DONE]" => done @finishChat(@prior, true, @diagnostic)
+    if @frame.error || @frame.type == "error" => done @failure(@frame, null, null)
+    if @frame.type == "invalid" => done { status: "interrupted" }
+    let @choice = @frame.choices[0]
+    let @delta = @choice.delta ?? {}
+    let @pieces = @delta.tool_calls ?? []
+    if @prior.finish && @pieces.length => done { status: "interrupted" }
+    if @choice.finish_reason == "error" => done { status: "interrupted" }
+    let @details = @delta.reasoning_details ?? []
+    let @thinking = @delta.reasoning_content ?? @delta.reasoning ?? ""
+    let @meter = @live ? @chatProgress(@delta, @thinking, @prior.meter) : null
+    continue {
+      index: @prior.index + 1, count: @prior.count + 1, meter: @meter,
+      text: `${@prior.text}${@delta.content ?? ""}`, reason: `${@prior.reason}${@thinking}`,
+      details: @details.reduce(@mergeDetail(@acc, @item), @prior.details),
+      slots: @pieces.reduce(@mergeCall(@acc, @item), @prior.slots),
+      refused: @prior.refused || @delta.refusal || @choice.finish_reason == "content_filter",
+      finish: @prior.finish ? @prior.finish : @choice.finish_reason,
+      model: @frame.model ?? @prior.model, usage: @frame.usage ?? @prior.usage
+    }
+  ]
+  => @reply
+]
+
+exe @assembleChat(body, diagnostic = false) = [
   if @body.isObject() [
     if @body.error [ => @failure(@body, null, null) ]
     let @choice = @body.choices[0]
@@ -162,27 +222,7 @@ exe @assembleChat(body) = [
     => @chatReply(@choice.message, @choice.finish_reason, @body.model, @body.usage)
   ]
   let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
-  let @frames = for @block in @blocks => @event(@block, @mx.for.index)
-  let @done = @frames.find(@item.type == "[DONE]")
-  let @chunks = @frames.filter(@item && (!@done || @item.index < @done.index))
-  let @error = @chunks.find(@item.error)
-  if @error [ => @failure(@error, null, null) ]
-  let @choices = @chunks.filter(@item.choices.length).map(@item.choices[0])
-  let @finish = @choices.find(@item.finish_reason).finish_reason
-  if !@finish && !@done [ => { status: "interrupted" } ]
-  let @deltas = @choices.map(@item.delta ?? {})
-  let @pieces = @deltas.map(@item.tool_calls ?? []).flat()
-  if @pieces.length && !@finish [ => { status: "interrupted" } ]
-  let @slots = @pieces.reduce(@mergeCall(@acc, @item), {})
-  let @calls = @slots.mx.keys.map(@slots[@item]).sortBy(@item.index)
-  let @details = @deltas.map(@item.reasoning_details ?? []).flat().reduce(@mergeDetail(@acc, @item), [])
-  let @msg = {
-    content: @deltas.map(@item.content ?? "").join(""), refusal: @deltas.some(@item.refusal), tool_calls: @calls,
-    "reasoning_content"?: @deltas.map(@item.reasoning_content ?? @item.reasoning ?? "").join(""),
-    "reasoning_details"?: @details.length ? @details : null
-  }
-  let @latest = @chunks.reverse()
-  => @chatReply(@msg, @finish, @latest.find(@item.model).model, @latest.find(@item.usage).usage)
+  => @readChat(null, @blocks, @diagnostic, false)
 ]
 
-export { @chatBody, @assembleChat, @chatMessages, @chatOutput }
+export { @chatBody, @assembleChat, @readChat, @chatMessages, @chatOutput }

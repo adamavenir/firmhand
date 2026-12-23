@@ -1,3 +1,4 @@
+import { @event, @readBlock, @progress, @streamResult } from "./sse.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
 import { @mlldTool } from "../tools.mld"
 
@@ -5,18 +6,6 @@ import { @mlldTool } from "../tools.mld"
 secret @subscription = {
   from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["api.openai.com"]
 }
-
-exe @event(block, index) = [
-  let @lines = @block.split("\n")
-  let @data = @lines.filter(@item.startsWith("data:")).map(@item.slice(5).trim()).join("\n")
-  if @data.trim() == "[DONE]" [ => { type: "[DONE]", index: @index } ]
-  if !@data [ => null ]
-  let @parsed = try @data | @parse.strict
-  if !@parsed.ok || @typeof(@parsed.value) != "object" [ => null ]
-  let @name = @lines.reverse().find(@item.startsWith("event:"))
-  let @kind = @parsed.value.type ? @parsed.value.type : (@name ?? "").slice(6).trim()
-  => { ...@parsed.value, slot: @parsed.value.index, index: @index, type: @kind }
-]
 
 >> Error bodies may echo the request. Return only categories, transport status and parsed delays.
 const @permanent = [
@@ -98,34 +87,13 @@ exe @failure(body, http, advice) = [
   => { ...@failed, "layer"?: @layer, "after"?: @after }
 ]
 
->> A refusal can arrive after the last delta. Only fixed phases and counts may leave the interpreter before then.
-state external .untrusted @activity = { progress: object? }
-
-exe @progress(frame, previous) = [
+exe @responseProgress(frame, previous) = [
   let @writing = @frame.type == "response.output_text.delta" || @frame.type == "response.function_call_arguments.delta"
   let @thinking = @frame.type == "response.created" || @frame.type == "response.reasoning_summary_text.delta"
   if !@writing && !@thinking [ => @previous ]
   let @phase = @writing ? "writing" : "thinking"
   let @size = @frame.delta.isString() ? @frame.delta.length : 0
-  let @chars = @previous.chars + @size
-  >> Report the first event of each phase immediately, then coalesce small deltas.
-  if @previous.phase != @phase || @chars - @previous.sent >= 64 [
-    @activity.set({ progress: { phase: @phase, chars: @chars } })
-    => { phase: @phase, chars: @chars, sent: @chars }
-  ]
-  => { ...@previous, chars: @chars }
-]
-
->> Line mode handles CRLF and split UTF-8. At EOF a final event need not have a trailing blank line.
-exe @readBlock(stream) = [
-  let @block = loop(endless) [
-    let @lines = @input ?? []
-    let @line = @stream.next()
-    if @line == null && !@lines.length => done null
-    if @line == null || @line == "" => done @lines.join("\n")
-    continue [...@lines, @line]
-  ]
-  => @block
+  => @progress(@phase, @size, @previous)
 ]
 
 exe @finishResponse(done, prior, diagnostic) = [
@@ -162,7 +130,7 @@ exe @readEvents(stream, blocks, diagnostic, live) = [
     let @frame = @event(@block, @prior.index)
     if !@frame => continue { ...@prior, index: @prior.index + 1 }
     if @terminal.includes(@frame.type) => done @finishResponse(@frame, @prior, @diagnostic)
-    let @meter = @live ? @progress(@frame, @prior.meter) : null
+    let @meter = @live ? @responseProgress(@frame, @prior.meter) : null
     let @added = @frame.type == "response.output_item.added" && @frame.item.type == "function_call"
     let @kept = @frame.type == "response.output_item.done" && @frame.item.isObject()
     let @pos = (@frame.output_index ?? @prior.items.length) * 1
@@ -182,36 +150,10 @@ exe @assemble(body, diagnostic) = [
   => @readEvents(null, @body.replaceAll("\r\n", "\n").split("\n\n"), @diagnostic ?? false, false)
 ]
 
-exe @streamResult(opened, cfg) = [
-  if !@opened.ok [
-    >> Older 2.2 interpreters reject the method before connecting. Never resubmit a POST after a transport failure.
-    if @opened.error.message.startsWith("Unknown @http method 'stream'") [ => null ]
-    => { ok: true, reply: @transportFailure(@opened.error) }
-  ]
-  let @stream = @opened.value
-  let @type = (@stream.headers["content-type"] ?? "").toLowerCase()
-  if !@stream.ok || @type.includes("application/json") [
-    let @raw = try @stream.text()
-    if !@raw.ok [ => { ok: true, reply: { status: "interrupted" } } ]
-    let @parsed = try @raw.value | @parse.strict
-    => { ok: @stream.ok, status: @stream.status, headers: @stream.headers,
-         body: @parsed.ok ? @parsed.value : @raw.value }
-  ]
-  let @events = try @readEvents(@stream, null, @cfg.diagnostic, @cfg.report_progress)
-  >> A terminal event is not proof of a complete framed body. Check the remaining framing without
-  >> accepting any more events. A close-delimited provider may keep the connection open indefinitely.
-  if @events.ok && (@stream.headers["content-length"] || @stream.headers["transfer-encoding"]) [
-    let @tail = try @stream.text()
-    if !@tail.ok [ => { ok: true, reply: { status: "interrupted" } } ]
-  ]
-  let @closed = @stream.close()
-  => { ok: true, reply: @events.ok ? @events.value : { status: "interrupted" } }
-]
-
 exe @subscriptionRequest(url, options, cfg) = [
   let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
   let @opened = try @http.stream(@url, @post) using secret:subscription with { timeout: 300000 }
-  let @result = @streamResult(@opened, @cfg)
+  let @result = @streamResult(@opened, @cfg, @readEvents)
   if @result != null [ => @result ]
   => @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
 ]
@@ -336,5 +278,5 @@ exe @complete(cfg, items) = [
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
-export { @failure, @event, @deployment, @inputText, @messageText, @pick,
-  @complete, @assemble, @streamResult, @body, @digest, @tokenUsage }
+export { @failure, @deployment, @inputText, @messageText, @pick,
+  @complete, @assemble, @readEvents, @body, @digest, @tokenUsage }

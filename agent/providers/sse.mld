@@ -1,0 +1,66 @@
+import { @transportFailure } from "../retry.mld"
+
+exe @event(block, index, invalid = null) = [
+  let @lines = @block.split("\n")
+  let @data = @lines.filter(@item.startsWith("data:")).map(@item.slice(5).trim()).join("\n")
+  if @data.trim() == "[DONE]" [ => { type: "[DONE]", index: @index } ]
+  if !@data [ => null ]
+  let @parsed = try @data | @parse.strict
+  if !@parsed.ok || @typeof(@parsed.value) != "object" [ => @invalid ]
+  let @name = @lines.reverse().find(@item.startsWith("event:"))
+  let @kind = @parsed.value.type ? @parsed.value.type : (@name ?? "").slice(6).trim()
+  => { ...@parsed.value, slot: @parsed.value.index, index: @index, type: @kind }
+]
+
+>> A refusal can arrive after the last delta. Only fixed phases and counts may leave the interpreter before then.
+state external .untrusted @activity = { progress: object? }
+
+exe @progress(phase, size, previous) = [
+  let @chars = @previous.chars + @size
+  >> Report the first event of each phase immediately, then coalesce small deltas.
+  if @previous.phase != @phase || @chars - @previous.sent >= 64 [
+    @activity.set({ progress: { phase: @phase, chars: @chars } })
+    => { phase: @phase, chars: @chars, sent: @chars }
+  ]
+  => { ...@previous, chars: @chars }
+]
+
+>> Line mode handles CRLF and split UTF-8. At EOF a final event need not have a trailing blank line.
+exe @readBlock(stream) = [
+  let @block = loop(endless) [
+    let @lines = @input ?? []
+    let @line = @stream.next()
+    if @line == null && !@lines.length => done null
+    if @line == null || @line == "" => done @lines.join("\n")
+    continue [...@lines, @line]
+  ]
+  => @block
+]
+
+exe @streamResult(opened, cfg, reader) = [
+  if !@opened.ok [
+    >> Older 2.2 interpreters reject the method before connecting. Never resubmit a POST after a transport failure.
+    if @opened.error.message.startsWith("Unknown @http method 'stream'") [ => null ]
+    => { ok: true, reply: @transportFailure(@opened.error) }
+  ]
+  let @stream = @opened.value
+  let @type = (@stream.headers["content-type"] ?? "").toLowerCase()
+  if !@stream.ok || @type.includes("application/json") [
+    let @raw = try @stream.text()
+    if !@raw.ok [ => { ok: true, reply: { status: "interrupted" } } ]
+    let @parsed = try @raw.value | @parse.strict
+    => { ok: @stream.ok, status: @stream.status, headers: @stream.headers,
+         body: @parsed.ok ? @parsed.value : @raw.value }
+  ]
+  let @events = try @reader(@stream, null, @cfg.diagnostic, @cfg.report_progress)
+  >> A terminal event is not proof of a complete framed body. Check the remaining framing without
+  >> accepting any more events. A close-delimited provider may keep the connection open indefinitely.
+  if @events.ok && (@stream.headers["content-length"] || @stream.headers["transfer-encoding"]) [
+    let @tail = try @stream.text()
+    if !@tail.ok [ => { ok: true, reply: { status: "interrupted" } } ]
+  ]
+  let @closed = @stream.close()
+  => { ok: true, reply: @events.ok ? @events.value : { status: "interrupted" } }
+]
+
+export { @event, @readBlock, @progress, @streamResult }

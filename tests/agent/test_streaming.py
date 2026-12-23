@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import fake_providers as fake
 import fakes
 from firmhand.host import driver as run
 from .support import configure_api
@@ -203,3 +204,111 @@ def test_retry_after_progress_discards_unaccepted_output(launch, monkeypatch, tm
     assert first == second and not Path("bad.txt").exists()
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["model_calls"] == 1
+
+
+@pytest.fixture
+def chat_api(launch, tmp_path, monkeypatch):
+    api = fake.FakeChat([])
+    try:
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="gemini-3-pro")
+        yield api
+    finally:
+        api.close()
+
+
+def test_chat_progress_before_finish_and_trailing_usage(chat_api, monkeypatch, tmp_path, capsys):
+    phases = {name: threading.Event() for name in ("thinking", "writing")}
+    observed = []
+    early = []
+
+    def display(kind, data):
+        if kind == "response_progress":
+            observed.append(data)
+            phases[data["phase"]].set()
+
+    def send(handler, events):
+        headers(handler)
+        handler.wfile.write(b": OPENROUTER PROCESSING\r\n\r\n")
+        for phase, delta in [("thinking", {"reasoning": "private"}), ("writing", {"content": "Accep"})]:
+            choice = {"delta": delta, "finish_reason": None}
+            handler.wfile.write(b'data: {\r\ndata: "choices":[' + json.dumps(choice).encode() + b']}\r\n\r\n')
+            handler.wfile.flush()
+            early.append(phases[phase].wait(3))
+        for _, frame in events:
+            payload = frame if isinstance(frame, str) else json.dumps(frame)
+            handler.wfile.write(f"data: {payload}\n\n".encode())
+
+    observe(monkeypatch, display)
+    monkeypatch.setattr(fake, "_sse", send)
+    chat_api.script = [{"content": "ted."}]
+    assert run.main() == 0
+    assert early == [True, True]
+    assert observed == [{"phase": "thinking", "chars": 7}, {"phase": "writing", "chars": 12}]
+    assert capsys.readouterr().out.strip() == "Accepted."
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert fakes.meta(directory)["cached_tokens"] == 800
+
+
+def test_chat_cancel_during_arguments(chat_api, monkeypatch):
+    cancelled, closed = threading.Event(), threading.Event()
+
+    def display(kind, data):
+        if kind == "response_progress" and data["phase"] == "writing":
+            cancelled.set()
+
+    def send(handler, events):
+        headers(handler)
+        handler.wfile.write(f"data: {json.dumps(events[0][1])}\n\n".encode())
+        handler.wfile.flush()
+        wait_for_close(handler, closed)
+
+    observe(monkeypatch, display, cancelled)
+    monkeypatch.setattr(fake, "_sse", send)
+    chat_api.script = [{"tool_calls": [("mlld", {"source": 'output "bad" to "bad.txt"'})]}]
+    assert run.main() == 1
+    assert cancelled.is_set() and closed.wait(1)
+    assert not Path("bad.txt").exists() and len(chat_api.requests) == 1
+
+
+@pytest.mark.parametrize("ending", ["no_finish", "length", "truncated", "refused", "retry"])
+def test_chat_unaccepted_tools(chat_api, monkeypatch, tmp_path, capsys, ending):
+    original = fake._sse
+    marker = "discarded-chat-data"
+    observed = []
+    observe(monkeypatch, lambda kind, data: observed.append((kind, data)))
+
+    def send(handler, events):
+        if len(chat_api.requests) != 1:
+            return original(handler, events)
+        if ending == "truncated":
+            data = b"".join(f"data: {json.dumps(frame)}\n\n".encode() for _, frame in events[:-1]) + b"data: [DONE]\n\n"
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream")
+            handler.send_header("Content-Length", str(len(data) + 1))
+            handler.end_headers()
+            handler.wfile.write(data)
+            return
+        if ending == "retry":
+            error = {"error": {"code": "rate_limit_error", "retry_after_ms": 1}}
+            events.insert(-1, (None, error))
+        else:
+            reason = {"no_finish": None, "length": "length", "refused": "content_filter"}[ending]
+            events[-3][1]["choices"][0]["finish_reason"] = reason
+        original(handler, events)
+
+    monkeypatch.setattr(fake, "_sse", send)
+    chat_api.script = [{"content": marker, "tool_calls": [("mlld", {"source": 'output "bad" to "bad.txt"'})]},
+                       {"content": "Accepted."}]
+    assert run.main() == (0 if ending == "retry" else 1)
+    out, err = capsys.readouterr()
+    assert not Path("bad.txt").exists()
+    assert marker not in out + err + str(observed)
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert all(marker.encode() not in f.read_bytes() for f in directory.rglob("*") if f.is_file())
+    if ending == "retry":
+        first, second = chat_api.requests
+        assert first == second and out.strip() == "Accepted."
+        assert fakes.meta(directory)["model_calls"] == 1
+    else:
+        assert len(chat_api.requests) == 1
+        assert ("declined" if ending == "refused" else "stream ended") in err

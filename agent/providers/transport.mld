@@ -1,7 +1,8 @@
+import { @streamResult } from "./sse.mld"
 import { @anthropicBody, @assembleAnthropic } from "./anthropic.mld"
-import { @chatBody, @assembleChat } from "./chat.mld"
+import { @chatBody, @assembleChat, @readChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
-import { @body, @assemble, @failure, @streamResult } from "./openai.mld"
+import { @body, @assemble, @failure, @readEvents } from "./openai.mld"
 
 secret @directKey = { from: "env:OPENAI_API_KEY", as: "OPENAI_API_KEY", for: ["api.openai.com"] }
 
@@ -15,17 +16,18 @@ secret @anthropicKey = {
   from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"], auth_header: "x-api-key"
 }
 
-exe @openResponses(cfg, url, options) = [
+exe @openStream(cfg, url, options) = [
   if @cfg.directKey [ => @http.stream(@url, @options) using secret:directKey with { timeout: 300000 } ]
   if !@cfg.keyed [ => @http.stream(@url, @options) with { timeout: 300000 } ]
   => @http.stream(@url, @options) using secret:api with { timeout: 300000 }
 ]
 
 exe @send(cfg, url, options) = [
-  if @cfg.provider == "openai-responses" && @options.body.stream [
+  if @cfg.provider != "anthropic" && @options.body.stream [
     let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
-    let @opened = try @openResponses(@cfg, @url, @post)
-    let @result = @streamResult(@opened, @cfg)
+    let @opened = try @openStream(@cfg, @url, @post)
+    let @reader = @cfg.provider == "openai-chat" ? @readChat : @readEvents
+    let @result = @streamResult(@opened, @cfg, @reader)
     if @result != null [ => @result ]
   ]
   if @cfg.provider == "anthropic" && @cfg.directKey [
@@ -74,11 +76,11 @@ exe @apiComplete(cfg, items) = [
   let @reply = match [
     @r.reply => @r.reply
     @claude => @assembleAnthropic(@r.body)
-    @chat => @assembleChat(@r.body)
+    @chat => @assembleChat(@r.body, @cfg.diagnostic)
     * => @assemble(@r.body, @cfg.diagnostic)
   ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
-  if @cfg.diagnostic && (@claude || @chat) && @r.body.isString() [
+  if @cfg.diagnostic && @claude && @r.body.isString() [
     let @frames = @r.body.replaceAll("\r\n", "\n").split("\n").filter(@item.startsWith("data:"))
     let @counts = { completed: @reply.status == "completed" ? 1 : 0,
                     items: @reply.output.length, count: @frames.length }

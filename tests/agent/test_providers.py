@@ -547,3 +547,38 @@ def test_auxiliary_copilot_has_no_conversation_or_tools(launch, tmp_path, monkey
     assert bridge.request.call_args.args[1]["tools"] == []
     assert not (tmp_path / ".firmhand" / "sessions").exists()
     bridge.close.assert_called_once()
+
+
+def test_chat_interleaved_calls_and_signatures(provider_call):
+    def fragment(index, name, args, **vendor):
+        return {"index": index, "function": {"name": name, "arguments": args}, **vendor}
+
+    signature = {"google": {"thought_signature": "sample"}}
+    deltas = [
+        {"tool_calls": [fragment(1, "ml", '{"b":', id="second", extra_content=signature)]},
+        {"tool_calls": [fragment(0, "mlld", '{"a":', id="first"), fragment(1, "ld", "2}")]},
+        {"tool_calls": [fragment(0, "", "1}")]},
+        {},
+    ]
+    chunks = [{"choices": [{"delta": delta}]} for delta in deltas]
+    chunks[-1]["choices"][0]["finish_reason"] = "tool_calls"
+    chunks.append({"choices": [], "model": "gateway", "usage": {"completion_tokens": 42}})
+    body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in chunks)
+    for tail in ("", "data: [DONE]\n\ndata: {\"error\":true}\n\n"):
+        reply = provider_call("assembleChat", module="./providers/chat.mld", body=body + tail, diagnostic=True)
+        _, first, second = reply["output"]
+        assert first["call_id"] == "first" and first["arguments"] == '{"a":1}'
+        assert second["call_id"] == "second" and second["arguments"] == '{"b":2}' and second["name"] == "mlld"
+        assert second["vendor"]["extra_content"] == signature
+        assert reply["model"] == "gateway" and reply["usage"]["output_tokens"] == 42
+        assert reply["_events"] == {"count": len(chunks) + bool(tail), "completed": 1, "items": 3}
+
+
+def test_chat_damaged_or_late_fragment_cannot_complete_call(provider_call):
+    call = {"index": 0, "function": {"name": "mlld", "arguments": "{}"}}
+    delta = {"choices": [{"delta": {"tool_calls": [call]}}]}
+    frame = f"data: {json.dumps(delta)}\n\n"
+    finish = 'data: {"choices":[{"finish_reason":"tool_calls"}]}\n\n'
+    for body in (frame + "data: {broken\n\n" + finish, finish + frame):
+        reply = provider_call("assembleChat", module="./providers/chat.mld", body=body + "data: [DONE]\n\n")
+        assert reply == {"status": "interrupted"}
