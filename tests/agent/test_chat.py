@@ -16,6 +16,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
     executions = []
     callbacks = []
+    closing = []
     commits = []
     receipts = []
     facts = []
@@ -29,7 +30,8 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
             if "hostModules" in params:
                 assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
                 assert params["hostModules"]["@firmhand/driver"]["save_result"] == ["packet"]
-                assert params["hostModules"]["@firmhand/driver"]["commit"] == ["turn"]
+                assert params["hostModules"]["@firmhand/driver"]["turn_facts"] == ["turn"]
+                assert params["hostModules"]["@firmhand/driver"]["commit"] == ["plan"]
                 callbacks.append(req.id)
         if method == "host:result":
             assert params["requestId"] == callbacks[-1] and params["labels"] == [".untrusted"]
@@ -38,6 +40,10 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
                 facts.append(value)
             elif "number" in value:
                 receipts.append(value)
+            elif "state" in value:
+                assert set(value) == {"status", "state", "interrupted", "notices"}
+                assert set(value["state"]) == {"pending", "edited", "fallback"}
+                closing.append(value["status"]["turn"])
             else:
                 commits.append(value["turn"])
         if method == "state:update" and params["path"] == "receipt":
@@ -65,10 +71,10 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
     if callbacks:
         assert not legacy
-        assert commits == [1, 2, 3, 4, 5]
+        assert commits == closing == [1, 2, 3, 4, 5]
         assert answers == ["Second?", "Third?", "1"]
     else:
-        assert answers == ["1"] * 5 + ["Second?"] + ["1"] * 5 + ["Third?", "1", "1"]
+        assert answers == ["1"] * 7 + ["Second?"] + ["1"] * 7 + ["Third?", "1", "1", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
     assert [f["output"]["text"] for f in facts] == ["one\n", "two\n"]
     assert all("item" not in receipt for receipt in receipts)

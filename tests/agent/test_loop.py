@@ -23,9 +23,9 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     batches = []
     accept = run.Driver.accept
 
-    def record(self, batch):
+    def record(self, batch, plan):
         batches.append(batch)
-        return accept(self, batch)
+        return accept(self, batch, plan)
 
     monkeypatch.setattr(run.Driver, "accept", record)
     server.script = [
@@ -187,31 +187,41 @@ def test_result_required_before_next_script(launch, tmp_path, monkeypatch, fault
     assert events.count("tool_failed") == (fault == "duplicate")
 
 
-@pytest.mark.parametrize("fault", ["early", "wrong_turn", "duplicate", "missing"])
-def test_checkpoint_requires_one_commit_after_last_tool(launch, tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize("fault,expected", [
+    ("early", "Unexpected turn commit"), ("early_facts", "Unexpected turn facts request"),
+    ("wrong_turn", "Invalid final checkpoint"), ("duplicate_facts", "Expected turn commit"),
+    ("duplicate", "Unexpected turn commit"), ("missing", "Incomplete turn exchange"),
+    ("bad_record", "Invalid final checkpoint"),
+])
+def test_checkpoint_requires_one_commit_after_last_tool(launch, tmp_path, monkeypatch, fault, expected):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")]]
     execute = Mock(return_value="Done.")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
     script = run.AGENT_DIR / "loop.mld"
     source = script.read_text()
-    commit = "let @saved = @services.commit(@turn)"
-    if fault == "early":
+    commit = "let @saved = @services.commit(@checkpointPlan)"
+    if fault.startswith("early"):
         dispatch = "let @results = @dispatch("
-        source = source.replace(dispatch, "let @early = @services.commit(@turn)\n    " + dispatch)
+        method = "commit({})" if fault == "early" else "turn_facts(@turn)"
+        source = source.replace(dispatch, f"let @early = @services.{method}\n    " + dispatch)
+    elif fault == "duplicate_facts":
+        source = source.replace(commit, "let @again = @services.turn_facts(@turn)\n    " + commit)
+    elif fault == "bad_record":
+        bad = '{ ...@checkpointPlan, records: [{ kind: "event", type: "firmhand.context", data: {} }] }'
+        source = source.replace(commit, f"let @saved = @services.commit({bad})")
     elif fault == "wrong_turn":
-        source = source.replace(commit, "let @saved = @services.commit(@turn + 1)")
+        source = source.replace(commit, "let @saved = @services.commit({ ...@checkpointPlan, ack: { turn: 99 } })")
     elif fault == "duplicate":
-        source = source.replace(commit, commit + "\n    let @again = @services.commit(@turn)")
+        source = source.replace(commit, commit + "\n    let @again = @services.commit(@checkpointPlan)")
     else:
         source = source.replace(commit, 'done { status: "done", answer: "Not saved" }')
     assert source != script.read_text(), "fault was not injected"
     script.write_text(source)
     assert run.main() == 1
     directory, = (tmp_path / ".firmhand/sessions").iterdir()
-    expected = "Incomplete turn exchange" if fault == "missing" else "Unexpected turn commit"
     assert expected in fakes.meta(directory)["finish_summary"]
-    assert execute.call_count == (0 if fault == "early" else 1)
+    assert execute.call_count == (0 if fault.startswith("early") else 1)
     assert len(server.requests) == 1
     assert sum(e["type"] == "firmhand.context" for e in history_events(directory)) == (fault == "duplicate")
 

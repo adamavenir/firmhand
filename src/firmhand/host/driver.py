@@ -28,7 +28,7 @@ from .workspace import Project
 HOST_MODULE = "@firmhand/driver"
 HOST_FUNCTIONS = {
     "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
-    "save_result": ["packet"], "commit": ["turn"],
+    "save_result": ["packet"], "turn_facts": ["turn"], "commit": ["plan"],
 }
 LEGACY_RECEIPTS = {
     "pause": ("Delay elapsed", None),
@@ -36,6 +36,7 @@ LEGACY_RECEIPTS = {
     "sdk_request": ("Copilot response", "sdk_reply"),
     "workspace": ("Workspace receipt", "receipt"),
     "save_result": ("Result receipt", "receipt"),
+    "turn_facts": ("Turn facts", "facts"),
     "commit": ("Turn receipt", "saved"),
 }
 
@@ -478,17 +479,13 @@ class Driver:
             self.history.record_opening(batch, prefix, self.account_tag(self.history))
             self.host.save_meta()
 
-    def status_facts(self):
-        return status_facts(self.host, bool(self.link and self.link.sdk))
-
-    def accept(self, batch):
+    def turn_facts(self):
         self.load_transcript_if_edited(when="mid-turn")
-        plan = self.history.finish_turn(
-            batch=batch, model=self.host.cfg["model"], account=self.account_tag(self.history), state=self.edit_state(),
-            notices=self.host.notes, status=self.status_facts(), chat=self.next_prompt is not None,
-            interrupted=self.interrupted,
-            fallback=None if self.rollback is None else self.history.redact(self.rollback),
-        )
+        return {"state": self.edit_state(), "notices": self.host.notes, "interrupted": self.interrupted,
+                "status": status_facts(self.host, bool(self.link and self.link.sdk))}
+
+    def accept(self, batch, plan):
+        self.history.finish_turn(batch=batch, plan=plan, account=self.account_tag(self.history), fallback=self.rollback)
         self.host.items.extend(plan["notes"])
         self.apply_edit(plan["edit"], plan["notes"])
         self.host.notes = []
@@ -600,6 +597,7 @@ class Driver:
 
         pending = active = legacy = awaiting_result = None
         next_slot = 0
+        closing = False
         stack = contextlib.ExitStack()
 
         def update(ack, path="ack"):
@@ -607,14 +605,12 @@ class Driver:
             if "error" in updated:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
-        def commit(turn):
-            nonlocal deadline, pending, active
-            if (active is None or awaiting_result is not None
-                    or type(turn) not in (int, float) or turn != active["turn"]
-                    or next_slot != (len(active["calls"]) + 1 if active["calls"] else 0)):
+        def commit(plan):
+            nonlocal deadline, pending, active, closing
+            if not closing:
                 raise Stop("Unexpected turn commit from agent.mld")
-            batch, active = active, None
-            transition = self.accept(batch)
+            batch, active, closing = active, None, False
+            transition = self.accept(batch, plan)
             stack.close()
             if transition is not None:
                 route, ack = transition
@@ -627,9 +623,18 @@ class Driver:
             return {"turn": batch["turn"]}
 
         def service(name, argument):
-            nonlocal next_slot, awaiting_result
+            nonlocal next_slot, awaiting_result, closing
             if name == "commit":
                 return commit(argument)
+            if closing:
+                raise Stop("Expected turn commit from agent.mld")
+            if name == "turn_facts":
+                if (active is None or awaiting_result is not None
+                        or type(argument) not in (int, float) or argument != active["turn"]
+                        or next_slot != (len(active["calls"]) + 1 if active["calls"] else 0)):
+                    raise Stop("Unexpected turn facts request from agent.mld")
+                closing = True
+                return self.turn_facts()
             if name == "save_result":
                 if awaiting_result is None or not workspace_slot(active, next_slot, argument):
                     raise Stop("Unexpected workspace result from agent.mld")

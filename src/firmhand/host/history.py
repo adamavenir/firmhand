@@ -170,19 +170,54 @@ class History:
             items.insert(gap["at"], gap["item"])
         return len(gaps)
 
-    def finish_turn(self, **args):
-        plan = self.pure("turn.mld", "commitPlan", **args)
+    @staticmethod
+    def checkpoint_data(batch, records, *, opening, notes, snapshot=False):
+        pending = opening and batch["disposition"] != "refused"
+        assistant = pending or (not opening and not batch["calls"])
+        if (not isinstance(records, list) or len(records) != (2 if assistant else 1)
+                or not all(isinstance(record, dict) for record in records)):
+            raise HistoryError("Missing opening checkpoint" if opening else "Missing final checkpoint")
+        end = records[-1]
+        data = end.get("data")
+        if (end.get("kind") != "event" or end.get("type") != ("firmhand.batch" if pending else "firmhand.context")
+                or not isinstance(data, dict) or data.get("turn") != batch["turn"] or data.get("notes") != notes
+                or data.get("usage") != batch["usage"] or data.get("selection") != batch.get("selection")
+                or data.get("account_tag") is not None or "rollback" in data or ("replace" in data) != snapshot
+                or (snapshot and data["replace"] != [])):
+            raise HistoryError("Invalid opening checkpoint" if opening else "Invalid final checkpoint")
+        if assistant:
+            reply = records[0]
+            try:
+                output = json.loads(reply.get("message"))
+            except (TypeError, ValueError):
+                raise HistoryError("Invalid checkpoint assistant message") from None
+            if (reply.get("kind") != "assistant" or reply.get("toolUseIds") != batch["calls"]
+                    or output != batch["reply"]["output"]):
+                raise HistoryError("Invalid checkpoint assistant message")
+            if pending and (data.get("ids") != batch["calls"] or data.get("output_count") != len(output)):
+                raise HistoryError("Invalid pending tool batch")
+        # Native host callbacks encode whole numbers as floats. Preserve the original tape counter types.
+        data.update(turn=batch["turn"], usage=batch["usage"])
+        return data
+
+    def finish_turn(self, *, batch, plan, account, fallback):
         if (not isinstance(plan, dict) or not isinstance(plan.get("notes"), list)
                 or not all(isinstance(plan.get(flag), bool) for flag in ("steer", "snapshot"))
                 or plan.get("update") not in ("append", "replace")
                 or plan.get("route") not in ("continue", "prompt", "stop")):
             raise HistoryError("Cannot reconcile transcript notes")
-        self.validate_edit("checkpoint", plan["edit"])
-        end = plan["records"][-1]
-        if (end.get("type") != "firmhand.context" or end["data"]["turn"] != args["batch"]["turn"]
-                or plan["snapshot"] != ("replace" in end["data"])):
+        edit = self.validate_edit("checkpoint", plan.get("edit"))
+        expected = {"turn": batch["turn"]}
+        if plan["update"] == "append":
+            expected["append"] = plan["notes"]
+        if plan.get("ack") != expected or edit["rollback"] != ("keep" if fallback is None else "extend"):
             raise HistoryError("Invalid final checkpoint")
-        return plan
+        plan["ack"]["turn"] = batch["turn"]
+        data = self.checkpoint_data(batch, plan.get("records"), opening=False, notes=plan["notes"],
+                                    snapshot=plan["snapshot"])
+        data["account_tag"] = account
+        if fallback is not None:
+            data["rollback"] = self.redact(fallback) + plan["notes"]
 
     def commit(self, plan, items):
         records = plan["records"]
@@ -192,27 +227,7 @@ class History:
 
     def record_opening(self, batch, replacement, account_tag):
         records = batch.pop("opening", None)
-        pending = batch["disposition"] != "refused"
-        if (not isinstance(records, list) or len(records) != (2 if pending else 1)
-                or not all(isinstance(record, dict) for record in records)):
-            raise HistoryError("Missing opening checkpoint")
-        end = records[-1]
-        data = end.get("data")
-        if (end.get("kind") != "event" or end.get("type") != ("firmhand.batch" if pending else "firmhand.context")
-                or not isinstance(data, dict) or data.get("turn") != batch["turn"] or data.get("notes") != []
-                or data.get("usage") != batch["usage"] or data.get("selection") != batch.get("selection")
-                or data.get("account_tag") is not None or "replace" in data or "rollback" in data):
-            raise HistoryError("Invalid opening checkpoint")
-        if pending:
-            reply = records[0]
-            try:
-                output = json.loads(reply.get("message"))
-            except (TypeError, ValueError):
-                raise HistoryError("Invalid pending assistant message") from None
-            if (reply.get("kind") != "assistant" or reply.get("toolUseIds") != batch["calls"]
-                    or data.get("ids") != batch["calls"] or output != batch["reply"]["output"]
-                    or data.get("output_count") != len(output)):
-                raise HistoryError("Invalid pending tool batch")
+        data = self.checkpoint_data(batch, records, opening=True, notes=[])
         data["account_tag"] = account_tag
         if replacement is not None:
             data["replace"] = self.redact(replacement)

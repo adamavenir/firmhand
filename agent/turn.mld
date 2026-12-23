@@ -10,7 +10,7 @@ exe @commitPlan(batch, model, account, state, notices, status, chat, interrupted
   let @end = @finishTurn(@state.edited, @state.pending, @roles, @notices, @status, @empty,
                          @batch.more, @chat, @interrupted)
   let @edit = @editTransition("checkpoint", @state, {})
-  let @rollback = @edit.rollback == "extend" ? [...@fallback, ...@end.notes] : null
+  let @rollback = @edit.rollback == "extend" && @fallback != null ? [...@fallback, ...@end.notes] : null
   let @replace = @end.snapshot ? [] : null
   let @records = @checkpoint(@batch, @model, @end.notes, @replace, @account, false, @rollback)
   let @ack = @end.update == "append" ? { turn: @batch.turn, append: @end.notes } : { turn: @batch.turn }

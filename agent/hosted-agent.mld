@@ -1,9 +1,9 @@
-import { @pause, @repair, @sdk_request, @workspace, @save_result, @commit } from @firmhand/driver
+import { @pause, @repair, @sdk_request, @workspace, @save_result, @turn_facts, @commit } from @firmhand/driver
 import { @drive } from "./loop.mld"
 
 const @services = {
   pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace,
-  save_result: @save_result, commit: @commit
+  save_result: @save_result, turn_facts: @turn_facts, commit: @commit
 }
 const @result = @drive(@input.sdk, null, @services)
 => @result

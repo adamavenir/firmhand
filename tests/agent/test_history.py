@@ -274,7 +274,7 @@ def test_history_withholds_protected_output_even_after_edit(launch, tmp_path, mo
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
     assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    assert functions == ["submission", "commitPlan", "commitPlan"]
+    assert functions == ["submission"]
     assert len(returned) == 1 and returned[0]["withheld"] and returned[0]["output"] is None
     events = history_events(directory)
     for items in (server.requests[1]["input"], fakes.transcript(directory)):
@@ -349,8 +349,8 @@ def test_offline_turn_replay_from_tape(launch, tmp_path, monkeypatch, capsys):
     snapshots = []
     accept = run.Driver.accept
 
-    def remember(self, batch):
-        result = accept(self, batch)
+    def remember(self, batch, plan):
+        result = accept(self, batch, plan)
         snapshots.append(fakes.transcript(self.host.h))
         return result
 
@@ -500,7 +500,8 @@ def test_native_status_and_edit_notices_match_host(tmp_path, provider_call, monk
         host.meta["cost_usd"] = cost
         host.cfg["context_window"] = window
         host.meta["cost_known"] = known
-        assert provider_call("statusLine", module="./transcript.mld", stats=worker.status_facts()) == host.status_line()
+        line = provider_call("statusLine", module="./transcript.mld", stats=run.status_facts(host))
+        assert line == host.status_line()
     fact = dict(kind="edit", before=3, after=2, tail=1)
     assert provider_call("notice", module="./transcript.mld", fact=fact) == (
         "[harness] loaded your edited transcript.json (3 -> 2 items; the 1 items of the current turn were appended "

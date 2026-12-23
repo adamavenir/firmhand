@@ -224,9 +224,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
 - With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `workspace(intent)`, `save_result(packet)` and
-  `commit(turn)` use `host:call` and `host:result` with untrusted results. The host accepts SDK calls only on a
-  Copilot connection. One-shot UI requests cannot pause, repair context or dispatch tools.
+  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `workspace(intent)`, `save_result(packet)`,
+  `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result` with untrusted results. The host
+  accepts SDK calls only on a Copilot connection.
+  One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
   An empty, tape-free request checks support before execution. Older builds use the `agent.mld` state and
   fixed-question adapter; a failed agent execution is never replayed to switch protocols.
@@ -344,8 +345,10 @@ The host checks turn, sequence number and call ID before executing. `workspace` 
 the shared mlld dispatch loop builds the transcript item, UI event and tape record. `save_result` persists that
 slot and returns steering and interruption flags. Until that save succeeds the host rejects further dispatches
 and commits. Neither script text nor tool output travels through chat input. Every accepted turn, even a
-tool-free final answer, waits for `commit(turn)` before continuing.
-The host checks that all slots have returned and saves the checkpoint before acknowledging the turn. For a
+tool-free final answer, calls `turn_facts(turn)` once after all slots have returned. The host checks for edits
+and returns only edit flags, notices, status counters and interruption state. The running agent uses `turn.mld`
+to plan the final records, context update and next action. `commit(plan)` validates the records, fills in the
+account tag and any redacted replacement and rollback snapshots, then saves before acknowledging the turn. For a
 continuation, the callback returns a context delta or replacement and any steering. For a chat follow-up, the
 host sends the context update separately with the next message so it can include edits made while waiting.
 
