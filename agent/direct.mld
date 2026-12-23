@@ -24,7 +24,11 @@ exe @executeCall(direct, action, hidden) = [
   let @duration = `${(@tenths - (@tenths % 10)) / 10}.${@tenths % 10}`
   >> Failure messages may include child data without the output labels of a successful run.
   let @timeout = @run.error.code == "TIMEOUT" ? @action.timeout : null
-  let @text = @run.ok || @timeout ? @run.output : `mlld: ${@run.error.code}`
+  >> Use the committed stream once, not the document plus its duplicate effects.
+  let @stream = @run.effects.filter(@item.type != "doc").map(@item.content).join("")
+  let @body = @stream ? @stream : @run.output
+  let @sep = @body && !@body.endsWith("\n") ? "\n" : ""
+  let @text = @run.ok || @timeout ? @body : `${@body}${@sep}mlld: ${@run.error.code}`
   let @chars = @text.match(/[\u{10000}-\u{10ffff}]/u) ? @text.match(/[\s\S]/gu).length : @text.length
   let @output = {
     text: @text, last: @text, chars: @chars, limit: @direct.limit,

@@ -79,6 +79,21 @@ def test_direct_workspace(standalone):
     assert not (run.AGENT_DIR / "result.txt").exists()
 
 
+def test_direct_ordered_diagnostics(standalone):
+    server, invoke = standalone
+    partial = 'run cmd { sh -c "echo once >> marker" }\nshow "before"\nbail "boom"'
+    invoke([fakes.call("mlld", 1, source='show "first"\nrun cmd { false }\nshow "last"'),
+            fakes.call("mlld", 2, source=partial),
+            fakes.call("mlld", 3, source='const .secret @v = "not for provider"\nshow @v\nbail "boom"')],
+           [fakes.say("Done")], shell=True)
+    ok, failed, protected = outputs(server)
+    assert ok.index("first") < ok.index("command failed") < ok.index("last") < ok.index("[exit 0"), ok
+    assert ok.count("first") == ok.count("last") == 1
+    assert failed.index("before") < failed.index("RUNTIME_ERROR") < failed.index("[exit 1"), failed
+    assert Path("marker").read_text().splitlines() == ["once"]
+    assert protected == "[withheld: secret]"
+
+
 def test_direct_validation_and_clipping(standalone):
     server, invoke = standalone
     invoke([fakes.call("mlld", 1, source='output "bad" to "bad.txt"', timeout_s=0),

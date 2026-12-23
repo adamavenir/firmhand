@@ -287,9 +287,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   The tool process uses the workspace box, core environment and existing project policy checks. This is not isolation
   from all files readable by your account. The driver requests no run tape.
 
-The hosted runner still uses live `process` to capture stderr and output before errors. Native `@mlld/run`
-currently loses those effects ([mlld #726](https://github.com/mlld-lang/mlld/issues/726)). Replaying a script
-for missing diagnostics could repeat writes.
+The hosted runner uses live `process`. The draft standalone launcher requires an mlld build supporting
+`@process(source, { effects: true })` ([mlld #726](https://github.com/mlld-lang/mlld/issues/726)). It consumes
+committed effects at completion, including stderr diagnostics and output before errors. It never retries a
+script for missing diagnostics, since that could repeat writes. Protected batches are withheld as a unit.
 
 In an mlld project, the normal write gate and the workspace script share a file-backed policy session.
 The host closes its handle before a model-authored launch and reopens it to record the result labels.
