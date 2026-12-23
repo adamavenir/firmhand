@@ -45,7 +45,17 @@ def test_truncate_middle_keeps_head_and_tail(tmp_path):
     assert mod.truncate_middle("short", 50, None) == "short"
 
 
-def test_loop_runs_mlld_then_finishes_and_carries_reasoning(tmp_path):
+@pytest.fixture
+def file_workspace(tmp_path, request):
+    work = tmp_path / "work"
+    work.mkdir()
+    if request.config.getoption("--real-mlld"):
+        # With --basetemp inside a checkout, mlld can otherwise redirect relative writes to the checkout root.
+        (work / "mlld-config.json").write_text("{}")
+    return work
+
+
+def test_loop_runs_mlld_then_finishes_and_carries_reasoning(tmp_path, file_workspace):
     srv = FakeResponses([
         [say("Let me create the file."),
          call("mlld", 1, source=shell_script("echo hello > hello.txt && cat hello.txt && ls"))],
@@ -57,7 +67,7 @@ def test_loop_runs_mlld_then_finishes_and_carries_reasoning(tmp_path):
     finally:
         srv.close()
     assert rc == 0
-    assert (tmp_path / "work" / "hello.txt").read_text() == "hello\n"
+    assert (file_workspace / "hello.txt").read_text() == "hello\n"
     assert srv.paths == ["/v1/responses", "/v1/responses"]
     items = transcript(h)
     kinds = [(i.get("type"), i.get("role")) for i in items]
@@ -209,7 +219,7 @@ def test_unknown_model_shows_no_cost_and_known_model_uses_builtin_price(tmp_path
 
 
 # ---- editable context ------------------------------------------------------------------------------------------------ #
-def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_path):
+def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_path, file_workspace):
     def compact_and_try_self_edit(body):
         # Keep the complete first stage; replace only the second stage with a summary.
         keep = len(srv.requests[1]["input"])
@@ -266,7 +276,7 @@ def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_pa
     assert m["transcript_edits"] == 1 and m["model_calls"] == 4
     assert m["cached_tokens"] == 3600 and m["cost_usd"] > 0
     assert m["restarts"] == m["crashes"] == m["prompt_reloads"] == m["config_reloads"] == 0
-    assert (tmp_path / "work" / "hello.txt").read_text() == "hello\n"
+    assert (file_workspace / "hello.txt").read_text() == "hello\n"
     assert (h / "log" / "outputs" / "t002_c1.txt").read_text().count("dispensable-stage-two-detail") >= 1
     assert "def broken(:" in (h / "src" / "agent.py").read_text()
 
