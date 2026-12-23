@@ -116,6 +116,25 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert sum("Check files" in row for row in rows) == 1
 
 
+def test_response_progress_is_provisional(launch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        client = Terminal(list, provider="ChatGPT")
+        client.event("response_progress", {"phase": "writing", "chars": 120})
+        assert client.renderer.doing() == "Writing"
+        assert "↓ 30 tokens" in "".join(text for _, text in client.activity())
+        client.event("retry", {"wait_s": 5, "attempt": 1, "max_retries": 2, "layer": "stream"})
+        assert client.renderer.stream_chars == 0
+        client.event("response_progress", {"phase": "thinking", "chars": 40})
+        assert client.renderer.doing() == "Thinking" and client.renderer.stream_chars == 40
+        client.event("usage", {"turn": 1})
+        assert client.renderer.stream_chars == 0
+
+
 def test_tui_footer_keeps_usage_details_out_of_the_status_bar(launch):
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input

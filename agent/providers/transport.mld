@@ -1,7 +1,7 @@
 import { @anthropicBody, @assembleAnthropic } from "./anthropic.mld"
 import { @chatBody, @assembleChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
-import { @body, @assemble, @failure } from "./openai.mld"
+import { @body, @assemble, @failure, @streamResult } from "./openai.mld"
 
 secret @directKey = { from: "env:OPENAI_API_KEY", as: "OPENAI_API_KEY", for: ["api.openai.com"] }
 
@@ -15,7 +15,19 @@ secret @anthropicKey = {
   from: "env:FIRMHAND_NEXT_ACCESS", as: "FIRMHAND_NEXT_ACCESS", for: ["provider.invalid"], auth_header: "x-api-key"
 }
 
+exe @openResponses(cfg, url, options) = [
+  if @cfg.directKey [ => @http.stream(@url, @options) using secret:directKey with { timeout: 300000 } ]
+  if !@cfg.keyed [ => @http.stream(@url, @options) with { timeout: 300000 } ]
+  => @http.stream(@url, @options) using secret:api with { timeout: 300000 }
+]
+
 exe @send(cfg, url, options) = [
+  if @cfg.provider == "openai-responses" && @options.body.stream [
+    let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
+    let @opened = try @openResponses(@cfg, @url, @post)
+    let @result = @streamResult(@opened, @cfg)
+    if @result != null [ => @result ]
+  ]
   if @cfg.provider == "anthropic" && @cfg.directKey [
     => @http.request(@url, @options) using secret:directClaude with { timeout: 300000 }
   ]
@@ -60,6 +72,7 @@ exe @apiComplete(cfg, items) = [
   ]
   if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
   let @reply = match [
+    @r.reply => @r.reply
     @claude => @assembleAnthropic(@r.body)
     @chat => @assembleChat(@r.body)
     * => @assemble(@r.body, @cfg.diagnostic)

@@ -1226,6 +1226,7 @@ class Terminal(ui.PasteBuffer):
 
     def prompt(self, answer=None):
         self._wait_stage(cut=not answer)
+        self.renderer.stream_chars = 0
         if answer:
             self._message(answer)
         if self.busy:
@@ -1293,6 +1294,7 @@ class Terminal(ui.PasteBuffer):
 
     def interrupted(self):
         self._wait_stage(cut=True)
+        self.renderer.stream_chars = 0
         self.viewing = False
         with self.scrollback.lock:
             if self.tools and self.tools[-1].status == "running":
@@ -1351,11 +1353,17 @@ class Terminal(ui.PasteBuffer):
         elif kind == "session":
             self.configure(data["model"], data.get("effort"), data.get("window"))
             self.banner.changed()
+        elif kind == "response_progress":
+            self.renderer.retrying, self.renderer.heard = None, True
+            self.renderer.phase = data["phase"]
+            self.renderer.stream_chars = data["chars"]
         elif kind == "retry":
-            # Buffered responses have no partial text to roll back. Keep earlier tools and the user prompt.
+            # Progress is provisional. Only accepted batches have text in scrollback.
+            self.renderer.stream_chars = 0
             self.renderer.call_state = None
             self.renderer.retry(data)
         elif kind == "usage":
+            self.renderer.stream_chars = 0
             self.stats.update(data)
             self.renderer.retrying = None
             self.renderer.phase, self.renderer.heard = "thinking", True

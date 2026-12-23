@@ -1,0 +1,205 @@
+"""Real HTTP streams, local fake providers only."""
+import json
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+import fakes
+from firmhand.host import driver as run
+from .support import configure_api
+
+
+@pytest.fixture(scope="module", autouse=True)
+def streaming_runtime(agent_mlld):
+    probe = 'const @r = try @http.stream("invalid")\nshow @r.error.message'
+    result = subprocess.run([agent_mlld, "-e", probe], cwd=run.AGENT_DIR, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=10, check=True)
+    if "Unknown @http method" in result.stdout:
+        pytest.skip("Incremental HTTP needs mlld-lang/mlld#719")
+
+
+def observe(monkeypatch, callback, cancelled=None):
+    start = run.Driver.start
+
+    def instrument(self):
+        self.host.observer = callback
+        self.cancelled = cancelled
+        return start(self)
+
+    monkeypatch.setattr(run.Driver, "start", instrument)
+
+
+def wait_for_close(handler, closed):
+    handler.connection.settimeout(3)
+    try:
+        if handler.connection.recv(1) == b"":
+            closed.set()
+    except ConnectionResetError:
+        closed.set()
+    except TimeoutError:
+        pass
+
+
+def headers(handler):
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream")
+    handler.end_headers()
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_progress_precedes_completion(launch, tmp_path, monkeypatch, capsys, keyed):
+    server, _ = launch
+    if keyed:
+        configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
+    progress = threading.Event()
+    observed = []
+    early = []
+
+    def display(kind, data):
+        if kind == "response_progress":
+            observed.append(data)
+            progress.set()
+
+    def send(handler, events):
+        headers(handler)
+        # Split both a UTF-8 character and the SSE data across writes. Hold back the terminal event.
+        handler.wfile.write(b'event: response.output_text.delta\r\ndata: {\r\ndata: "delta":"private \xf0\x9f')
+        handler.wfile.flush()
+        handler.wfile.write(b'\x8d\x8f"}\r\n\r\n')
+        handler.wfile.flush()
+        early.append(progress.wait(3))
+        for event in events:
+            handler.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+
+    observe(monkeypatch, display)
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("Accepted.")]]
+    assert run.main() == 0
+    assert early == [True] and observed[0] == {"phase": "writing", "chars": 10}
+    assert capsys.readouterr().out.strip() == "Accepted."
+    assert "private" not in json.dumps(observed)
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert "private 🍏" not in json.dumps(fakes.transcript(directory), ensure_ascii=False)
+    assert len(server.requests) == 1
+
+
+def test_cancel_closes_idle_stream_before_dispatch(launch, monkeypatch, tmp_path):
+    server, _ = launch
+    cancelled, closed = threading.Event(), threading.Event()
+
+    def display(kind, data):
+        if kind == "response_progress" and data["phase"] == "writing":
+            cancelled.set()
+
+    def send(handler, events):
+        headers(handler)
+        for event in list(events)[:-1]:
+            handler.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+        handler.wfile.write(b'data: {"type":"response.function_call_arguments.delta","delta":"pending"}\n\n')
+        handler.wfile.flush()
+        wait_for_close(handler, closed)
+
+    observe(monkeypatch, display, cancelled)
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source='output "bad" to "bad.txt"')]]
+    assert run.main() == 1
+    assert cancelled.is_set() and closed.wait(1)
+    assert not Path("bad.txt").exists() and len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert fakes.meta(directory)["turn"] == 0
+
+
+@pytest.mark.parametrize("ending", ["truncated", "partial_call", "idle", "refused"])
+def test_unaccepted_stream_never_commits_tools(launch, tmp_path, monkeypatch, capsys, ending):
+    server, _ = launch
+    observed = []
+    observe(monkeypatch, lambda kind, data: observed.append((kind, data)))
+    if ending == "idle":
+        home = tmp_path / ".firmhand"
+        home.mkdir()
+        (home / "config.json").write_text(json.dumps({"stream_idle_timeout_ms": 150}))
+    marker = "discarded-stream-data"
+    closed = threading.Event()
+
+    def send(handler, events):
+        frames = list(events)
+        if ending == "partial_call":
+            frames[-2]["item"]["status"] = "in_progress"
+        if ending == "refused":
+            frames[-1]["response"]["refusal"] = {"detail": marker}
+        frames.insert(0, {"type": "response.output_text.delta", "delta": marker})
+        if ending == "idle":
+            frames.pop()
+        data = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames).encode()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.send_header("Content-Length", str(len(data) + int(ending in ("truncated", "idle"))))
+        handler.end_headers()
+        handler.wfile.write(data)
+        handler.wfile.flush()
+        if ending == "idle":
+            wait_for_close(handler, closed)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source='output "bad" to "bad.txt"')], [fakes.say("Unexpected")]]
+    assert run.main() == 1
+    if ending == "idle":
+        assert closed.wait(1)
+    assert not Path("bad.txt").exists() and len(server.requests) == 1
+    out, err = capsys.readouterr()
+    assert ("declined" if ending == "refused" else "stream ended") in err
+    assert marker not in out + err + str(observed)
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert all(marker.encode() not in f.read_bytes() for f in directory.rglob("*") if f.is_file())
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_framed_success_ignores_events_after_completion(launch, monkeypatch, capsys, chunked):
+    server, _ = launch
+
+    def send(handler, events):
+        late = {"type": "response.output_item.done", "item": fakes.say("Too late")}
+        data = "".join(f"data: {json.dumps(frame)}\r\n\r\n" for frame in [*events, late]).encode()
+        handler.send_response(200)
+        if chunked:
+            handler.send_header("Transfer-Encoding", "chunked")
+            data = f"{len(data):x}\r\n".encode() + data + b"\r\n0\r\n\r\n"
+        else:
+            handler.send_header("Content-Length", str(len(data)))
+        handler.end_headers()
+        handler.wfile.write(data)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("Accepted.")]]
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "Accepted."
+
+
+def test_retry_after_progress_discards_unaccepted_output(launch, monkeypatch, tmp_path, capsys):
+    server, _ = launch
+    original = fakes.send_sse
+    progress = []
+
+    def send(handler, events):
+        if len(server.requests) == 1:
+            error = {"type": "error", "code": "rate_limit_error", "retry_after_ms": 1}
+            return original(handler, [*list(events)[:-1], error])
+        return original(handler, events)
+
+    def display(kind, data):
+        if kind in ("response_progress", "retry", "usage"):
+            progress.append(kind)
+
+    observe(monkeypatch, display)
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.say("Provisional"), fakes.call("mlld", 1, source='output "bad" to "bad.txt"')],
+                     [fakes.say("Accepted.")]]
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "Accepted."
+    assert progress[0] == "response_progress" and progress.count("retry") == progress.count("usage") == 1
+    first, second = server.requests
+    assert first == second and not Path("bad.txt").exists()
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert fakes.meta(directory)["model_calls"] == 1

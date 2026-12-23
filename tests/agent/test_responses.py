@@ -51,7 +51,8 @@ def test_native_settings_separate_options_from_host_controls(launch, tmp_path, p
     inputs = worker.settings_inputs()
     assert set(inputs["options"]) == {"model", "accounts", "reasoning_effort", "reasoning_summary",
                                       "service_tier", "pricing_per_token", "request_max_retries",
-                                      "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd"}
+                                      "stream_max_retries", "retry_budget_s", "stream_idle_timeout_ms",
+                                      "max_turns", "max_cost_usd"}
     inputs["options"].update(limit=999, max_turns=999, chat=False, session="replaced", prompt="replaced")
     cfg = provider_call("settings", module="./settings.mld", **inputs)
     assert "limit" not in cfg and cfg["max_turns"] == 999 and cfg["chat"] is True

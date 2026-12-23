@@ -460,7 +460,7 @@ class Driver:
         # The full session config can contain environment overrides and connection details.
         fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
-                  "stream_max_retries", "retry_budget_s", "max_turns", "max_cost_usd")
+                  "stream_max_retries", "retry_budget_s", "stream_idle_timeout_ms", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
         catalog = session.models_cache().get("models")
         cached = {}
@@ -593,6 +593,13 @@ class Driver:
                 return
             if self.auxiliary is not None:
                 raise Stop("Unexpected state write in one-shot request")
+            if path == "progress" and active is None:
+                if (not isinstance(value, dict) or set(value) != {"phase", "chars"}
+                        or value["phase"] not in ("thinking", "writing")
+                        or type(value["chars"]) is not int or value["chars"] < 0):
+                    raise Stop("Unexpected response progress from agent.mld")
+                self.host.observe("response_progress", **value)
+                return
             if path == "repair" and active is None:
                 repair = value
                 return
