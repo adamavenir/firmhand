@@ -13,30 +13,42 @@ def observed(text):
 
 def test_counts_jobs_without_wrappers_helpers_or_unrelated_processes():
     assert observed("""
-      10 1 /opt/bin/mlld
-      11 10 /bin/sh
-      12 11 claude
-      13 12 /bin/zsh
-      14 13 rg
-      15 10 node
-      16 15 /opt/bin/claude
-      17 10 -bash
-      18 17 cargo
-      19 18 rustc
-      20 1 codex
-      21 10 sh
+      10 1 S /opt/bin/mlld
+      11 10 S /bin/sh
+      12 11 S claude
+      13 12 S /bin/zsh
+      14 13 S rg
+      15 10 S node
+      16 15 S /opt/bin/claude
+      17 10 S -bash
+      18 17 S cargo
+      19 18 S rustc
+      20 1 S codex
+      21 10 S sh
     """) == "2 agents: claude ×2 · 1 process: cargo"
 
 
 def test_agent_under_a_build_tool_and_plain_runtime():
-    assert observed("10 1 mlld\n11 10 make\n12 11 codex\n13 10 python3.12") == \
+    assert observed("10 1 S mlld\n11 10 S make\n12 11 S codex\n13 10 S python3.12") == \
         "1 agent: codex · 1 process: python3.12"
 
 
+def test_exited_children_are_not_live_work():
+    idle = """
+      10 1 Ss mlld
+      11 10 Z <defunct>
+      12 10 Z+ claude
+      13 10 X sleep
+    """
+    assert observed(idle) == ""
+    assert observed(idle + "14 10 S+ sleep") == "1 process: sleep"
+    assert observed(idle + "14 10 R unknown-name!") == "1 process: other"
+
+
 def test_recycled_missing_and_cyclic_processes_are_ignored():
-    assert observed("10 2 mlld\n11 10 claude") == ""
-    assert observed("11 10 claude") == ""
-    assert observed("10 1 mlld\n11 12 cargo\n12 11 cargo") == ""
+    assert observed("10 2 S mlld\n11 10 S claude") == ""
+    assert observed("11 10 S claude") == ""
+    assert observed("10 1 S mlld\n11 12 S cargo\n12 11 S cargo") == ""
 
 
 @pytest.mark.parametrize("comm, name", [
@@ -60,7 +72,7 @@ def test_poll_clears_after_failure_and_does_not_sample_without_a_workspace(monke
         calls.append(argv)
         if len(calls) > 1:
             raise subprocess.TimeoutExpired(argv, 1)
-        return SimpleNamespace(stdout=b"10 1 mlld\n11 10 claude\n")
+        return SimpleNamespace(stdout=b"10 1 S mlld\n11 10 S claude\n")
 
     monkeypatch.setattr(activity.subprocess, "run", run)
     monitor.poll()
@@ -69,7 +81,7 @@ def test_poll_clears_after_failure_and_does_not_sample_without_a_workspace(monke
     monitor.poll()
     monitor.poll()
     assert changes == ["1 agent: claude", ""]
-    assert calls[0][1:] == ["-axo", "pid=,ppid=,comm="]
+    assert calls[0][1:] == ["-axo", "pid=,ppid=,stat=,comm="]
 
 
 def test_tui_line_appears_only_with_activity(launch):
@@ -96,21 +108,21 @@ def test_tui_line_appears_only_with_activity(launch):
 
 
 def test_four_native_agent_families():
-    assert observed("10 1 mlld-cli\n11 10 pi\n12 10 claude\n13 10 codex\n14 10 agy") == \
+    assert observed("10 1 S mlld-cli\n11 10 S pi\n12 10 S claude\n13 10 S codex\n14 10 S agy") == \
         "4 agents: agy, claude, codex, +1 more"
 
 
 def test_conversation_wrappers_show_the_actual_participants_not_helpers():
     assert observed("""
-      10 1 mlld
-      11 10 firmhand
-      12 11 python3
-      13 12 claude
-      14 13 rg
-      15 11 codex
-      16 11 helper
+      10 1 S mlld
+      11 10 S firmhand
+      12 11 S python3
+      13 12 S claude
+      14 13 S rg
+      15 11 S codex
+      16 11 S helper
     """) == "2 agents: claude, codex"
-    assert observed("10 1 mlld\n11 10 firmhand\n12 11 mlld\n13 12 rg") == "1 agent: firmhand"
+    assert observed("10 1 S mlld\n11 10 S firmhand\n12 11 S mlld\n13 12 S rg") == "1 agent: firmhand"
 
 
 @pytest.mark.skipif(not activity.sys.platform.startswith(("darwin", "linux")), reason="requires POSIX ps")

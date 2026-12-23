@@ -30,9 +30,13 @@ def safe_name(comm):
 def parse(text):
     table = {}
     for line in text.splitlines():
-        parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0].isdecimal() and parts[1].isdecimal():
-            table[int(parts[0])] = (int(parts[1]), safe_name(parts[2]))
+        parts = line.split(None, 3)
+        if len(parts) != 4 or not parts[0].isdecimal() or not parts[1].isdecimal():
+            continue
+        # Unreaped children can stay in ps long after exit, sometimes with their original name.
+        if parts[2].startswith(("Z", "X")):
+            continue
+        table[int(parts[0])] = (int(parts[1]), safe_name(parts[3]))
     return table
 
 
@@ -87,7 +91,7 @@ def label(jobs):
 
 def snapshot():
     # Names only: arguments and environments can hold prompts and credentials.
-    result = subprocess.run([PS, "-axo", "pid=,ppid=,comm="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    result = subprocess.run([PS, "-axo", "pid=,ppid=,stat=,comm="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, timeout=1, check=True, env={"LC_ALL": "C"})
     return parse(result.stdout.decode("utf-8", "replace"))
 
