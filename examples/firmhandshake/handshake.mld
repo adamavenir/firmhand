@@ -1,0 +1,158 @@
+>> The caller supplies the authenticated sender and the clock. Neither is ever read from a peer's payload.
+>> Every transition returns { state, effect }; a refusal returns the state it was given.
+
+const @limits = ["send", "receive", "replies"]
+const @offerKeys = ["version", "invitation", "connection", "revision", "from", "to", "purpose", "terms"]
+const @messageKeys = ["connection", "revision", "id", "to", "kind", "reply_to", "text"]
+
+exe @refuse(state, reason) = [ => { state: @state, effect: { kind: "refused", reason: @reason, wake: null } } ]
+
+exe @only(value, keys) = [ => @value.isObject() && @value.mx.keys.every(@keys.includes(@item)) ]
+
+exe @count(value) = [ => @value.isNumber() && @value >= 0 && @value % 1 == 0 ]
+
+exe @text(value) = [ => @value.isString() && @value.length > 0 ]
+
+exe @validGrant(grant) = [
+  => @only(@grant, @limits) && @count(@grant.send) && @count(@grant.receive) && @count(@grant.replies)
+]
+
+exe @validTerms(terms, a, b) = [
+  => @only(@terms, ["expires", "grants"]) && @count(@terms.expires) && @only(@terms.grants, [@a, @b])
+    && @validGrant(@terms.grants[@a]) && @validGrant(@terms.grants[@b])
+]
+
+exe @grantWithin(inner, outer) = [
+  => @inner.send <= @outer.send && @inner.receive <= @outer.receive && @inner.replies <= @outer.replies
+]
+
+exe @within(inner, outer, a, b) = [
+  => @inner.expires <= @outer.expires && @grantWithin(@inner.grants[@a], @outer.grants[@a])
+    && @grantWithin(@inner.grants[@b], @outer.grants[@b])
+]
+
+exe @validOffer(offer) = [
+  => @only(@offer, @offerKeys) && @offer.version == 1 && @text(@offer.invitation) && @text(@offer.connection)
+    && @count(@offer.revision) && @text(@offer.from) && @text(@offer.to) && @offer.from != @offer.to
+    && @validTerms(@offer.terms, @offer.from, @offer.to)
+]
+
+>> An invitation only opens a pairing decision, so it can never name an endpoint to wake.
+exe @invite(sender, offer, now) = [
+  if !@validOffer(@offer) [ => @refuse(null, "invalid offer") ]
+  if @sender != @offer.from [ => @refuse(null, "wrong sender") ]
+  if @now >= @offer.terms.expires [ => @refuse(null, "expired") ]
+  let @zero = { send: 0, receive: 0, replies: 0 }
+  let @state = {
+    status: "pending", offer: @offer, terms: null, seen: [], turns: [],
+    used: { [@offer.from]: @zero, [@offer.to]: @zero }
+  }
+  => { state: @state, effect: { kind: "invited", wake: null } }
+]
+
+>> Replacing a pending offer makes any answer to the earlier revision stale.
+exe @revise(state, sender, offer, now) = [
+  if @state.status != "pending" [ => @refuse(@state, "not pending") ]
+  let @old = @state.offer
+  let @next = @invite(@sender, @offer, @now)
+  if @next.effect.kind == "refused" [ => @refuse(@state, @next.effect.reason) ]
+  if @offer.connection != @old.connection || @offer.from != @old.from || @offer.to != @old.to [
+    => @refuse(@state, "wrong connection")
+  ]
+  if @offer.revision != @old.revision + 1 [ => @refuse(@state, "stale revision") ]
+  => @next
+]
+
+exe @consentProblem(state, answer, now) = [
+  let @offer = @state.offer
+  if !@only(@answer, ["invitation", "connection", "revision", "terms"]) [ => "invalid consent" ]
+  if @answer.connection != @offer.connection || @answer.invitation != @offer.invitation [ => "wrong connection" ]
+  if @answer.revision != @offer.revision [ => "stale revision" ]
+  if !@validTerms(@answer.terms, @offer.from, @offer.to) [ => "invalid terms" ]
+  if @now >= @offer.terms.expires || @now >= @answer.terms.expires [ => "expired" ]
+  => null
+]
+
+exe @accept(state, sender, answer, now) = [
+  if @state.status != "pending" [ => @refuse(@state, "not pending") ]
+  let @offer = @state.offer
+  if @sender != @offer.to [ => @refuse(@state, "wrong sender") ]
+  let @problem = @consentProblem(@state, @answer, @now)
+  if @problem [ => @refuse(@state, @problem) ]
+  if !@within(@answer.terms, @offer.terms, @offer.from, @offer.to) [ => @refuse(@state, "wider terms") ]
+  => { state: { ...@state, status: "accepted", terms: @answer.terms }, effect: { kind: "accepted", wake: null } }
+]
+
+>> The initiator confirms the narrowed terms explicitly: agreeing to the offer is not agreeing to the answer.
+exe @confirm(state, sender, answer, now) = [
+  if @state.status != "accepted" [ => @refuse(@state, "not accepted") ]
+  let @offer = @state.offer
+  if @sender != @offer.from [ => @refuse(@state, "wrong sender") ]
+  let @problem = @consentProblem(@state, @answer, @now)
+  if @problem [ => @refuse(@state, @problem) ]
+  let @narrower = @within(@answer.terms, @state.terms, @offer.from, @offer.to)
+  let @wider = @within(@state.terms, @answer.terms, @offer.from, @offer.to)
+  if !@narrower || !@wider [ => @refuse(@state, "mismatched terms") ]
+  => { state: { ...@state, status: "active" }, effect: { kind: "activated", wake: null } }
+]
+
+>> Stopping is local authority. It needs no agreement, and accepts no revision so a stale one cannot block it.
+exe @stop(state, sender) = [
+  if @sender != @state.offer.from && @sender != @state.offer.to [ => @refuse(@state, "wrong sender") ]
+  => { state: { ...@state, status: "closed", turns: [] }, effect: { kind: "closed", by: @sender, wake: null } }
+]
+
+exe @validMessage(message) = [
+  => @only(@message, @messageKeys) && @text(@message.id) && @message.text.isString()
+    && ["message", "reply"].includes(@message.kind)
+]
+
+exe @deliver(state, sender, message, now) = [
+  if @state.status != "active" [ => @refuse(@state, "not active") ]
+  let @offer = @state.offer
+  if @sender != @offer.from && @sender != @offer.to [ => @refuse(@state, "wrong sender") ]
+  if @now >= @state.terms.expires [ => @refuse(@state, "expired") ]
+  if !@validMessage(@message) [ => @refuse(@state, "invalid message") ]
+  if @message.connection != @offer.connection [ => @refuse(@state, "wrong connection") ]
+  if @message.revision != @offer.revision [ => @refuse(@state, "stale revision") ]
+  let @peer = @sender == @offer.from ? @offer.to : @offer.from
+  if @message.to != @peer [ => @refuse(@state, "wrong recipient") ]
+
+  let @replyTo = @message.reply_to ?? null
+  let @record = {
+    sender: @sender, id: @message.id, kind: @message.kind, reply_to: @replyTo, text: @message.text
+  }
+  let @earlier = @state.seen.find(@item.sender == @sender && @item.id == @message.id)
+  if @earlier [ => @refuse(@state, @earlier == @record ? "duplicate" : "conflicting id") ]
+
+  let @out = @state.terms.grants[@sender]
+  let @in = @state.terms.grants[@peer]
+  let @sent = @state.used[@sender]
+  let @got = @state.used[@peer]
+  >> A direction needs the sender's release and the recipient's admission.
+  if !@out.send || !@in.receive [ => @refuse(@state, "direction not granted") ]
+  if @sent.send >= @out.send || @got.receive >= @in.receive [ => @refuse(@state, "budget exhausted") ]
+
+  let @turn = @state.turns.find(@item.endpoint == @sender && @item.id == @replyTo)
+  if @message.kind == "reply" && !@turn [ => @refuse(@state, "no reply turn") ]
+  let @rest = @state.turns.filter(@item.endpoint != @sender || @item.id != @replyTo)
+  let @turns = @message.kind == "reply" ? @rest : @state.turns
+
+  >> Waking a peer that could not answer would spend its turn for nothing.
+  let @canAnswer = @got.send < @in.send && @sent.receive < @out.receive
+  let @wake = @got.replies < @in.replies && @canAnswer
+  let @used = {
+    [@sender]: { ...@sent, send: @sent.send + 1 },
+    [@peer]: { ...@got, receive: @got.receive + 1, replies: @got.replies + (@wake ? 1 : 0) }
+  }
+  let @state2 = {
+    ...@state, used: @used, seen: [...@state.seen, @record],
+    turns: @wake ? [...@turns, { endpoint: @peer, id: @message.id }] : @turns
+  }
+  => { state: @state2, effect: {
+    kind: "delivered", to: @peer, wake: @wake ? @peer : null,
+    message: { from: @sender, id: @message.id, text: @message.text }
+  } }
+]
+
+export { @invite, @revise, @accept, @confirm, @stop, @deliver }

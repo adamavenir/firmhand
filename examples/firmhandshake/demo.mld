@@ -1,0 +1,47 @@
+import { @invite, @accept, @confirm, @stop, @deliver } from "./handshake.mld"
+
+>> A fixed function stands in for each agent: it sees one projected message and has no tools or handshake state.
+exe @alice(message) = [ => `Alice's agent read: ${@message.text}` ]
+exe @bob(message) = [ => `Bob's agent read: ${@message.text}` ]
+exe @think(name, message) = [ => @name == "alice" ? @alice(@message) : @bob(@message) ]
+
+const @offered = {
+  expires: 30,
+  grants: { alice: { send: 3, receive: 3, replies: 2 }, bob: { send: 3, receive: 3, replies: 2 } }
+}
+const @agreed = {
+  expires: 20,
+  grants: { alice: { send: 2, receive: 2, replies: 1 }, bob: { send: 2, receive: 2, replies: 2 } }
+}
+const @ids = { invitation: "invite-1", connection: "demo-1", revision: 1 }
+const @offer = { version: 1, ...@ids, from: "alice", to: "bob", purpose: "Compare two public PRs", terms: @offered }
+
+const @invited = @invite("alice", @offer, 0)
+const @accepted = @accept(@invited.state, "bob", { ...@ids, terms: @agreed }, 1)
+const @activated = @confirm(@accepted.state, "alice", { ...@ids, terms: @agreed }, 2)
+
+exe @envelope(id, to, kind, replyTo, text) = [
+  => { connection: "demo-1", revision: 1, id: @id, to: @to, kind: @kind, reply_to: @replyTo, text: @text }
+]
+
+const @first = @deliver(@activated.state, "alice", @envelope("m1", "bob", "message", null, "Which PR is smaller?"), 3)
+
+>> The grant ends this loop; the round cap only keeps a broken grant from running forever.
+const @exchange = loop(10) [
+  let @step = @input ?? { state: @first.state, effect: @first.effect, log: [@first.effect] }
+  let @name = @step.effect.wake
+  if !@name => done @step
+  let @message = @step.effect.message
+  let @reply = @envelope(`${@message.id}-r`, @message.from, "reply", @message.id, @think(@name, @message))
+  let @next = @deliver(@step.state, @name, @reply, 4)
+  continue { ...@next, log: [...@step.log, @next.effect] }
+]
+
+const @closed = @stop(@exchange.state, "bob")
+const @late = @deliver(@closed.state, "alice", @envelope("m2", "bob", "message", null, "One more?"), 5)
+
+=> {
+  setup: [@invited.effect, @accepted.effect, @activated.effect],
+  exchange: @exchange.log, used: @exchange.state.used,
+  ending: [@closed.effect, @late.effect]
+}
