@@ -346,7 +346,7 @@ It leaves workspace files untouched, even when they differ from what the earlier
 Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. For tools,
 `loop.mld` includes the assistant and pending checkpoint together. The host verifies them against the batch,
 fills in the local account tag and any redacted snapshot, and records both before the first dispatch. A refusal
-has only a context checkpoint, with no assistant record. `loop.mld` calls `workspace` with slot zero to check for
+has only a context checkpoint, with no assistant record. `dispatch.mld` calls `workspace` with slot zero to check for
 steering and interruption, then sends one validated script, validation error or skip reason per numbered slot.
 The host checks turn, sequence number and call ID before executing. `workspace` returns execution facts;
 the shared mlld dispatch loop builds the transcript item, UI event and tape record. `save_result` persists that
@@ -427,11 +427,18 @@ editable, provider-shaped history and branch/rewind format, not a terminal tape.
 for these clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local
 tests the workspace runner can be a fake, but the loop itself needs the real interpreter.
 
+`edits.mld` merges changes to the working transcript and selects when to capture or retain a rollback buffer.
+The host stores the unedited prefix and completed batch in `.state/transcript.last_good.json`, extending it with
+new submissions until the provider accepts the edit. Rejection after a restart restores those results and messages
+without replaying tools. The rollback buffer is not part of the streaming exchange.
+
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
-The turn loop issues ordered stream, accept, tool and commit operations. Incomplete calls get an error result
-without executing their arguments. Tool acknowledgements must match the turn, position and provider call ID
-before another script can start or the checkpoint can be committed. The last tool (or accept for a reply
+After accepting a response, `stream-loop.mld` uses the same `dispatch.mld` batch loop as terminal and standalone.
+The streaming adapter maps each workspace slot to a `tool` operation and each save to a `result` operation.
+Only validated arguments or an error cross the first boundary; only the formatted item crosses the second.
+Both acknowledgements must match the turn, position and provider call ID before another script can start or
+the checkpoint can be committed. The last result (or accept for a reply
 without tools) returns status facts after the host checks for transcript edits. The loop formats the status line
 and waits for a matching turn acknowledgement before making another request. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps

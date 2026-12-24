@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 
-from firmhand.runtime import mlldlive
+from firmhand.runtime import mlldlive, providers
 
 from . import project
 
@@ -14,6 +14,45 @@ REPLAY_TIMEOUT_S = 300
 
 class HistoryError(Exception):
     pass
+
+
+def redact_results(items, withheld):
+    # Mask provider-shaped replacements before crossing the RPC boundary, not just at presentation time.
+    if not withheld:
+        return list(items)
+    marker = "[withheld: secret]"
+
+    def hidden(key):
+        return isinstance(key, str) and key in withheld
+
+    def clean_block(block):
+        if isinstance(block, dict) and block.get("type") == "tool_result" and hidden(block.get("tool_use_id")):
+            return {**block, "content": marker}
+        return block
+
+    def clean(row):
+        if row.get("type") == "function_call_output" and hidden(row.get("call_id")):
+            return {**row, "output": marker}
+        if row.get("role") == "tool" and hidden(row.get("tool_call_id")):
+            return {**row, "content": marker}
+        if row.get("role") == "user" and isinstance(row.get("content"), list):
+            return {**row, "content": [clean_block(block) for block in row["content"]]}
+        return row
+
+    return [clean(item) for item in items]
+
+
+def message_ids(row, anthropic):
+    role = row.get("role")
+    if anthropic:
+        parts = row.get("content")
+        blocks = [b for b in parts if isinstance(b, dict)] if isinstance(parts, list) else []
+        calls = [b.get("id") for b in blocks if role == "assistant" and b.get("type") == "tool_use"]
+        results = [b.get("tool_use_id") for b in blocks if role == "user" and b.get("type") == "tool_result"]
+    else:
+        calls = [c.get("id") for c in row.get("tool_calls") or [] if role == "assistant" and isinstance(c, dict)]
+        results = [row.get("tool_call_id")] if role == "tool" else []
+    return dict(calls=calls, results=results)
 
 
 class History:
@@ -130,13 +169,7 @@ class History:
         return item, event
 
     def redact(self, items):
-        # An external edit can restore the original text of a previously withheld call.
-        return [
-            {**item, "output": "[withheld: secret]"}
-            if (item.get("type") == "function_call_output" and isinstance(item.get("call_id"), str)
-                and item["call_id"] in self.withheld) else item
-            for item in items
-        ]
+        return redact_results(items, self.withheld)
 
     @staticmethod
     def validate_edit(event, plan):
@@ -161,15 +194,31 @@ class History:
         self.validate_edit("merge", plan.get("edit"))
         return edited, plan
 
-    def pair_calls(self, items, text):
+    def pair_calls(self, items, text, provider=providers.RESPONSES):
         # The insertion plan needs no conversation text, arguments or tool output.
-        rows = [{"type": i.get("type"), "call_id": i.get("call_id")} for i in items]
-        gaps = self.pure("edits.mld", "pairCalls", items=rows, text=text)
+        if provider == providers.RESPONSES:
+            rows = [{"type": i.get("type"), "call_id": i.get("call_id")} for i in items]
+            if not any(row["type"] == "function_call" for row in rows):
+                return 0
+            gaps = self.pure("edits.mld", "pairCalls", items=rows, text=text)
+        else:
+            anthropic = provider == providers.ANTHROPIC
+            rows = [message_ids(row, anthropic) for row in items]
+            if not any(row["calls"] for row in rows):
+                return 0
+            gaps = self.pure("edits.mld", "pairMessages", items=rows, text=text, anthropic=anthropic)
         if not isinstance(gaps, list):
             raise HistoryError("Cannot repair missing tool results")
+        previous = 0
+        for gap in gaps:
+            if (not isinstance(gap, dict) or not isinstance(gap.get("item"), dict)
+                    or type(gap.get("at")) is not int or not previous <= gap["at"] <= len(items)
+                    or type(gap.get("count", 1)) is not int or gap.get("count", 1) < 1):
+                raise HistoryError("Invalid tool result insertion")
+            previous = gap["at"]
         for gap in reversed(gaps):
             items.insert(gap["at"], gap["item"])
-        return len(gaps)
+        return sum(gap.get("count", 1) for gap in gaps)
 
     @staticmethod
     def checkpoint_data(batch, records, *, opening, notes, snapshot=False):

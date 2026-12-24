@@ -414,3 +414,217 @@ def test_stream_rejects_replaced_withheld_marker_before_next_call(client, monkey
         client.close()
     assert ran == ["show 1"] and len(client.sends) == 1
     assert not any(kind == "tool_end" for kind, _ in client.events)
+
+
+def test_stream_dispatch_preserves_rejected_slot_between_valid_scripts(client):
+    ran = []
+    client.execute_script = lambda args, k, *a, **kw: ran.append((k, kw["seconds"])) or f"result {k}"
+    calls = [fakes.call("mlld", i, source=f"show {i}", timeout_s=i) for i in (1, 2, 3)]
+    calls[1]["status"] = "in_progress"
+    client.script = [{"status": "completed", "output": calls}, "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert ran == [(1, 1), (3, 3)]
+    tools = [a for a, _ in client.actions if a["op"] == "tool"]
+    assert [a["index"] for a in tools] == [0, 1, 2]
+    assert set(tools[1]) == {"op", "turn", "index", "id", "error"}
+    assert "cut off before this call was complete" in tools[1]["error"]
+    results = [a for a, _ in client.actions if a["op"] == "result"]
+    assert all(set(a) == {"op", "turn", "index", "id", "item"} for a in results)
+    assert [a["item"]["call_id"] for a in results] == [call["call_id"] for call in calls]
+    assert [a["item"]["output"] for a in results] == ["result 1", tools[1]["error"], "result 3"]
+    assert [i for i in client.sends[1] if i.get("type") == "function_call_output"] == [a["item"] for a in results]
+
+
+@pytest.mark.parametrize("fault", ["call_id", "withheld", "cancel"])
+def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault):
+    apply = stream.StreamTurn.apply
+    ran = []
+
+    def intercept(self, action):
+        receipt = apply(self, action)
+        if action["op"] == "tool" and fault != "cancel":
+            return {**receipt, "facts": {**receipt["facts"], fault: None}}
+        if action["op"] == "result" and fault == "cancel":
+            client.cancel()
+        return receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", intercept)
+    client.execute_script = lambda args, k, *a, **kw: ran.append(k) or "ok"
+    calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
+    client.script = [{"status": "completed", "output": calls}, "unexpected"]
+    with pytest.raises(agent.Cancelled if fault == "cancel" else stream.HistoryError):
+        client.run_turn()
+    assert ran == [1] and len(client.sends) == 1
+    saved = ["result"] if fault == "cancel" else []
+    assert [a["op"] for a, _ in client.actions] == ["stream", "accept", "tool"] + saved
+
+
+def test_stream_mid_turn_edit_uses_native_merge_and_keeps_tool_result(client, monkeypatch):
+    def legacy(*args):
+        pytest.fail("stream edits must use the shared mlld merger")
+
+    monkeypatch.setattr(agent, "estimate_tokens", legacy)
+    monkeypatch.setattr(agent, "viewed_images", legacy)
+    client.items = [{"role": "user", "content": "old prefix"}]
+    client.save_transcript()
+    edited = [{"role": "user", "content": "short"}]
+
+    def edit(*args, **kwargs):
+        agent.write_json(client.h / "transcript.json", edited)
+        return "finished once"
+
+    client.execute_script = edit
+    call = fakes.call("mlld", 1, source="show 1")
+    client.script = [{"status": "completed", "output": [call], "usage": {"input_tokens": 100}}, "done"]
+    assert client.run_turn() == ("replied", "done")
+    merged = client.sends[1]
+    assert merged[:1] == edited and "old prefix" not in str(merged)
+    assert merged[1]["call_id"] == merged[2]["call_id"] == call["call_id"]
+    assert merged[2]["output"] == "finished once"
+    event, = [data for kind, data in client.events if kind == "transcript_edit"]
+    assert event["when"] == "mid-turn" and 0 < event["tokens_after_est"] < 100
+    assert not fakes.meta(client.h)["transcript_edit_pending"]
+
+
+@pytest.mark.parametrize("provider", [providers.CHAT, providers.ANTHROPIC, providers.RESPONSES])
+def test_stream_between_turn_edit_preserves_provider_shape(client, provider, monkeypatch):
+    client.provider = providers.PROVIDERS[provider]()
+    client.cfg.update(provider=provider)
+    prior = client.provider.user([{"type": "input_text", "text": "original"}])
+    replacement = client.provider.user([{"type": "input_text", "text": "edited"}])
+    client.items = [prior]
+    client.save_transcript()
+    agent.write_json(client.h / "transcript.json", {"items": [replacement]})
+    calls = []
+    pure = stream.History.pure
+
+    def record(self, module, function, **args):
+        calls.append((module, function, args["between"]))
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", record)
+    client.add_user_context("follow-up")
+    assert calls == [("edits.mld", "mergeEdit", True)]
+    followup = client.provider.user([{"type": "input_text", "text": "follow-up"}])
+    assert fakes.transcript(client.h) == [replacement, followup]
+
+
+def test_stream_rejected_mid_turn_edit_retains_completed_batch_after_restart(client, monkeypatch):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    client.cfg.update(max_turns=1)
+    call = fakes.call("mlld", 1, source="show 1")
+    client.script = [{"status": "completed", "output": [call]}]
+    ran = []
+
+    def edit(*args, **kwargs):
+        ran.append(1)
+        agent.write_json(client.h / "transcript.json", [{"role": "user", "content": "rejected prefix"}])
+        return "completed once"
+
+    client.execute_script = edit
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert fakes.meta(client.h)["transcript_edit_pending"]
+    fresh = stream.StreamingClient(client.h)
+    fresh.log_to_stderr = False
+    assert fresh.start()
+    monkeypatch.setattr(fresh.provider, "send", client.provider.send)
+    fresh.execute_script = edit
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"), "ok"]
+    assert fresh.submit("new follow-up") == ("replied", "ok")
+    first, restored = client.sends[1:]
+    assert "rejected prefix" in str(first) and "rejected prefix" not in str(restored)
+    assert restored[0]["content"] == "accepted prefix"
+    assert [i.get("type") for i in restored[1:3]] == ["function_call", "function_call_output"]
+    assert restored[2]["output"] == "completed once" and ran == [1]
+    assert str(restored).count("new follow-up") == 1
+    assert not fakes.meta(client.h)["transcript_edit_pending"]
+
+
+def test_stream_rollback_keeps_first_prefix_and_later_submissions(client):
+    client.items = [{"role": "user", "content": "accepted prefix"}]
+    client.save_transcript()
+    for number in (1, 2):
+        agent.write_json(client.h / "transcript.json", [{"role": "user", "content": f"bad prefix {number}"}])
+        client.add_user_context(f"context {number}")
+    client.queue_message("queued follow-up")
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"), "ok"]
+    assert client.submit("new follow-up") == ("replied", "ok")
+    first, restored = client.sends
+    assert "bad prefix 2" in str(first) and "bad prefix" not in str(restored)
+    for text in ("accepted prefix", "context 1", "context 2", "new follow-up", "queued follow-up"):
+        assert str(restored).count(text) == 1
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
+def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provider, monkeypatch):
+    call = fakes.call("mlld", 1, source="show 1")
+    key = call["call_id"]
+    client.cfg.update(max_turns=1)
+    client.script = [{"status": "completed", "output": [call]}]
+
+    def protected(*args):
+        return dict(status="ok", denials=[], security={"labels": [".secret:local"]})
+
+    monkeypatch.setattr(client, "_run_mlld", protected)
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert "[withheld: secret]" in str(fakes.transcript(client.h))
+    adapter = providers.PROVIDERS[provider]()
+    replacement = adapter.tool_result(key, "replaced private result")
+    public = adapter.tool_result("other", "public result")
+    masked = adapter.tool_result(key, "[withheld: secret]")
+    pure = stream.History.pure
+
+    def check(self, module, function, **args):
+        assert "replaced private result" not in str(args)
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", check)
+    agent.write_json(client.h / "transcript.json", {"items": [replacement, public]})
+    client.load_transcript_if_edited()
+    assert client.items == [masked, public]
+    # A restart can see the file changed offline, before any merge callback runs.
+    fresh = stream.StreamingClient(client.h)
+    assert fresh.start()
+    assert fresh.items == [masked, public]
+    monkeypatch.setattr(fresh.provider, "send", client.provider.send)
+    monkeypatch.setattr(fresh, "_run_mlld", lambda *args: dict(status="ok", denials=[], security={}))
+    client.script = [{"status": "completed", "output": [call]}, "done"]
+    assert fresh.run_turn() == ("replied", "done")
+    assert "replaced private result" not in str(client.sends)
+    results = [a["item"]["output"] for a, _ in client.actions if a["op"] == "result"]
+    assert results == ["[withheld: secret]"] * 2
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, provider, monkeypatch):
+    adapter = client.provider = providers.PROVIDERS[provider]()
+    ids = ["first", "answered", "third"]
+    if provider == providers.RESPONSES:
+        messages = [{"type": "function_call", "call_id": k, "arguments": "private arguments"} for k in ids]
+    elif provider == providers.ANTHROPIC:
+        blocks = [{"type": "tool_use", "id": k, "input": {"source": "private arguments"}} for k in ids]
+        messages = [{"role": "assistant", "content": blocks}]
+    else:
+        calls = [{"id": k, "function": {"arguments": "private arguments"}} for k in ids]
+        messages = [{"role": "assistant", "tool_calls": calls}]
+    client.items = [{"role": "user", "content": "private prompt"}, *messages,
+                    adapter.tool_result("answered", "private result"),
+                    {"role": "user", "content": "private follow-up"}]
+    expected = list(client.items)
+    assert adapter.pair_calls(expected, agent.NO_RESULT) == 2
+    plans = []
+    pure = stream.History.pure
+
+    def check(self, module, function, **args):
+        assert "private" not in str(args)
+        plans.append((module, function))
+        return pure(self, module, function, **args)
+
+    monkeypatch.setattr(stream.History, "pure", check)
+    monkeypatch.setattr(adapter, "pair_calls", lambda *_: pytest.fail("used legacy repair"))
+    assert client.repair_tool_pairs() == 2
+    assert client.items == expected == fakes.transcript(client.h)
+    assert plans and plans[0][0] == "edits.mld"
+    assert client.repair_tool_pairs() == 0
+    assert not adapter.open_calls(client.items)
