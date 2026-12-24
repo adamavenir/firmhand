@@ -918,6 +918,11 @@ class InputArea:
         self.flash_text, self.flash_until = text, time.time() + seconds
         self.app.invalidate()
 
+    def flash_now(self, text: str) -> None:
+        """Only from a key handler: an invalidation alone won't paint until the handler returns."""
+        self.flash(text)
+        self.app._redraw()
+
     def shell_mode(self) -> bool:
         return self.buffer.text.startswith("!")
 

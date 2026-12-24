@@ -314,6 +314,41 @@ def test_a_long_session_shows_its_last_steps_and_ctrl_o_draws_the_rest(tmp_path)
     assert "message 0" in "\n".join(log.lines) and full.hidden_steps == 0
 
 
+def test_ctrl_o_paints_before_reading_history_and_keeps_commands_folded(tmp_path, monkeypatch):
+    d = long_session(tmp_path, 24)
+    log = tui.ScreenLog()
+    with create_pipe_input() as inp:
+        app = ui.Interactive(d, tmp_path, console=Console(file=log, width=100, force_terminal=True, color_system=None),
+                             pt_input=inp, pt_output=Sized(100))
+        app.log, app.logc = log, tui.LogConsole(app.c, log)
+        app.renderer.logc, app.renderer.live_blocks = app.logc, True
+        app.banner()
+        area = app.prompt = app.make_prompt()
+        frames = []
+        area.app.after_render += lambda _: frames.append(plain(area._footer()))
+        timeline = ui.export.timeline
+        before_read = []
+
+        def load(directory):
+            before_read.append(frames[-1])
+            return timeline(directory)
+
+        monkeypatch.setattr(ui.export, "timeline", load)
+        monkeypatch.setattr(ui, "REPLAY_UPDATE_S", 0)
+        inp.send_text("\x0f\r")
+        assert area.read("keep my draft") == "keep my draft"
+        assert "Loading 8 earlier steps" in before_read[0]
+        assert any("1/48 steps" in frame for frame in frames)
+        assert "History loaded" in area.flash_text
+        assert not app.renderer.expanded and app.hidden_steps == 0
+        assert "message 0" in "\n".join(log.lines)
+        for expanded in (True, False):
+            inp.send_text("\x0f\r")
+            assert area.read("still here") == "still here"
+            assert app.renderer.expanded is expanded
+        assert len(before_read) == 1
+
+
 def test_images_are_counted_in_words():
     r = ui.Renderer(Console(file=io.StringIO(), width=80), live=True, draw_spinner=False)
     r.replay({"kind": "user", "text": "look", "images": 1})

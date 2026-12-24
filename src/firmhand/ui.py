@@ -100,6 +100,7 @@ WAIT_NOTE_S = 5.0                                      # seconds without a byte 
 MCP_TIMEOUT_S = 30.0                                   # for a server to list its tools when /mcp asks
 PERMISSION_KEYS = ("project_instructions",)
 DIFF_LINES = 400                                       # of /diff before it says how to narrow it
+REPLAY_UPDATE_S = 0.2
 REPLAY_STEPS = 40                                      # of a resumed session drawn at first (ctrl+o: all of them)
 IRREGULAR = {
     "being": "was", "beginning": "began", "breaking": "broke", "bringing": "brought", "building": "built",
@@ -1504,16 +1505,20 @@ class Interactive:
         return data
 
     def expand_last(self) -> None:
-        """ctrl+o: on the full screen, every run of commands opens up to each command and its whole output (again to
-        fold them back); inline, the last command's whole output is printed."""
+        """Load hidden history first, then toggle command output. Inline, print the last command's output."""
         if self.logc is None:
             self.renderer.expand_last()
             return
-        self.renderer.expanded = not self.renderer.expanded
-        if self.renderer.expanded and self.hidden_steps and not self.busy:
-            self.redraw_conversation(every=True)          # the earlier steps of a resumed session too
-            self.flash("Showing every step and command · ctrl+o to fold the commands")
+        if self.hidden_steps and not self.busy:
+            if self.prompt:
+                self.prompt.flash_now(f"Loading {self.hidden_steps:,} earlier steps…")
+            self.renderer.expanded = False
+            self.redraw_conversation(every=True)
+            self.flash("History loaded · ctrl+o to expand all commands")
             return
+        self.renderer.expanded = not self.renderer.expanded
+        if self.prompt and self.logc.mark() > REPLAY_STEPS:
+            self.prompt.flash_now("Expanding all commands…" if self.renderer.expanded else "Folding commands…")
         self.logc.reflow(self.c.width, force=True)
         self.flash("Showing every command and its output · ctrl+o to fold" if self.renderer.expanded
                    else "Commands folded · ctrl+o to show them")
@@ -1590,7 +1595,11 @@ class Interactive:
                 took = f"Worked for {tui.duration(last - started)}" if started and last and last >= started else "Done"
                 r.close_turn(Text.assemble(("✓ ", "ok"), (took, "dim")))
 
-        for e in entries:
+        next_update = time.monotonic() + REPLAY_UPDATE_S
+        for n, e in enumerate(entries):
+            if every and self.prompt and time.monotonic() >= next_update:
+                self.prompt.flash_now(f"Loading history… {n:,}/{len(entries):,} steps")
+                next_update = time.monotonic() + REPLAY_UPDATE_S
             if e["kind"] == "user" and not e.get("queued"):
                 close()
                 started = e.get("ts")
