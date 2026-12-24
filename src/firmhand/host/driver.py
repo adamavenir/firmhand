@@ -18,6 +18,7 @@ from pathlib import Path
 
 from firmhand import hooks, session
 from firmhand.attachments import Message
+from firmhand.localmail import SESSION_ID
 from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 from . import AGENT_DIR, pinned_project, project
@@ -893,7 +894,6 @@ class Driver:
             return "error", str(exc)
 
 
-SESSION_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}")
 
 
 def has_history(directory):

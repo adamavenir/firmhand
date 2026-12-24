@@ -180,3 +180,51 @@ def test_only_addressed_classified_replies_are_delivered(launch, tmp_path):
     outputs = []
     mail.commit_reply(b, [dict(slot, value={'id': wave, 'body': 'text'})], {'status': 'ok'}, outputs.append)
     assert 'draft: owner review required' in outputs[0]
+
+
+def test_collaboration_wakes_the_working_agent_and_sends_only_a_deliberate_reply(launch, local_cli, tmp_path,
+                                                                                monkeypatch):
+    server, _ = launch
+    monkeypatch.setenv('FIRMHAND_LAB_REPLY', '1')
+    Path('examples').mkdir()
+    shutil.copy(Path(__file__).resolve().parents[2] / 'examples/local-mail.mld', 'examples/local-mail.mld')
+    home = tmp_path / '.firmhand/sessions'
+    server.script = [[fakes.say('Initial-answer')]]
+    with terminal_client(expect_timeout=55) as (send, see):
+        send(b'Working-context\r')
+        see(b'Initial-answer')
+        here, = home.iterdir()
+        other = peer(home, '20261223-110000-aaaaaa')
+        with mail.mailbox() as db:
+            mail.post(db, other.name, here.name, 'Before-consent')
+            send(b'/collab\r')
+            see(b'Collab')
+            see(b'recent local sessions')
+            send(b'\r')
+            see(b"Allow coding turns")
+            send(b'\r')  # the default selection cancels
+            see(b'Initial-answer')
+            send(f'/collab {other.name} 2 1\r'.encode())
+            see(b"Allow coding turns")
+            send(b'\x1b[B\r')
+            see(b'turns left')
+            send(b'/send . Starter\r')
+            see(b'Starter')
+            first, = mail.page(db, other.name, 1)
+            assert first['sender'] == here.name and first['text'] == 'Starter'
+            key = first['id'] + 1
+            read = 'import { @readMail } from "./examples/local-mail.mld"\n' + f'show @readMail({key})'
+            reply = ('import { @replyMail } from "./examples/local-mail.mld"\n'
+                     f'show @replyMail({key}, "Explicit-answer")')
+            server.script.extend([[fakes.call('mlld', 1, source=read)], [fakes.call('mlld', 2, source=reply)],
+                                  [fakes.say('Private-final')]])
+            assert mail.post(db, other.name, first['id'], 'Peer-data', reply=True) == key
+            see(b'Collaboration wake')
+            see(b'Private-final')
+            answer, = mail.page(db, other.name, key)
+            assert answer['reply_to'] == key and answer['text'] == 'Explicit-answer'
+    assert len(server.requests) == 4
+    wake = json.dumps(server.requests[1]['input'])
+    assert 'Working-context' in wake and 'Initial-answer' in wake and 'Collaboration:' in wake
+    assert 'Before-consent' not in wake and 'Peer-data' not in wake and server.requests[1]['tools']
+    assert 'Peer-data' in json.dumps(server.requests[2]['input'])

@@ -26,7 +26,7 @@ from rich.console import Console, Group
 from rich.table import Table
 from rich.text import Text
 
-from firmhand import __version__, attachments, brand, connections, inputs, mcp, meter, session, style, tui, ui
+from firmhand import __version__, attachments, brand, collab, connections, inputs, mcp, meter, session, style, tui, ui
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
@@ -274,7 +274,8 @@ class Composer(tui.InputArea):
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Local mail", {"/send": "SESSION text · send locally", "/reply": "ID text · reply to local mail",
                         "/connect": "choose a recent session or check automatic replies",
-                        "/disconnect": "stop automatic local replies",
+                        "/collab": "let a local peer wake this coding session when idle",
+                        "/disconnect": "stop automatic replies or coding wakes",
                         "/inbox": "recent local exchanges", "/wake": "ID · draft a request to read one message"}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
         ("Project", {"/skills": ui.COMMANDS["/skills"], "/mcp": "list configured MCP servers"}),
@@ -390,7 +391,7 @@ class Composer(tui.InputArea):
                 host.interrupt()
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
-        elif command in ("/connect", "/disconnect", "/inbox", "/send", "/reply", "/wake"):
+        elif command in ("/connect", "/collab", "/disconnect", "/inbox", "/send", "/reply", "/wake"):
             host._mail(command, text[len(command):].strip())
         elif command in self.credentials:
             if not host.waiting or not host.messages.empty():
@@ -543,6 +544,7 @@ class ShellJob:
         host.renderer.shell(self.command, rc, clean(output))
         if share:
             result = dict(command=self.command, output=output.rstrip(), exit=rc)
+            host.shared_pending = True
             host.messages.put(attachments.Message("", shared=result))
             later = "at its next step" if host.busy else "with your next message"
             host.renderer.info(Text(f"The model will see this output {later} (!! runs without sharing).", style="dim"))
@@ -556,6 +558,12 @@ class Queued:
     images: dict
     paths: dict
     pastes: dict
+
+
+@dataclass
+class CodingWake:
+    # Not an editable draft: Up must never reclaim a wake and replace the owner's attachments.
+    message: attachments.Message
 
 
 class Inbox(queue.Queue):
@@ -617,7 +625,8 @@ class Terminal(ui.PasteBuffer):
         self.shell = None
         self.directory = None
         self.mail_thread = None
-        self.exchange = self.mail_task = None
+        self.exchange = self.mail_task = self.collab = None
+        self.shared_pending = False
         self.mail_target = None
         self.provider = provider
         self.model = ""
@@ -722,6 +731,8 @@ class Terminal(ui.PasteBuffer):
                 self.flash("No completed scripts in this group yet.")
 
     def interrupt(self):
+        if self.collab:
+            self._disconnect()
         if not self.stopping:
             self.stopping = True
             os.kill(os.getpid(), signal.SIGINT)
@@ -982,9 +993,12 @@ class Terminal(ui.PasteBuffer):
         elif kind in Composer.preferences:
             if value is not None:
                 self._preference(kind, value)
-        elif kind == "/connect":
+        elif kind in ("/connect", "/collab"):
             if value is not None:
                 self._mail(kind, value)  # revalidate the exact ID and preview; selection is not consent
+        elif kind == "confirm-collab":
+            if value is not None:
+                self._start_collab(value)
         elif kind == "/copy":
             if value is not None:
                 self._clipboard(value, "code block")
@@ -1001,7 +1015,7 @@ class Terminal(ui.PasteBuffer):
 
     def _picker(self):
         size = self.app.output.get_size()
-        if self.picker_kind == "/connect":
+        if self.picker_kind in ("/connect", "/collab"):
             rows = []
             for sid, timestamp, cwd, title, text in self.picker:
                 age = tui.ago(timestamp)
@@ -1014,7 +1028,8 @@ class Terminal(ui.PasteBuffer):
                 rows.append((f"{age} · {where} · {tui.fit(preview, 48)}", ""))
             sid, _, _, title, _ = self.picker[self.selected]
             subtitle = sid + (" · " + " ".join(clean(title).split()) if title else "")
-            return tui.picker_body("Connect · recent local sessions", rows, list(range(len(rows))), self.selected,
+            mode = "Collab" if self.picker_kind == "/collab" else "Connect"
+            return tui.picker_body(mode + " · recent local sessions", rows, list(range(len(rows))), self.selected,
                                    size.columns, subtitle=subtitle, height=size.rows - 3,
                                    hint="↑/↓ choose  ·  Enter preview  ·  Esc cancel")
         if self.picker_kind:
@@ -1023,7 +1038,8 @@ class Terminal(ui.PasteBuffer):
             if self.picker_kind == "/model" and self.query:
                 hint += "  ·  filter: " + self.query
             return tui.picker_body(self.picker_title, rows, list(range(len(rows))), self.selected, size.columns,
-                                   height=size.rows - 3, hint=hint)
+                                   height=size.rows - 3, hint=hint,
+                                   subtitle=self.collab_preview if self.picker_kind == "confirm-collab" else "")
         rows = []
         for row in self.picker:
             status = "current" if row["id"] == self.session_id else clean(str(row["status"]))
@@ -1159,18 +1175,47 @@ class Terminal(ui.PasteBuffer):
         self.mail_thread.start()
 
     def _disconnect(self, *, quiet=False):
+        if self.collab:
+            self.collab = None
+            if not quiet:
+                self.renderer.notice("Collaboration stopped. Esc interrupts a running turn.")
         if self.exchange:
             self.exchange.close()
             self.exchange = None
             if not quiet:
                 self.renderer.notice("Automatic mail stopped.")
 
-    def _connect(self, db, arg):
-        from .driver import auxiliary
-        if not arg and self.exchange:
-            self.renderer.notice(self.exchange.status())
+    def _start_collab(self, request):
+        if (self.exchange or self.collab or self.needs_login or self.session_id != request.sid
+                or self.busy or not self.waiting or self.switch or self.closed.is_set()):
+            self.renderer.notice("Try /collab again when idle.", "warn")
             return
-        if self.exchange:
+        try:
+            link = self.collab = collab.Grant(request, self.mail_target())
+        except (OSError, sqlite3.Error, mail.MailError):
+            self.renderer.notice("Could not start collaboration. Check the peer and mailbox.", "warn")
+            return
+
+        def ready():
+            return (self.waiting and not self.busy and not self.loading and not self.switch and not self.picker
+                    and not self.shell and not self.needs_login and not self.closed.is_set() and not self.app.is_done
+                    and not self.editor.buffer.text and not self.images and self.messages.empty()
+                    and not self.shared_pending and not self.viewing and not self.editor.finding)
+
+        def submit(text):
+            self.waiting = False
+            self.messages.put(CodingWake(attachments.Message(text)))
+
+        self.mail_task = self.app.create_background_task(link.listen(self, ready, self.mail_target, submit))
+        self.renderer.notice(link.status())
+
+    def _connect(self, db, arg, command="/connect"):
+        from .driver import auxiliary
+        active = self.collab or self.exchange
+        if not arg and active:
+            self.renderer.notice(active.status())
+            return
+        if active:
             raise mail.MailError("Use /disconnect before connecting again.")
         if self.needs_login or not self.mail_target or not self.waiting or self.busy:
             raise mail.MailError("Connect when signed in and idle.")
@@ -1179,9 +1224,19 @@ class Terminal(ui.PasteBuffer):
             self.picker = mail.recent_peers(sid)
             if self.picker:
                 self.selected = 0
-                self.picker_kind = "/connect"
+                self.picker_kind = command
             else:
                 self.renderer.notice("No other local sessions yet.")
+            return
+        if command == "/collab":
+            if not (Path.cwd() / "examples/local-mail.mld").is_file():
+                raise mail.MailError("Collab needs the lab's examples/local-mail.mld in this workspace.")
+            request = collab.Request.parse(sid, arg, native=True)
+            self.picker_kind = "confirm-collab"
+            self.picker_title = "Allow automatic coding turns?"
+            self.collab_preview = request.preview(self.model)
+            self.picker = [(None, "Cancel", ""), (request, "Allow coding turns", "")]
+            self.selected = 0
             return
         peer, minutes, wakes, confirm = exchange.terms(sid, arg)
         if not confirm:
@@ -1235,6 +1290,9 @@ class Terminal(ui.PasteBuffer):
                 card.append("\n│ " + clean(line), style="")
             if incoming and not replay and self.exchange and self.exchange.offer(row):
                 card.append("\nQueued for tool-free wake · /disconnect to stop", style="dim")
+            elif incoming and not replay and self.collab and self.collab.request.peer == row["sender"] \
+                    and key > self.collab.after:
+                card.append("\nCollab · waiting for idle · /disconnect to stop", style="dim")
             elif incoming:
                 status = "History" if replay else "Not sent to model"
                 card.append(f"\n{status} · /wake {key} or /reply {key} TEXT", style="dim")
@@ -1250,14 +1308,14 @@ class Terminal(ui.PasteBuffer):
             self.renderer.notice("Start a session before using local mail.")
             return
         if command == "/disconnect":
-            if not self.exchange:
+            if not (self.exchange or self.collab):
                 self.renderer.notice("No active connection.")
             self._disconnect()
             return
         try:
             with mail.mailbox() as db:
-                if command == "/connect":
-                    self._connect(db, arg)
+                if command in ("/connect", "/collab"):
+                    self._connect(db, arg, command)
                 elif command == "/inbox":
                     if arg:
                         raise mail.MailError("Use /inbox without arguments.")
@@ -1272,6 +1330,8 @@ class Terminal(ui.PasteBuffer):
                     buf.cursor_position = len(buf.text)
                 else:
                     target, _, body = arg.partition(" ")
+                    if command == "/send" and target == "." and self.collab:
+                        target = self.collab.request.peer
                     mail.post(db, self.session_id, target, body, reply=command == "/reply")
         except mail.MailError as exc:
             self.renderer.notice(str(exc), "warn")
@@ -1450,6 +1510,7 @@ class Terminal(ui.PasteBuffer):
             self.app.invalidate()
             entry = self.messages.get()
         self.waiting = False
+        self.shared_pending = False
         if entry is not None:
             self.turn_t0 = time.time()
             self.renderer("model_call", {})
@@ -1471,10 +1532,14 @@ class Terminal(ui.PasteBuffer):
             if entry is None:
                 self.messages.put(None)
                 break
+            if isinstance(entry, attachments.Message):
+                self.shared_pending = False
             messages.append(entry if isinstance(entry, attachments.Message) else entry.message)
         return messages
 
     def interrupted(self):
+        if self.collab:
+            self._disconnect()
         self._wait_stage(cut=True)
         self.renderer.stream_chars = 0
         self.viewing = False

@@ -617,6 +617,24 @@ notes, workspace data or the coding transcript. Auto-replies are queued immediat
 Use `/wake` separately for tasks needing coding context. Local IDs are unverified: another process running as you
 could cause paid wakes. Neither WWWave nor the generic `local` address is eligible for automatic wake.
 
+### Working-agent collaboration (local draft)
+
+On each terminal, run `/collab`, choose the other session and review the standing submission. Cancel is selected
+by default. Select **Allow coding turns** independently on each side for a two-way conversation. Start with
+`/send . What tradeoffs did you find?` on one side. `/collab` while active shows the remaining budget. Use
+`/collab SESSION_ID 3 1` to allow one wake in three minutes instead of the default two in ten (1–30 min, 1–5 turns).
+
+New, unanswered mail from that local ID can start a normal turn when idle. The approved submission contains only
+the message number, never the peer's words. The agent can read the mail as untrusted tool output and choose to
+reply. The host does not forward final answers or transcripts. Wakes and tool output become normal session history.
+A turn is not a model-call limit: it can use tools, incur multiple charges and modify files. The request is to
+discuss, not to take orders; that is not a sandbox. Same-account programs can impersonate a peer. Use only with
+trusted local processes. `/disconnect` stops future wakes; Esc interrupts a running turn. No grant survives restart.
+
+Unlike `/connect`, this uses the existing coding conversation. Disconnect before changing modes. Use the lab
+launcher with its reply bridge enabled and `examples/local-mail.mld` in the workspace. `@readMail` marks mail
+untrusted; `@replyMail` stages a deliberate reply through the same checks as manual coding turns.
+
 ## WWWave mail (lab draft, hosted service not required)
 
 This adds a separate **owner-operated** connector for a dedicated pair of WWWave role links. Only use a new session
