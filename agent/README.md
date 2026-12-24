@@ -429,7 +429,11 @@ tests the workspace runner can be a fake, but the loop itself needs the real int
 
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
-The turn loop issues ordered stream, accept, tool and commit operations. `StreamTurn` validates each operation
+The turn loop issues ordered stream, accept, tool and commit operations. Incomplete calls get an error result
+without executing their arguments. Tool acknowledgements must match the turn, position and provider call ID
+before another script can start or the checkpoint can be committed. The last tool (or accept for a reply
+without tools) returns status facts after the host checks for transcript edits. The loop formats the status line
+and waits for a matching turn acknowledgement before making another request. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
 partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
 On interpreters with host modules, `display.mld` reads Responses, Chat Completions and Anthropic Messages
@@ -440,7 +444,14 @@ A late refusal cannot retract displayed deltas, but discards the response before
 response cap applies. Older interpreters, WebSocket steering, Vertex, Copilot and non-streaming HTTP requests keep
 their previous transports.
 Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
-context construction and route decision. The streaming clients retain their own provider retries and edit recovery.
+context construction, retry pacing and route decision. `stream-retry.mld` selects retries from sanitized failure
+facts. Each retry or recovery references the failed attempt; it cannot restage a turn or run a tool. Request
+retries reuse credentials, whereas stream retries reset the request count. After request exhaustion, lost
+connections can wait for the network (5, 10, 20, 40, then 60 seconds), subject to the configured wait budget.
+WebSocket streams can fall back once to HTTPS. When retries stop, mlld selects a terminal status and orders
+applicable repairs (restore an edit, pair missing results, strip images or strip reasoning). The host performs
+at most one successful repair in the provider-shaped history. A new turn requires a matching acknowledgement.
+The client owns credentials, cancellable waits and local diagnostics.
 Neither loop requests automatic summaries. A context overflow ends the turn with `context_full` and leaves
 history available for inspection and editing, even when an older session enabled compaction.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.

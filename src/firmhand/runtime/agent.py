@@ -1272,12 +1272,7 @@ class StreamHost(SessionHost):
         default = DEFAULT_CONFIG[key]
         return min(100, max(0, int(default if value is None else value)))
 
-    def _backoff(self, wait: float, reason: str, attempt: int, status: int | None = None, detail: str = "",
-                 *, layer: str = "stream", max_retries: int | None = None) -> bool:
-        # An explicitly configured legacy budget remains an additional cap on waits, not a request deadline.
-        budget = self.cfg.get("retry_budget_s")
-        if budget is not None and self._retry_waited + wait > float(budget):
-            return False
+    def wait_retry(self, wait, reason, attempt, status, detail, *, layer, max_retries):
         self.log(f"model call failed ({reason}); retrying in {wait:g}s ({layer} retry {attempt + 1})")
         self.observe("retry", reason=reason, status=status, wait_s=wait, attempt=attempt + 1,
                      detail=detail[:2000], layer=layer, max_retries=max_retries,
@@ -1287,7 +1282,6 @@ class StreamHost(SessionHost):
         if status == 429 or (status is not None and status >= 500):
             self.meta["throttle_waits"] += 1
             self.meta["throttle_wait_s"] += wait
-        return True
 
     def fallback_http(self, detail: str) -> None:
         self._ws_off = True
@@ -1316,40 +1310,6 @@ class StreamHost(SessionHost):
             self.journal("reasoning", text=summary)
         self._pending_summaries = []
         return out
-
-    def _send_request(self, token: str | None, kind: str) -> dict[str, Any]:
-        limit = self._retry_limit("request_max_retries")
-        for attempt in range(limit + 1):
-            self._check_cancel()
-            try:
-                return self._send_once(token, kind)
-            except _providers.HTTPStatusError as exc:
-                err = ModelError(exc.status, exc.body)
-                # Some servers (Apple's `fm serve`) report an overflow as a 5xx; resending cannot make it fit.
-                if exc.status < 500 or err.code in NON_RETRYABLE_CODES or _compaction.overflow(err) or attempt == limit:
-                    raise
-                wait = exc.retry_after if exc.retry_after is not None else retry_delay(attempt)
-                if not self._backoff(wait, f"HTTP {exc.status}", attempt, exc.status, error_detail(exc.body),
-                                     layer="request", max_retries=limit):
-                    raise self._gave_up(err) from None
-            except NETWORK_ERRORS as exc:
-                self._check_cancel()
-                if not network_error(exc):
-                    raise
-                cause = getattr(exc, "reason", exc)
-                if isinstance(cause, ssl.SSLCertVerificationError):
-                    raise ModelError(0, _connection_problem(exc)) from None
-                if self._response_started:
-                    raise StreamInterrupted(_connection_problem(exc)) from None
-                local = refused_here(exc, self.cfg.get("api_base"))
-                if local and attempt >= LOCAL_REFUSED_TRIES - 1:
-                    raise self._gave_up(exc, local=True) from None
-                if attempt == limit:
-                    raise
-                if not self._backoff(retry_delay(attempt), _connection_problem(exc), attempt,
-                                     layer="request", max_retries=min(limit, 2) if local else limit):
-                    raise self._gave_up(exc) from None
-        raise AssertionError("request retry loop exhausted")
 
     def _gave_up(self, last: Exception | None, local: bool = False) -> ModelError:
         waited = f"after retrying for {self._retry_waited:.0f}s"
@@ -1408,101 +1368,6 @@ class StreamHost(SessionHost):
         if status == 200:
             return f"{host} sent a reply that could not be read{retried}: {detail}"
         return f"{host} answered HTTP {status}: {detail}"
-
-    def call_model(self) -> dict[str, Any]:
-        force_refresh = refreshed = False
-        unreadable = retries = connection_retries = 0
-        limit = self._retry_limit("stream_max_retries")
-        self._retry_waited = 0.0
-        last: Exception | None = None
-        while True:
-            self._check_cancel()
-            retry_after, status, detail = None, None, ""
-            try:
-                token, kind = self.credentials(force_refresh)
-            except _auth.NeedLogin:
-                raise
-            except _auth.AuthError as exc:
-                self._check_cancel()
-                if retries >= limit or not self._backoff(retry_delay(retries), f"sign-in refresh: {exc}", retries,
-                                                         max_retries=limit):
-                    raise self._gave_up(exc) from None
-                retries += 1
-                continue
-            force_refresh = False
-            self.meta["auth"] = kind
-            try:
-                return self._send_request(token, kind)
-            except json.JSONDecodeError as exc:
-                self._check_cancel()
-                unreadable += 1
-                last = ModelError(200, f"the API returned a response that could not be parsed ({exc})")
-                if unreadable > 1:
-                    raise last from None
-                reason, status = "the response could not be read", 200
-            except _providers.HTTPStatusError as exc:
-                self._check_cancel()
-                last = ModelError(exc.status, exc.body)
-                if exc.status == 401 and kind in ("chatgpt", "google") and not refreshed:
-                    refreshed = force_refresh = True
-                    continue
-                if last.code in NON_RETRYABLE_CODES:
-                    raise last from None
-                # HTTP 5xx has already used its request retries. Only server advice permits another batch.
-                rate_limit = last.code in ("rate_limit_exceeded", "rate_limit_error")
-                if not (exc.status in (408, 409) or (exc.status == 429 and rate_limit)
-                        or (exc.status == 429 or exc.status >= 500) and exc.retry_after is not None):
-                    raise self._gave_up(last) from None
-                retry_after, status = exc.retry_after, exc.status
-                reason, detail = f"HTTP {status}", error_detail(exc.body)
-            except StreamFailure as exc:
-                self._check_cancel()
-                last = ModelError(429 if exc.code == USAGE_LIMIT_CODE else 200, exc.body)
-                if (exc.code in NON_RETRYABLE_CODES or image_input_error(exc.body) or _compaction.overflow(last)
-                        or (self.edited_pending and last.rejects_transcript_edit())):
-                    raise last from None
-                retry_after = exc.retry_after
-                if exc.code in ("server_overloaded", "policy_capacity_unavailable") and retry_after is None:
-                    raise last from None
-                status, reason, detail = last.status, f"the stream failed ({exc.code})", error_detail(exc.body)
-            except StreamInterrupted as exc:
-                self._check_cancel()
-                last, reason = exc, _connection_problem(exc)
-                detail = str(exc)
-            except Cancelled:
-                raise
-            except NETWORK_ERRORS as exc:
-                self._check_cancel()
-                last, reason = exc, _connection_problem(exc)
-                if refused_here(exc, self.cfg.get("api_base")):
-                    raise self._gave_up(exc, local=True) from None
-                if not network_error(exc):
-                    raise
-                # Timeouts have a bounded stream budget; a lost network can recover without a new user turn.
-                if connection_failure(exc) and self.cfg.get("unbounded_connection_retries", True):
-                    wait = min(CONNECTION_RETRY_DELAY_S * 2 ** min(connection_retries, 4), 60.0)
-                    if not self._backoff(wait, reason, connection_retries, detail=reason, layer="connection"):
-                        break
-                    connection_retries += 1
-                    continue
-            except Exception:
-                self._check_cancel()
-                raise
-            self._check_cancel()
-            if retries >= limit:
-                if getattr(self, "_last_transport", None) == "websocket" and not getattr(self, "_ws_off", False):
-                    if retry_after is not None:
-                        if not self._backoff(retry_after, reason, retries, status, detail, max_retries=limit):
-                            break
-                    self.fallback_http(detail or reason)
-                    retries = 0
-                    continue
-                break
-            wait = retry_after if retry_after is not None else retry_delay(retries)
-            if not self._backoff(wait, reason, retries, status, detail, max_retries=limit):
-                break
-            retries += 1
-        raise self._gave_up(last)
 
     def sending(self, body: dict[str, Any], key: str, cache_points: list[int] | None = None) -> None:
         """Called by the provider with the request exactly as it is about to go out; `key` names its item list, and
@@ -1771,60 +1636,50 @@ class StreamHost(SessionHost):
                 self.save_transcript()
         self.observe("model_call", turn=m["turn"])
 
-    def recover_stream(self, exc):
-        m = self.meta
-        # An effort validation error cannot be repaired by rewriting the conversation or dropping thinking.
-        if exc.status == 400 and re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I):
-            return "error", self.failure_text(exc)
-        if _compaction.overflow(exc):
-            window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-            return "context_full", (f"the context no longer fits the model's window{window} tokens "
-                                    f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
-        last_good = self.state_dir / "transcript.last_good.json"
-        if self.edited_pending and exc.rejects_transcript_edit() and last_good.is_file():
+    def rejection_facts(self, exc):
+        # Provider errors can quote private inputs. The planner receives only fixed diagnostic flags.
+        context = (exc.code == "context_length_exceeded" or re.search(
+            r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
+            r"exceeded the model's context size", exc.body, re.I))
+        return dict(http=exc.status, overflow=_compaction.overflow(exc), context=bool(context),
+                    usage=exc.code == USAGE_LIMIT_CODE, unpaired=bool(UNPAIRED.search(exc.body)),
+                    effort=bool(re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I)),
+                    image=image_input_error(exc.body), edit=self.edited_pending and exc.rejects_transcript_edit(),
+                    vision=bool(re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)),
+                    reasoning=bool(re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)))
+
+    def apply_stream_repair(self, kind, exc, note):
+        if kind == "pairs":
+            return bool(self.repair_tool_pairs())
+        if kind == "edit":
+            last_good = self.state_dir / "transcript.last_good.json"
+            if not self.edited_pending or not last_good.is_file():
+                return False
             self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
-            reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
-            self.append_note(f"[harness] the API rejected your edited transcript ({reason}); "
-                             f"the last accepted transcript was restored. Error: {exc.body[:1500]}")
             self.journal("transcript_revert", error=exc.body[:1500])
             self.edited_pending = False
-            self.save_transcript()
-            self.save_meta()
-            return None
-        if exc.status == 400 and UNPAIRED.search(exc.body) and self.repair_tool_pairs():
-            return None
-        image_rejected = ((exc.status in (400, 422)
-                           and (re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)
-                                or image_input_error(exc.body)))
-                          or (exc.status == 200 and image_input_error(exc.body)))
-        if image_rejected and self.provider.strip_images(self.items):
+        elif kind == "images" and self.provider.strip_images(self.items):
             # A rejected image part poisons every later request, including crash resumes: drop the attachments
             # and keep going rather than losing the run.
             # strip_images already leaves the existing rejection marker in place of each image.
-            if exc.status in (400, 422):
-                self.append_note(f"[harness] the API rejected an attached image (HTTP {exc.status}), "
-                                 "so every image attached so far was removed from your transcript. "
-                                 "Inspect such files with a script before viewing them. Error: " + exc.body[:1000])
             self.journal("image_strip", error=exc.body[:1000])
-            self.save_transcript()
-            self.save_meta()
-            return None
-        if (exc.status == 400 and re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)
-                and self.provider.strip_reasoning(self.items)):
+        elif kind == "reasoning" and self.provider.strip_reasoning(self.items):
             # Encrypted reasoning only verifies for the model that produced it, e.g. after /model.
-            self.append_note("[harness] the API rejected earlier reasoning items (HTTP 400), so "
-                             "they were removed from your transcript. Error: " + exc.body[:1000])
             self.journal("reasoning_strip", error=exc.body[:1000])
-            self.save_transcript()
-            self.save_meta()
-            return None
-        if exc.code == USAGE_LIMIT_CODE:
+        else:
+            return False
+        if note:
+            self.append_note(note)
+        self.save_transcript()
+        self.save_meta()
+        return True
+
+    def stream_failure(self, status, exc):
+        m = self.meta
+        if status == "stopped_usage_limit":
             return "stopped_usage_limit", ("Usage limit reached on your ChatGPT plan (or on Firmhand's share "
                                            f"of it). Manage usage: {_auth.USAGE_URL}")
-        if exc.code == "context_length_exceeded" or re.search(
-                r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
-                r"exceeded the model's context size",
-                exc.body, re.I):
+        if status == "context_full":
             window = f" of {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
             return "context_full", (f"the context no longer fits the model's window{window} tokens "
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
@@ -1896,14 +1751,15 @@ class StreamHost(SessionHost):
         self.items.append(self.provider.tool_result(call.get("call_id"), result))
         self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
 
-    def commit_stream(self, response_start, calls, status=None):
+    def prepare_stream_checkpoint(self, response_start, calls):
         m = self.meta
         # The next disposable session imports the new tool output too. Keep this estimate out of billing.
         if calls and self.cfg.get("provider") == _providers.COPILOT:
             self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])
         self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
         self.flush_notes()                                 # so transcript.json is exactly what the next call sends
-        line = status() if status else self.status_line()
+
+    def commit_stream(self, calls, line):
         if self.cfg.get("status_line", True):
             self.append_note(line)
         self.save_transcript()
@@ -1913,6 +1769,172 @@ class StreamHost(SessionHost):
 
 class Agent(StreamHost):
     """Legacy Python runner. Only this loop can replace history with an automatic summary."""
+
+    def _backoff(self, wait: float, reason: str, attempt: int, status: int | None = None, detail: str = "",
+                 *, layer: str = "stream", max_retries: int | None = None) -> bool:
+        # An explicitly configured legacy budget remains an additional cap on waits, not a request deadline.
+        budget = self.cfg.get("retry_budget_s")
+        if budget is not None and self._retry_waited + wait > float(budget):
+            return False
+        self.wait_retry(wait, reason, attempt, status, detail, layer=layer, max_retries=max_retries)
+        return True
+
+    def _send_request(self, token: str | None, kind: str) -> dict[str, Any]:
+        limit = self._retry_limit("request_max_retries")
+        for attempt in range(limit + 1):
+            self._check_cancel()
+            try:
+                return self._send_once(token, kind)
+            except _providers.HTTPStatusError as exc:
+                err = ModelError(exc.status, exc.body)
+                # Some servers (Apple's `fm serve`) report an overflow as a 5xx; resending cannot make it fit.
+                if exc.status < 500 or err.code in NON_RETRYABLE_CODES or _compaction.overflow(err) or attempt == limit:
+                    raise
+                wait = exc.retry_after if exc.retry_after is not None else retry_delay(attempt)
+                if not self._backoff(wait, f"HTTP {exc.status}", attempt, exc.status, error_detail(exc.body),
+                                     layer="request", max_retries=limit):
+                    raise self._gave_up(err) from None
+            except NETWORK_ERRORS as exc:
+                self._check_cancel()
+                if not network_error(exc):
+                    raise
+                cause = getattr(exc, "reason", exc)
+                if isinstance(cause, ssl.SSLCertVerificationError):
+                    raise ModelError(0, _connection_problem(exc)) from None
+                if self._response_started:
+                    raise StreamInterrupted(_connection_problem(exc)) from None
+                local = refused_here(exc, self.cfg.get("api_base"))
+                if local and attempt >= LOCAL_REFUSED_TRIES - 1:
+                    raise self._gave_up(exc, local=True) from None
+                if attempt == limit:
+                    raise
+                if not self._backoff(retry_delay(attempt), _connection_problem(exc), attempt,
+                                     layer="request", max_retries=min(limit, 2) if local else limit):
+                    raise self._gave_up(exc) from None
+        raise AssertionError("request retry loop exhausted")
+
+    def call_model(self) -> dict[str, Any]:
+        force_refresh = refreshed = False
+        unreadable = retries = connection_retries = 0
+        limit = self._retry_limit("stream_max_retries")
+        self._retry_waited = 0.0
+        last: Exception | None = None
+        while True:
+            self._check_cancel()
+            retry_after, status, detail = None, None, ""
+            try:
+                token, kind = self.credentials(force_refresh)
+            except _auth.NeedLogin:
+                raise
+            except _auth.AuthError as exc:
+                self._check_cancel()
+                if retries >= limit or not self._backoff(retry_delay(retries), f"sign-in refresh: {exc}", retries,
+                                                         max_retries=limit):
+                    raise self._gave_up(exc) from None
+                retries += 1
+                continue
+            force_refresh = False
+            self.meta["auth"] = kind
+            try:
+                return self._send_request(token, kind)
+            except json.JSONDecodeError as exc:
+                self._check_cancel()
+                unreadable += 1
+                last = ModelError(200, f"the API returned a response that could not be parsed ({exc})")
+                if unreadable > 1:
+                    raise last from None
+                reason, status = "the response could not be read", 200
+            except _providers.HTTPStatusError as exc:
+                self._check_cancel()
+                last = ModelError(exc.status, exc.body)
+                if exc.status == 401 and kind in ("chatgpt", "google") and not refreshed:
+                    refreshed = force_refresh = True
+                    continue
+                if last.code in NON_RETRYABLE_CODES:
+                    raise last from None
+                # HTTP 5xx has already used its request retries. Only server advice permits another batch.
+                rate_limit = last.code in ("rate_limit_exceeded", "rate_limit_error")
+                if not (exc.status in (408, 409) or (exc.status == 429 and rate_limit)
+                        or (exc.status == 429 or exc.status >= 500) and exc.retry_after is not None):
+                    raise self._gave_up(last) from None
+                retry_after, status = exc.retry_after, exc.status
+                reason, detail = f"HTTP {status}", error_detail(exc.body)
+            except StreamFailure as exc:
+                self._check_cancel()
+                last = ModelError(429 if exc.code == USAGE_LIMIT_CODE else 200, exc.body)
+                if (exc.code in NON_RETRYABLE_CODES or image_input_error(exc.body) or _compaction.overflow(last)
+                        or (self.edited_pending and last.rejects_transcript_edit())):
+                    raise last from None
+                retry_after = exc.retry_after
+                if exc.code in ("server_overloaded", "policy_capacity_unavailable") and retry_after is None:
+                    raise last from None
+                status, reason, detail = last.status, f"the stream failed ({exc.code})", error_detail(exc.body)
+            except StreamInterrupted as exc:
+                self._check_cancel()
+                last, reason = exc, _connection_problem(exc)
+                detail = str(exc)
+            except Cancelled:
+                raise
+            except NETWORK_ERRORS as exc:
+                self._check_cancel()
+                last, reason = exc, _connection_problem(exc)
+                if refused_here(exc, self.cfg.get("api_base")):
+                    raise self._gave_up(exc, local=True) from None
+                if not network_error(exc):
+                    raise
+                # Timeouts have a bounded stream budget; a lost network can recover without a new user turn.
+                if connection_failure(exc) and self.cfg.get("unbounded_connection_retries", True):
+                    wait = min(CONNECTION_RETRY_DELAY_S * 2 ** min(connection_retries, 4), 60.0)
+                    if not self._backoff(wait, reason, connection_retries, detail=reason, layer="connection"):
+                        break
+                    connection_retries += 1
+                    continue
+            except Exception:
+                self._check_cancel()
+                raise
+            self._check_cancel()
+            if retries >= limit:
+                if getattr(self, "_last_transport", None) == "websocket" and not getattr(self, "_ws_off", False):
+                    if retry_after is not None:
+                        if not self._backoff(retry_after, reason, retries, status, detail, max_retries=limit):
+                            break
+                    self.fallback_http(detail or reason)
+                    retries = 0
+                    continue
+                break
+            wait = retry_after if retry_after is not None else retry_delay(retries)
+            if not self._backoff(wait, reason, retries, status, detail, max_retries=limit):
+                break
+            retries += 1
+        raise self._gave_up(last)
+
+    def recover_stream(self, exc):
+        facts = self.rejection_facts(exc)
+        if exc.status == 400 and facts["effort"]:
+            return self.stream_failure("error", exc)
+        if facts["overflow"]:
+            return self.stream_failure("context_full", exc)
+        reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
+        edit_note = (f"[harness] the API rejected your edited transcript ({reason}); "
+                     "the last accepted transcript was restored.")
+        if facts["edit"] and self.apply_stream_repair("edit", exc, edit_note):
+            return None
+        if exc.status == 400 and facts["unpaired"] and self.apply_stream_repair("pairs", exc, None):
+            return None
+        image = (exc.status in (400, 422) and (facts["vision"] or facts["image"]) or
+                 exc.status == 200 and facts["image"])
+        image_note = (f"[harness] the API rejected an attached image ({reason}), "
+                      "so every image attached so far was removed from your transcript. "
+                      "Inspect such files with a script before viewing them.")
+        if image and self.apply_stream_repair("images", exc, image_note if exc.status != 200 else None):
+            return None
+        reason_note = ("[harness] the API rejected earlier reasoning items (HTTP 400), so "
+                       "they were removed from your transcript.")
+        if exc.status == 400 and facts["reasoning"] and self.apply_stream_repair("reasoning", exc, reason_note):
+            return None
+        if facts["usage"]:
+            return self.stream_failure("stopped_usage_limit", exc)
+        return self.stream_failure("context_full" if facts["context"] else "error", exc)
 
     def compaction_event(self, kind: str, **fields: Any) -> None:
         self.journal(kind, **fields)
@@ -2072,7 +2094,8 @@ class Agent(StreamHost):
                 else:
                     result = call.get("invalid") or invalid_arguments(name, args)
                 self.apply_tool(k, call, args, result)
-            self.commit_stream(response_start, calls)
+            self.prepare_stream_checkpoint(response_start, calls)
+            self.commit_stream(calls, self.status_line())
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.
             if not calls and resp.get("status") != "incomplete":
                 return ("replied" if interactive else "done"), reply

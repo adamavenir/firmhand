@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import shutil
+import ssl
 import time
 
 from firmhand.runtime import agent, auth, mlldlive, progress, providers
@@ -44,6 +46,7 @@ class StreamTurn:
         self.planner = planner
         self.phase = "stream"
         self.failure = None
+        self.serial = 0
         self.progress = progress.Reminder() if host.cfg.get("progress_updates") is True else None
 
     def provider_post(self, url, headers, body):
@@ -117,21 +120,141 @@ class StreamTurn:
         if reply.get("category") == "provider":
             code = reply.get("code")
             error = json.dumps({"error": {"code": code, "message": code or "provider stream failed"}})
-            raise providers.StreamFailure(code, error, reply.get("after", after))
+            failure = providers.StreamFailure(code, error, reply.get("after", after))
+            failure.repair = reply.get("repair")
+            raise failure
         raise agent.ModelError(0, "Provider HTTP transport failed.")
 
-    def stream(self):
+    def failed_attempt(self, exc):
+        # Provider bodies and connection diagnostics stay with the client; only fixed facts enter the planner.
         host = self.host
-        host.stage_stream()
-        host.start_stream(self.progress)
+        host._check_cancel()
+        self.phase = "failed"
+        self.serial += 1
+        self.detail = ""
+        self.status = None
+        self.error = exc.with_traceback(None)
+        facts = {}
+        if isinstance(exc, (providers.HTTPStatusError, providers.StreamFailure)):
+            http = isinstance(exc, providers.HTTPStatusError)
+            status = exc.status if http else (429 if exc.code == agent.USAGE_LIMIT_CODE else 200)
+            self.status = status
+            self.error = agent.ModelError(status, exc.body)
+            code = self.error.code if http else exc.code
+            self.reason = f"HTTP {status}" if http else f"the stream failed ({code})"
+            self.detail = agent.error_detail(exc.body)
+            facts.update(kind="http" if http else "provider", http=status, after=exc.retry_after,
+                         permanent=code in agent.NON_RETRYABLE_CODES,
+                         rate=code in ("rate_limit_error", "rate_limit_exceeded"),
+                         capacity=code in ("server_overloaded", "policy_capacity_unavailable"),
+                         refreshable=self.credentials[1] in ("chatgpt", "google"))
+        elif isinstance(exc, auth.AuthError):
+            self.reason = f"sign-in refresh: {exc}"
+            facts.update(kind="auth")
+        elif isinstance(exc, json.JSONDecodeError):
+            self.status = 200
+            self.error = agent.ModelError(200, f"the API returned a response that could not be parsed ({exc})")
+            self.reason = "the response could not be read"
+            facts.update(kind="unreadable")
+        elif isinstance(exc, agent.ModelError):
+            facts.update(kind="model", permanent=True)
+        else:
+            if not isinstance(exc, providers.StreamInterrupted):
+                if not agent.network_error(exc):
+                    raise exc
+                if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError):
+                    return self.failed_attempt(agent.ModelError(0, agent._connection_problem(exc)))
+                if host._response_started:
+                    self.error = providers.StreamInterrupted(agent._connection_problem(exc))
+            self.reason = agent._connection_problem(self.error)
+            if isinstance(self.error, providers.StreamInterrupted):
+                self.detail = str(self.error)
+                facts.update(kind="interrupted")
+            else:
+                facts.update(kind="network", local=agent.refused_here(exc, host.cfg.get("api_base")),
+                             disconnected=agent.connection_failure(exc))
+        if isinstance(self.error, agent.ModelError):
+            facts.update(host.rejection_facts(self.error))
+            repair = getattr(exc, "repair", None)
+            if isinstance(repair, dict):
+                # Native SSE discards the original error after classifying it in the provider interpreter.
+                facts["edit"] |= host.edited_pending and repair.get("edit") is True
+                facts["image"] |= repair.get("images") is True
+        facts["websocket"] = getattr(host, "_last_transport", None) == "websocket" and not host._ws_off
+        self.facts = facts
+        return {"failure": facts, "serial": self.serial}
+
+    def retry(self, action):
+        host = self.host
+        layer = action.get("layer")
+        fallback = layer == "fallback" or action.get("fallback") is True
+        if self.facts.get("kind") == "model" or (layer == "request" and not self.credentials):
+            raise HistoryError("Unexpected streaming retry")
+        if fallback and not self.facts["websocket"]:
+            raise HistoryError("Unexpected transport fallback")
+        if layer == "refresh":
+            if self.refreshed or self.facts.get("http") != 401 or not self.facts.get("refreshable"):
+                raise HistoryError("Unexpected credential refresh")
+            self.refreshed = self.force_refresh = True
+        elif layer != "fallback":
+            wait, attempt, limit = (action.get(k) for k in ("wait_s", "attempt", "max_retries"))
+            bounded = type(limit) in (int, float) and 0 <= limit <= 100 and limit % 1 == 0
+            if (layer not in ("request", "stream", "connection") or type(wait) not in (int, float)
+                    or not math.isfinite(wait) or wait < 0 or type(attempt) not in (int, float)
+                    or attempt < 1 or attempt % 1 or not (bounded or (layer == "connection" and limit is None))):
+                raise HistoryError("Invalid streaming retry")
+            host.wait_retry(wait, self.reason, int(attempt) - 1, self.status, self.detail, layer=layer,
+                            max_retries=None if limit is None else int(limit))
+        if fallback:
+            host.fallback_http(self.detail or self.reason)
+        host._check_cancel()
+        return self.attempt(reuse=layer == "request")
+
+    def recover(self, action):
+        host = self.host
+        status, repairs = action.get("status"), action.get("repairs")
+        if (status not in ("error", "stopped_usage_limit", "context_full") or not isinstance(repairs, list)
+                or any(kind not in ("edit", "pairs", "images", "reasoning") for kind in repairs)):
+            raise HistoryError("Invalid streaming recovery")
+        self.credentials = None
+        if isinstance(self.error, agent.ModelError):
+            error = self.error
+            error.retried_s = host._retry_waited
+        else:
+            error = host._gave_up(self.error, local=self.facts.get("local", False))
+        self.phase = "stream"
+        notes = action.get("notes", {})
+        if not isinstance(notes, dict):
+            raise HistoryError("Invalid streaming recovery notes")
+        for kind in repairs:
+            note = notes.get(kind)
+            if note is not None and (not isinstance(note, str) or not note.startswith("[harness] ")):
+                raise HistoryError("Invalid streaming recovery note")
+            if host.apply_stream_repair(kind, error, note):
+                return {"serial": self.serial, "repaired": kind}
+        self.failure = host.stream_failure(status, error)
+        return {"serial": self.serial, "failed": True}
+
+    def attempt(self, reuse=False):
+        host = self.host
+        if not reuse:
+            self.credentials = None
+            try:
+                self.credentials = host.credentials(self.force_refresh)
+            except auth.NeedLogin as exc:
+                self.failure = "error", str(exc)
+                return {"failed": True}
+            except auth.AuthError as exc:
+                return self.failed_attempt(exc)
+            self.force_refresh = False
+            host.meta["auth"] = self.credentials[1]
+        host._check_cancel()
         try:
-            self.response = host.call_model()
-        except agent.ModelError as exc:
-            self.failure = host.recover_stream(exc)
-            return dict(failed=bool(self.failure), repaired=not self.failure)
-        except auth.NeedLogin as exc:
-            self.failure = "error", str(exc)
-            return {"failed": True}
+            self.response = host._send_once(*self.credentials)
+        except (agent.ModelError, providers.HTTPStatusError, providers.StreamFailure, providers.StreamInterrupted,
+                json.JSONDecodeError, *agent.NETWORK_ERRORS) as exc:
+            return self.failed_attempt(exc)
+        self.credentials = None
         received = host.receive_stream(self.response)
         if isinstance(received, str):
             self.failure = "stopped_refusal", received
@@ -139,7 +262,13 @@ class StreamTurn:
         self.items, self.calls, self.text = received
         self.phase = "received"
         calls = [{k: call.get(k) for k in ("name", "call_id", "arguments", "invalid")} for call in self.calls]
-        return dict(calls=calls, incomplete=self.response.get("status") == "incomplete", spoken=bool(self.text.strip()))
+        if host.provider.name == providers.RESPONSES and calls:
+            # Per-item completion is a dispatch fact, not a field in replayable history.
+            items = (it for it in self.response["output"] if it.get("type") == "function_call")
+            for call, item in zip(calls, items, strict=True):
+                call["status"] = item.get("status")
+        return dict(calls=calls, turn=host.meta["turn"], incomplete=self.response.get("status") == "incomplete",
+                    spoken=bool(self.text.strip()))
 
     def apply(self, action):
         host = self.host
@@ -160,15 +289,24 @@ class StreamTurn:
                 return {"ok": not error}
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress)
             self.index = 0
-            self.phase = "tool" if self.calls else "commit"
-            return {"ok": True}
+            return self.after_result()
+        if self.phase == "failed" and op in ("retry", "recover"):
+            if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
+                raise HistoryError("Unexpected streaming attempt")
+            receipt = self.retry(action) if op == "retry" else self.recover(action)
+            return dict(receipt, cost=host.meta["cost_usd"])
         if op != self.phase or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stream":
-            return dict(self.stream(), cost=host.meta["cost_usd"])
+            host.stage_stream()
+            host.start_stream(self.progress)
+            host._retry_waited = 0.0
+            self.refreshed = self.force_refresh = False
+            return dict(self.attempt(), cost=host.meta["cost_usd"])
         elif op == "tool":
             call = self.calls[self.index]
-            if (type(action.get("index")) not in (int, float) or action["index"] != self.index
+            if (type(action.get("turn")) not in (int, float) or action["turn"] != host.meta["turn"]
+                    or type(action.get("index")) not in (int, float) or action["index"] != self.index
                     or action.get("id") != call.get("call_id")
                     or len(action.keys() & {"args", "error"}) != 1):
                 raise HistoryError("Out-of-order streaming dispatch")
@@ -179,24 +317,37 @@ class StreamTurn:
             elif not isinstance(action["error"], str):
                 raise HistoryError("Invalid stream tool rejection")
             host.apply_tool(self.index + 1, call, action.get("args", {}), action.get("error"))
+            slot = dict(turn=host.meta["turn"], index=self.index, id=call.get("call_id"))
             self.index += 1
-            if self.index == len(self.calls):
-                self.phase = "commit"
+            return {**slot, **self.after_result()}
         elif op == "commit":
-            host.commit_stream(self.start, self.calls, self.status_line)
+            turn, line = host.meta["turn"], action.get("line")
+            if (type(action.get("turn")) not in (int, float) or action["turn"] != turn
+                    or not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
+                    or line.splitlines() != [line]):
+                raise HistoryError("Invalid stream checkpoint")
+            host.commit_stream(self.calls, line)
             self.phase = "stream"
-        else:
-            raise HistoryError("Invalid stream receipt")
-        return {"ok": True, "cost": host.meta["cost_usd"]}
+            return {"ok": True, "turn": turn, "cost": host.meta["cost_usd"]}
+        raise HistoryError("Invalid stream receipt")
 
-    def status_line(self):
-        return self.planner.pure("transcript.mld", "statusLine", stats=status_facts(self.host))
+    def after_result(self):
+        if self.index < len(self.calls):
+            self.phase = "tool"
+            return {"ok": True}
+        self.host.prepare_stream_checkpoint(self.start, self.calls)
+        self.phase = "commit"
+        return {"ok": True, "status": status_facts(self.host)}
 
     def run(self):
         host = self.host
         cfg = host.cfg
         payload = dict(limit=int(cfg.get("max_turns") or 0), budget=float(cfg.get("max_cost_usd") or 0),
-                       cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"))
+                       cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
+                       request_max_retries=host._retry_limit("request_max_retries"),
+                       stream_max_retries=host._retry_limit("stream_max_retries"),
+                       retry_budget_s=cfg.get("retry_budget_s"),
+                       reconnect=cfg.get("unbounded_connection_retries", True))
         pending = None
         native = supports_host_modules(self.planner.live)
 

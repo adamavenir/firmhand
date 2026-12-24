@@ -518,7 +518,7 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
         start = len(seen)
         with monkeypatch.context() as patch:
             patch.setattr(c.agent.provider, "send", summarize)
-            c.agent.call_model()
+            c.agent._send_once(None, "none")
         # macOS under the three-way shard load can take longer than the default wait to deliver this event.
         wait_until(lambda: any(e["type"] == "block_end" for e in seen[start:]), timeout=60, what="the summary's end")
         fresh = seen[start:]
@@ -1181,15 +1181,15 @@ def test_images_sent_while_working_reach_the_next_call_and_history(project, monk
         sid, seen = project.request("/api/sessions", {})[1]["id"], []
         at = f"/api/sessions/{sid}"
         c = project.hub.controller(sid)
-        original = c.agent.call_model
+        original = c.agent._send_once
 
-        def held_call():
+        def held_call(*args):
             if not entered.is_set():
                 entered.set()
                 assert release.wait(10)
-            return original()
+            return original(*args)
 
-        monkeypatch.setattr(c.agent, "call_model", held_call)
+        monkeypatch.setattr(c.agent, "_send_once", held_call)
         project.events(sid, seen)
         assert project.request(at + "/message", {"text": "start"})[0] == 200
         assert entered.wait(10)
@@ -1254,15 +1254,15 @@ def test_queue_waits_for_the_turn_but_steer_reaches_its_next_step(project, monke
         sid, seen = project.request("/api/sessions", {})[1]["id"], []
         at = f"/api/sessions/{sid}"
         c = project.hub.controller(sid)
-        original = c.agent.call_model
+        original = c.agent._send_once
 
-        def held_call():
+        def held_call(*args):
             if not entered.is_set():
                 entered.set()
                 assert release.wait(10)
-            return original()
+            return original(*args)
 
-        monkeypatch.setattr(c.agent, "call_model", held_call)
+        monkeypatch.setattr(c.agent, "_send_once", held_call)
         project.events(sid, seen)
         assert project.request(at + "/message", {"text": "start"})[0] == 200
         assert entered.wait(10)
@@ -1371,10 +1371,13 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
     if legacy:
         monkeypatch.setattr(stream, "supports_host_modules", lambda live: False)
     probes, executions, results, receipts, posts = [], [], [], [], []
+    status_requests, checkpoints = [], []
     request = mlldlive.LiveMlld.request
 
     def observe(self, method, **params):
         req = request(self, method, **params)
+        if method == "call" and params.get("function") == "statusLine":
+            status_requests.append(req.id)
         if method == "process" and params.get("hostModules") == {}:
             probes.append(req.id)
         if method == "execute" and params["filepath"].endswith("display.mld"):
@@ -1398,6 +1401,8 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
 
     def record(self, action):
         actions.append(action["op"])
+        if action["op"] == "commit":
+            checkpoints.append(action)
         return apply(self, action)
 
     monkeypatch.setattr(stream.StreamTurn, "apply", record)
@@ -1427,6 +1432,10 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         assert len(srv.requests) == 1
         transcript = (session.sessions_dir() / sid / "transcript.json").read_text()
         assert transcript.count("timeout_s must be between") == 2
+        assert not status_requests
+        checkpoint, = checkpoints
+        assert checkpoint["turn"] == 1 and checkpoint["line"].startswith("[harness] turn 1 | context ")
+        assert transcript.count(checkpoint["line"]) == 1
     finally:
         srv.close()
 
@@ -1602,11 +1611,13 @@ def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
     from firmhand.host.connection import Stop
     from firmhand.host.stream import HistoryError, StreamTurn
 
-    host = Mock(cfg={}, meta={"cost_usd": 0})
+    host = Mock(cfg={}, meta={"cost_usd": 0, "turn": 1})
     turn = StreamTurn(host, Mock())
     turn.phase, turn.index = "tool", 0
     turn.calls = [{"name": "mlld", "call_id": name} for name in ("first", "second")]
-    action = {"op": "tool", "index": 0.0, "id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
+    action = {"op": "tool", "turn": 1, "index": 0.0, "id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
+    with pytest.raises(HistoryError, match="Out-of-order"):
+        turn.apply({**action, "turn": 0})
     with pytest.raises(Stop, match="Unexpected workspace timeout"):
         turn.apply({**action, "timeout": 2.5})
     host.apply_tool.assert_not_called()
@@ -1618,3 +1629,34 @@ def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
         turn.apply({"op": "commit"})
     host.apply_tool.assert_called_once()
     host.commit_stream.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["turn", "line", "ack"])
+def test_bad_stream_checkpoint_stops_before_next_request(project, monkeypatch, fault):
+    from firmhand.host import stream
+
+    apply = stream.StreamTurn.apply
+    commits = []
+
+    def corrupt(self, action):
+        if action["op"] != "commit":
+            return apply(self, action)
+        commits.append(action)
+        if fault == "ack":
+            return {**apply(self, action), "turn": -1}
+        invalid = action["line"] + "\n" if fault == "line" else -1
+        return apply(self, {**action, fault: invalid})
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    srv = FakeResponses([[call("mlld", 1, source="show 1", timeout_s=0)], [say("Unexpected")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid, seen = project.request("/api/sessions", {})[1]["id"], []
+        project.events(sid, seen)
+        project.request(f"/api/sessions/{sid}/message", {"text": "check"})
+        wait_until(lambda: any(e["type"] == "idle" for e in seen), what="stream checkpoint failure")
+        assert len(commits) == len(srv.requests) == 1
+        assert next(e for e in seen if e["type"] == "turn_end")["status"] == "error"
+    finally:
+        srv.close()

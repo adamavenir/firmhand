@@ -1,0 +1,339 @@
+"""Live streaming planner with scripted transport attempts, no external connections or real sleeps."""
+import json
+import ssl
+
+import pytest
+
+import fakes
+from fakes import make_session, say
+from firmhand.host import stream
+from firmhand.runtime import agent, auth, providers
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    host = stream.StreamingClient(make_session(tmp_path, "https://example.invalid/v1", auth="none"))
+    host.log_to_stderr = False
+    host.start()
+    host.waits, host.actions, host.events, host.sends = [], [], [], []
+    host._sleep = host.waits.append
+    host.observer = lambda event, data: host.events.append((event, data))
+    apply = stream.StreamTurn.apply
+
+    def record(self, action):
+        result = apply(self, action)
+        host.actions.append((action, result))
+        return result
+
+    def send(client, token, kind):
+        host.sends.append(list(client.items))
+        result = host.script.pop(0)
+        if callable(result):
+            result = result(client)
+        if isinstance(result, Exception):
+            raise result
+        if isinstance(result, dict):
+            return result
+        return {"status": "completed", "output": [say(result)]}
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", record)
+    monkeypatch.setattr(host.provider, "send", send)
+    return host
+
+
+def test_request_retries_reset_after_stream_failure_without_spending_turns(client):
+    client.cfg.update(max_turns=1, request_max_retries=1, stream_max_retries=1)
+    busy = providers.HTTPStatusError(503, "local diagnostic", 0.25)
+    client.script = [busy, providers.StreamInterrupted("cut"), busy, "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert len(client.sends) == 4 and all(items == client.sends[0] for items in client.sends)
+    assert client.waits == pytest.approx([0.25, 0.2, 0.25], abs=0.021)
+    assert client.meta["throttle_waits"] == 2 and client.meta["turn"] == 1
+    assert [(a["layer"], a["attempt"]) for a, _ in client.actions if a["op"] == "retry"] == [
+        ("request", 1), ("stream", 1), ("request", 1)]
+    assert "local diagnostic" not in str(client.actions)
+
+
+def test_refresh_is_once_and_transient_auth_failure_keeps_force_refresh(client):
+    refreshes = []
+
+    def credentials(force):
+        refreshes.append(force)
+        if len(refreshes) == 2:
+            raise auth.AuthError("temporary outage")
+        return None, "chatgpt"
+
+    client.credentials = credentials
+    client.script = [providers.HTTPStatusError(401, "expired")] * 2
+    assert client.run_turn()[0] == "error"
+    assert refreshes == [False, True, True] and len(client.waits) == 1
+    assert [a["layer"] for a, _ in client.actions if a["op"] == "retry"] == ["refresh", "stream"]
+
+
+@pytest.mark.parametrize("failure", [providers.HTTPStatusError(503, json.dumps(dict(code="quota_exceeded")), 1),
+                                     providers.StreamFailure("server_overloaded", "{}"),
+                                     ssl.SSLCertVerificationError("bad certificate")])
+def test_permanent_error_never_waits(client, failure):
+    client.script = [failure]
+    assert client.run_turn()[0] == "error"
+    assert len(client.sends) == 1 and not client.waits
+
+
+def test_combined_wait_budget_respects_retry_after(client):
+    client.cfg.update(request_max_retries=1, retry_budget_s=3)
+    client.script = [providers.HTTPStatusError(503, "busy", 1), providers.HTTPStatusError(429, "limited", 3)]
+    assert client.run_turn()[0] == "error"
+    assert client.waits == [1] and len(client.sends) == 2
+
+
+def test_retry_after_exhausting_request_budget(client):
+    client.cfg.update(request_max_retries=0, stream_max_retries=1)
+    client.script = [providers.HTTPStatusError(503, "busy", 0), "done"]
+    assert client.run_turn()[0] == "replied" and client.waits == [0]
+    assert [e["layer"] for k, e in client.events if k == "retry"] == ["stream"]
+
+
+def test_reconnect_delay_caps_and_timeout_is_bounded(client):
+    client.cfg.update(request_max_retries=0, stream_max_retries=0)
+    client.script = [ConnectionError("offline")] * 6 + [TimeoutError("slow")]
+    assert client.run_turn()[0] == "error"
+    assert client.waits == [5, 10, 20, 40, 60, 60]
+    assert all(e["waiting_for_network"] and e["max_retries"] is None for k, e in client.events if k == "retry")
+
+
+def test_websocket_falls_back_once_after_stream_retries(client):
+    def cut(host):
+        host._last_transport = "http" if host._ws_off else "websocket"
+        host._response_started = True
+        return ConnectionResetError("cut")
+
+    client.cfg.update(stream_max_retries=1)
+    client.script = [cut] * 4
+    assert client.run_turn()[0] == "error"
+    assert client._ws_off and len(client.sends) == 4
+    assert [e["layer"] for k, e in client.events if k == "retry"] == ["stream", "stream"]
+    assert sum(k == "transport_fallback" for k, e in client.events) == 1
+
+
+def test_retry_cancel_never_sends_again(client):
+    def cancel(seconds):
+        client.cancel()
+
+    client._sleep = cancel
+    client.script = [providers.StreamInterrupted("cut")]
+    with pytest.raises(agent.Cancelled):
+        client.run_turn()
+    assert len(client.sends) == 1
+
+
+def test_mismatched_attempt_cannot_retry(client, monkeypatch):
+    apply = stream.StreamTurn.apply
+
+    def corrupt(self, action):
+        if action["op"] == "retry":
+            action = {**action, "serial": -1}
+        return apply(self, action)
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    client.script = [providers.HTTPStatusError(503, json.dumps({"error": "busy"})), "unexpected"]
+    with pytest.raises(stream.HistoryError):
+        client.run_turn()
+    assert len(client.sends) == 1 and not client.waits
+
+
+def test_local_refusal_stops_after_two_retries(client):
+    client.cfg.update(api_base="http://127.0.0.1:5500")
+    client.script = [ConnectionRefusedError("offline")] * 3
+    status, message = client.run_turn()
+    assert status == "error" and "nothing is listening" in message
+    assert [e["max_retries"] for k, e in client.events if k == "retry"] == [2, 2]
+
+
+def test_websocket_advice_applies_before_fallback(client):
+    def busy(host):
+        host._last_transport = "websocket"
+        return providers.HTTPStatusError(429, "limited", 3)
+
+    client.cfg.update(stream_max_retries=0)
+    client.script = [busy, "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert client._ws_off and client.waits == [3]
+
+
+def test_malformed_json_retries_once(client):
+    client.script = [json.JSONDecodeError("bad", "", 0)] * 2
+    assert client.run_turn()[0] == "error"
+    assert len(client.waits) == 1
+
+
+def recovery(client):
+    return [action for action, _ in client.actions if action["op"] == "recover"]
+
+
+def pending_edit(client):
+    client.items.append({"role": "user", "content": "original"})
+    client.save_transcript(good=True)
+    client.items[-1] = {"role": "user", "content": "rejected edit"}
+    client.edited_pending = True
+    client.save_transcript()
+
+
+def test_sse_validation_restores_an_edit_without_a_retry(client, monkeypatch):
+    pending_edit(client)
+    send_sse = fakes.send_sse
+    srv = fakes.FakeResponses([[], [say("done")]])
+
+    def reject_first(handler, events):
+        if len(srv.requests) == 1:
+            error = {"code": "validation_error", "message": "No tool call found for function call output xyz"}
+            events = [{"type": "response.failed", "response": {"status": "failed", "error": error}}]
+        send_sse(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject_first)
+    monkeypatch.delattr(client.provider, "send")
+    client.cfg.update(api_base=srv.url)
+    try:
+        assert client.run_turn() == ("replied", "done")
+    finally:
+        srv.close()
+    first, second = srv.requests
+    assert "rejected edit" in str(first["input"]) and "original" in str(second["input"])
+    assert "last accepted transcript" in str(second["input"]) and not client.waits
+    assert "xyz" not in str(client.actions) and "xyz" not in str(second["input"])
+    assert "xyz" not in (client.h / "transcript.json").read_text()
+
+
+@pytest.mark.parametrize("status,kind,note", [
+    (422, "transcript_revert", "last accepted transcript was restored."),
+    (422, "image_strip", "every image attached so far was removed"),
+    (400, "reasoning_strip", "rejected earlier reasoning items"),
+])
+def test_repairs_keep_provider_echoes_in_diagnostics_only(client, status, kind, note):
+    if kind == "transcript_revert":
+        pending_edit(client)
+    elif kind == "image_strip":
+        image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+        client.items.append({"role": "user", "content": [image]})
+    else:
+        client.items.append({"type": "reasoning", "encrypted_content": "prior"})
+    diagnostic = "messages[1].content: invalid type" if kind == "transcript_revert" else "invalid image or reasoning"
+    body = diagnostic + ": echoed-private-content"
+    client.script = [providers.HTTPStatusError(status, body), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert len(client.sends) == 2 and body not in str(client.actions)
+    for context in (str(client.sends[1]), (client.h / "transcript.json").read_text(),
+                    (client.state_dir / "transcript.last_good.json").read_text()):
+        assert note in context and f"HTTP {status}" in context
+        assert "echoed-private-content" not in context
+    journal = [json.loads(line) for line in (client.log_dir / "journal.jsonl").read_text().splitlines()]
+    assert [e["error"] for e in journal if e["kind"] == kind] == [body]
+
+
+def test_edit_is_reverted_before_stripping_or_retrying(client):
+    pending_edit(client)
+    client.script = [providers.HTTPStatusError(400, "invalid image and reasoning signature"), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert len(client.sends) == 2 and not client.waits and not client.edited_pending
+    assert "original" in str(client.sends[1]) and "last accepted transcript" in str(client.sends[1])
+    assert recovery(client)[0]["repairs"][0] == "edit"
+    assert "invalid image and reasoning signature" not in str(client.actions)
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("reasoning_effort unsupported", "error"), ("maximum context length", "context_full"),
+    ("invalid image", "error"), ("encrypted reasoning rejected", "error")])
+def test_recovery_never_reissues_an_unchanged_request(client, message, expected):
+    client.script = [providers.HTTPStatusError(400, message)]
+    assert client.run_turn()[0] == expected
+    assert not client.waits and len(client.sends) == 1
+    assert recovery(client)[0]["status"] == expected
+
+
+def test_unpaired_tool_repaired_without_reexecuting_it(client):
+    client.items.append({"type": "function_call", "call_id": "lost", "arguments": "{}", "name": "mlld"})
+    client.script = [providers.HTTPStatusError(400, "No tool output found for function call"), "done"]
+    assert client.run_turn()[0] == "replied"
+    assert recovery(client)[0]["repairs"] == ["pairs"]
+    assert agent.NO_RESULT in str(client.sends[1]) and not client.waits
+    assert not any(k == "tool_start" for k, _ in client.events)
+
+
+def test_only_one_matching_repair_runs_per_failure(client):
+    client.items.append({"type": "reasoning", "encrypted_content": "prior"})
+    image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+    client.items.append({"role": "user", "content": [image]})
+    client.script = [providers.HTTPStatusError(400, "invalid image or reasoning signature")] * 2 + ["done"]
+    assert client.run_turn()[0] == "replied"
+    assert [a["repairs"] for a in recovery(client)] == [["images", "reasoning"]] * 2
+    assert providers.IMAGE_REMOVED in str(client.sends[1])
+    assert "encrypted_content" in str(client.sends[1]) and "encrypted_content" not in str(client.sends[2])
+    assert not client.waits
+
+
+def test_subscription_exhaustion_is_not_a_rate_limit_retry(client):
+    body = json.dumps({"error": {"code": agent.USAGE_LIMIT_CODE}})
+    client.script = [providers.StreamFailure(agent.USAGE_LIMIT_CODE, body, 1)]
+    assert client.run_turn()[0] == "stopped_usage_limit"
+    assert not client.waits and recovery(client)[0]["status"] == "stopped_usage_limit"
+
+
+@pytest.mark.parametrize("fault", [{"serial": -1}, {"repaired": "images"}])
+def test_mismatched_recovery_acknowledgement_stops_before_retry(client, monkeypatch, fault):
+    apply = stream.StreamTurn.apply
+
+    def corrupt(self, action):
+        receipt = apply(self, action)
+        return {**receipt, **fault} if action["op"] == "recover" else receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    pending_edit(client)
+    client.script = [providers.HTTPStatusError(400, "validation"), "unexpected"]
+    with pytest.raises(stream.HistoryError):
+        client.run_turn()
+    assert len(client.sends) == 1 and not client.waits
+
+
+@pytest.mark.parametrize("fault", ["missing", "index", "id", "turn"])
+def test_tool_receipt_must_match_before_next_dispatch(client, monkeypatch, fault):
+    apply = stream.StreamTurn.apply
+    ran = []
+
+    def corrupt(self, action):
+        receipt = apply(self, action)
+        if action["op"] == "tool" and not action["index"]:
+            return {"ok": True} if fault == "missing" else {**receipt, fault: -1}
+        return receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    client.tool_mlld = lambda args, k: ran.append(k) or "ok"
+    calls = [fakes.call("mlld", i, source="show 1") for i in (1, 2)]
+    client.script = [{"status": "completed", "output": calls}, "unexpected"]
+    with pytest.raises(stream.HistoryError):
+        client.run_turn()
+    assert ran == [1] and len(client.sends) == 1
+    assert not any(a["op"] == "commit" for a, _ in client.actions)
+
+
+@pytest.mark.parametrize("provider", [providers.ANTHROPIC, providers.CHAT, providers.RESPONSES])
+def test_parseable_cut_off_call_is_not_executable(client, monkeypatch, provider):
+    args = {"source": "show 1"}
+    call = fakes.call("mlld", 1, **args)
+    reply = {"status": "incomplete"}
+    if provider == providers.ANTHROPIC:
+        block = {"type": "tool_use", "id": call["call_id"], "name": "mlld", "input": args}
+        reply.update(stop_reason="max_tokens", output=[block])
+    elif provider == providers.CHAT:
+        fn = {"name": "mlld", "arguments": call["arguments"]}
+        reply.update(output={"role": "assistant", "tool_calls": [{"id": call["call_id"], "function": fn}]})
+    else:
+        reply.update(status="completed", output=[{**call, "status": "in_progress"}])
+    send = client.provider.send
+    client.provider = providers.PROVIDERS[provider]()
+    client.cfg.update(provider=provider, max_turns=1)
+    monkeypatch.setattr(client.provider, "send", send)
+    ran = []
+    client.tool_mlld = lambda args, k: ran.append(k) or "unexpected"
+    client.script = [reply]
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert not ran and not client.provider.open_calls(client.items)
+    assert "cut off before this call was complete" in str(client.items)
