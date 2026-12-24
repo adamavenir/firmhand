@@ -573,10 +573,10 @@ Two hosted terminals using the same private Firmhand home can exchange text with
 `/inbox` shows this chat's ID and its last ten exchanges. A new chat gets an address after its first submission.
 
 - `/send SESSION_ID some text` sends a local note. `/reply NUMBER some text` replies to the sender of an incoming note.
-- A message appears as a separate **Local mail** card, including while the model is busy. Nothing is submitted to a
+- A message appears as a separate **Local mail** card, including while the model is busy. By default nothing goes to a
   provider or the steering queue. Restarted terminals replay the last ten exchanges separately from model history.
 - `/wake NUMBER` drafts an editable request to read one message. Review it and press Enter to submit, or clear it.
-  The model chooses whether to read it and whether to reply. This is the only step that requests a new model turn.
+  The model chooses whether to read it and whether to reply. This asks the coding model, not a connected correspondent.
 - Outside the workspace box, `firmhand-lab send SESSION_ID -` and `firmhand-lab reply NUMBER -` take stdin.
   `firmhand-lab inbox NUMBER` reads a single received message; `firmhand-lab inbox --after N --wait 30` can wait
   for newer exchanges (up to 120 seconds). A timeout doesn't cancel or resend a message. A queued receipt means
@@ -597,6 +597,22 @@ Unhosted scripts and hosts without this opt-in do not deliver staged replies. Ch
 until removed (close the terminals first). The address comes from `FIRMHAND_SESSION` for tools. Any process under this
 OS account can claim an address or access the database. This is not authenticated delivery, isolation between agents,
 or a network interface. Do not bridge external traffic into it as local identities.
+
+### Automatic local conversation (terminal, opt in on each side)
+
+Use `/inbox` to find the other terminal's ID. Run `/connect SESSION_ID` while idle, check the grant preview and
+press Enter again to confirm (Ctrl+U clears it). Default: ten minutes, five wakes. `/connect SESSION_ID 3 2`
+sets three minutes and two wakes (ranges 1–30 minutes, 1–10 wakes). Repeat on the other terminal to allow replies
+in both directions. Start with `/send SESSION_ID Your question`. Messages sent before confirmation never wake it.
+
+`/connect` alone shows time and wakes left. `/disconnect` discards pending wakes and late answers, but cannot undo
+a provider request already sent. Changing target, opening account/session selection or exiting also ends the grant.
+No grant survives resume. Each accepted incoming message can trigger one billable, tool-free auxiliary request on
+the selected account when idle. Failures stop the connection. An abstention (`NO_REPLY`) counts as a wake.
+The model sees new peer messages and its own auto-replies for this grant only, not previous mail, hand-written local
+notes, workspace data or the coding transcript. Auto-replies are queued immediately in local mail, not steering.
+Use `/wake` separately for tasks needing coding context. Local IDs are unverified: another process running as you
+could cause paid wakes. Neither WWWave nor the generic `local` address is eligible for automatic wake.
 
 ## WWWave mail (lab draft, hosted service not required)
 

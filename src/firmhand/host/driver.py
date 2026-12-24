@@ -1265,6 +1265,7 @@ def run_session(args, link, binary, screen):
         screen.export_rows = lambda: export_rows(binary, directory)
         screen.rename = lambda text: rename_session(binary, directory, text)
         screen.change_target = change_target
+        screen.mail_target = lambda: link
         screen.set_target(link.label, link.cfg)
     if args.resume is not None:
         directory = session_directory(args.resume)
@@ -1474,7 +1475,7 @@ def live_check(store, preset, model, effort, task):
         return rc, run.host.meta, run.host.items, events
 
 
-def auxiliary(config, prompt, text, cancelled=None):
+def auxiliary(config, prompt, text, cancelled=None, *, expected=None):
     """One private UI inference. Never open a conversation, workspace, hook, or tape."""
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary or (cancelled and cancelled.is_set()):
@@ -1495,6 +1496,8 @@ def auxiliary(config, prompt, text, cancelled=None):
         worker.cancelled = cancelled
         try:
             link.pin()
+            if expected is not None and not link.same_account(expected):
+                raise Stop("Account changed before the mail request.")
             worker.account = link.identity
             status, answer = worker.run_driver()
             if status != "done":

@@ -30,7 +30,7 @@ from firmhand import __version__, attachments, brand, connections, inputs, mcp, 
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
-from . import accounts, activity, export, mail
+from . import accounts, activity, exchange, export, mail
 from .toolview import ScriptViewer
 
 
@@ -273,6 +273,8 @@ class Composer(tui.InputArea):
                           "/tool": "inspect latest or /tool N · /tool N-M toggles a group",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Local mail", {"/send": "SESSION text · send locally", "/reply": "ID text · reply to local mail",
+                        "/connect": "SESSION [minutes [wakes]] · preview automatic local replies",
+                        "/disconnect": "stop automatic local replies",
                         "/inbox": "recent local exchanges", "/wake": "ID · draft a request to read one message"}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
         ("Project", {"/skills": ui.COMMANDS["/skills"], "/mcp": "list configured MCP servers"}),
@@ -388,7 +390,7 @@ class Composer(tui.InputArea):
                 host.interrupt()
         elif command in ("/model", "/provider", "/effort"):
             host._choose(*text.split())
-        elif command in ("/inbox", "/send", "/reply", "/wake"):
+        elif command in ("/connect", "/disconnect", "/inbox", "/send", "/reply", "/wake"):
             host._mail(command, text[len(command):].strip())
         elif command in self.credentials:
             if not host.waiting or not host.messages.empty():
@@ -396,6 +398,7 @@ class Composer(tui.InputArea):
                 return
             host.viewing = False
             host.loading = True
+            host._disconnect()
             self.app.exit(result=command)
         elif command in self.preferences:
             host._preference(command, text[len(command):].strip())
@@ -614,6 +617,8 @@ class Terminal(ui.PasteBuffer):
         self.shell = None
         self.directory = None
         self.mail_thread = None
+        self.exchange = self.mail_task = None
+        self.mail_target = None
         self.provider = provider
         self.model = ""
         self.level = self.window = None
@@ -920,6 +925,7 @@ class Terminal(ui.PasteBuffer):
         if not self.waiting or not self.messages.empty():
             self.console.print("Switch models between prompts.", style="dim")
             return
+        self._disconnect()
         if args:
             self.waiting = False
             self.loading = True
@@ -1026,6 +1032,7 @@ class Terminal(ui.PasteBuffer):
                 self.loading = True
                 self.messages.put((command, title))
             return
+        self._disconnect()
         if command == "/fork":
             if not self.turn:
                 self.console.print("No completed turn to fork yet.", style="dim")
@@ -1068,6 +1075,7 @@ class Terminal(ui.PasteBuffer):
         except Exception as exc:
             self.error = exc
         finally:
+            self._disconnect(quiet=True)
             self.closed.set()
             if self.resume:
                 self.resume.done.set()
@@ -1131,7 +1139,57 @@ class Terminal(ui.PasteBuffer):
                                             name="local-mail", daemon=True)
         self.mail_thread.start()
 
-    def _show_mail(self, sid, rows):
+    def _disconnect(self, *, quiet=False):
+        if self.exchange:
+            self.exchange.close()
+            self.exchange = None
+            if not quiet:
+                self.renderer.notice("Automatic mail stopped.")
+
+    def _connect(self, db, arg):
+        from .driver import auxiliary
+        if not arg:
+            help_text = "Use /connect SESSION_ID [minutes [wakes]]"
+            self.renderer.notice(self.exchange.status() if self.exchange else help_text)
+            return
+        if self.exchange:
+            raise mail.MailError("Use /disconnect before connecting again.")
+        if self.needs_login or not self.mail_target or not self.waiting or self.busy:
+            raise mail.MailError("Connect when signed in and idle.")
+        sid = self.session_id
+        peer, minutes, wakes, confirm = exchange.terms(sid, arg)
+        if not confirm:
+            self.renderer.notice(f"Unverified local {peer} · {minutes} min · up to {wakes} paid tool-free wakes "
+                                 f"on {self.model}. New incoming mail and automatic replies only; no coding history. "
+                                 "Enter to allow automatic replies, Ctrl+U to clear.")
+            buf = self.editor.buffer
+            buf.text = f"/connect {peer} {minutes} {wakes} allow"
+            buf.cursor_position = len(buf.text)
+            return
+        target = self.mail_target()
+        cfg = dict(target.cfg)
+        after = db.execute('SELECT coalesce(max(id), 0) FROM mail').fetchone()[0]
+        link = self.exchange = exchange.Exchange(sid, peer, minutes, wakes, after)
+
+        def ready():
+            return (self.waiting and not self.busy and not self.loading and not self.switch and not self.picker
+                    and not self.shell and not self.needs_login and not self.closed.is_set())
+
+        def ask(prompt, text, cancelled):
+            return auxiliary(cfg, prompt, text, cancelled, expected=target)
+
+        async def serve():
+            try:
+                await link.run(ready, ask, self.renderer.notice)
+            finally:
+                if self.exchange is link:
+                    self._disconnect()
+                self.app.invalidate()
+
+        self.mail_task = asyncio.create_task(serve())
+        self.renderer.notice("Connected · " + link.status())
+
+    def _show_mail(self, sid, rows, *, replay=False):
         if sid != self.session_id or self.closed.is_set() or self.switch:
             return
         if rows is None:
@@ -1149,8 +1207,11 @@ class Terminal(ui.PasteBuffer):
             card = Text(clean(f"{kind} #{key} · {who}{ref} · unverified"), style="accent")
             for line in row["text"].splitlines():
                 card.append("\n│ " + clean(line), style="")
-            if incoming:
-                card.append(f"\nNot sent to model · /wake {key} or /reply {key} TEXT", style="dim")
+            if incoming and not replay and self.exchange and self.exchange.offer(row):
+                card.append("\nQueued for tool-free wake · /disconnect to stop", style="dim")
+            elif incoming:
+                status = "History" if replay else "Not sent to model"
+                card.append(f"\n{status} · /wake {key} or /reply {key} TEXT", style="dim")
                 if remote:
                     card.append(" · replies are drafts until you review them", style="dim")
             self.renderer.info(card)
@@ -1162,13 +1223,20 @@ class Terminal(ui.PasteBuffer):
         if not self.session_id:
             self.renderer.notice("Start a session before using local mail.")
             return
+        if command == "/disconnect":
+            if not self.exchange:
+                self.renderer.notice("No active connection.")
+            self._disconnect()
+            return
         try:
             with mail.mailbox() as db:
-                if command == "/inbox":
+                if command == "/connect":
+                    self._connect(db, arg)
+                elif command == "/inbox":
                     if arg:
                         raise mail.MailError("Use /inbox without arguments.")
                     self.renderer.notice(f"Local mail · {self.session_id} · last 10")
-                    self._show_mail(self.session_id, mail.page(db, self.session_id))
+                    self._show_mail(self.session_id, mail.page(db, self.session_id), replay=True)
                 elif command == "/wake":
                     key = mail.read(db, self.session_id, arg)["id"]
                     # Only an owner-confirmed draft can start a turn. Never expand peer text in the composer.
