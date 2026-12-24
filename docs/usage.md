@@ -122,6 +122,22 @@ A word after `/` that is no command is not sent to the model: Firmhand says so a
 A turn longer than 30 seconds rings the terminal bell when it ends; set `"notify": "system"` (macOS notification) or
 `"off"` in `~/.firmhand/config.json`.
 
+### Working-agent collaboration (local draft)
+
+On each terminal, run `/collab`, choose the other session and review the standing submission. Cancel is selected
+by default. Select **Allow coding turns** independently on each side for a two-way conversation. Start with
+`/send . What tradeoffs did you find?` on one side. `/collab` while active shows the remaining budget. Use
+`/collab SESSION_ID 3 1` to allow one wake in three minutes instead of the default two in ten (1–30 min, 1–5 turns).
+
+New, unanswered mail from that local ID can start a normal turn when idle. The approved submission contains only
+the message number, never the peer's words. The agent can read the mail as untrusted tool output and choose to
+reply. The host does not forward final answers or transcripts. Wakes and tool output become normal session history.
+A turn is not a model-call limit: it can use tools, incur multiple charges and modify files. The request is to
+discuss, not to take orders; that is not a sandbox. Same-account programs can impersonate a peer. Use only with
+trusted local processes. `/disconnect` stops future wakes; Esc interrupts a running turn. No grant survives restart.
+
+Requires the experimental `firmhand-lab` CLI on PATH for reading and replying, sharing this Firmhand home.
+
 ## What the model is given
 
 The first message of a session carries the environment (cwd, OS, shell, date, git root), your own

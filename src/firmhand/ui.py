@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -40,8 +41,8 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from firmhand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, session,
-                      style, tui, usercommands)
+from firmhand import (__version__, attachments, brand, cli, collab, connections, export, hooks, inputs, localmail,
+                      meter, session, style, tui, usercommands)
 from firmhand.runtime import auth, providers
 from firmhand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
 from firmhand.snapshots import SnapshotConflict, SnapshotError, Snapshots
@@ -55,6 +56,9 @@ COMMAND_GROUPS = [
         "/undo": "put the files back as they were before your last message",
         "/copy": "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)",
         "/ask": "send a turn: /ask [--fork] claude|codex|pi|agy[:UUID] message",
+        "/collab": "let a local peer wake this coding session when idle",
+        "/disconnect": "stop automatic coding wakes",
+        "/send": ". TEXT sends to your collaboration peer",
         "/btw": "ask a side question without running tools or changing this conversation",
         "/fork": "copy this conversation into a new session and go on there (also /branch)",
         "/context": "open the model's editable transcript in $EDITOR",
@@ -1239,7 +1243,7 @@ class Interactive:
     message for its next step; Esc or Ctrl-C stops the turn; Ctrl-D quits when idle."""
 
     BUSY_OK = {"/help", "/status", "/usage", "/thinking", "/theme", "/skills", "/diff", "/copy", "/quit", "/vim",
-               "/mouse", "/btw", "/ask"}
+               "/mouse", "/btw", "/ask", "/disconnect", "/send"}
 
     def __init__(self, session_dir: Path, cwd: Path, *, console: Console | None = None,
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
@@ -1268,6 +1272,7 @@ class Interactive:
         self.renderer.live_blocks = self.logc is not None
         self.renderer.logc = self.logc
         self.pt_input, self.pt_output = pt_input, pt_output
+        self.collab: collab.Grant | None = None
         self.prompt: tui.InputArea | None = None
         self.worker: threading.Thread | None = None
         self.busy = False
@@ -1450,6 +1455,7 @@ class Interactive:
 
     def interrupt(self) -> None:
         if self.busy:
+            self.collab = None
             self.stopping = True
             self.refresh()
             self.agent.cancel()
@@ -1692,6 +1698,8 @@ class Interactive:
                     self.prompt.commands = self.menu_commands()
                 except Exception:  # noqa: BLE001  (a command file that cannot be read: the built-ins stay)
                     self.prompt.commands = COMMANDS
+                if self.collab:
+                    self.prompt.app.pre_run_callables.append(self._listen_collab)
                 try:
                     text, self.first = (self.first, None) if self.first else (self.prompt.read(prefill), None)
                 except KeyboardInterrupt:
@@ -1699,6 +1707,7 @@ class Interactive:
                 except EOFError:                        # (while the model works the input asked first, in a flash)
                     break
                 if text == tui.REWIND:
+                    self.collab = None
                     self.rewind()
                     continue
                 if text == tui.HISTORY:
@@ -1715,6 +1724,7 @@ class Interactive:
                         break
                 except KeyboardInterrupt:
                     continue
+            self.collab = None
             if self.busy:
                 self.interrupt()
                 if self.worker:
@@ -1889,6 +1899,8 @@ class Interactive:
                     with self.queue_lock:
                         # If the final answer beat the queue, start one follow-up. The runtime drains the
                         # rest, with their own images, before that follow-up's first model call.
+                        if not sent:
+                            self.collab = None
                         pending = self.agent.take_pending(limit=1) if sent else []
                         if pending:
                             if self.queued:
@@ -2410,9 +2422,81 @@ class Interactive:
         self.say(f'{harness}:{result["ref"]["session"]} · {mode}', "accent")
         self.say(result["reply"])
 
+    def _collab_target(self):
+        cfg = self.agent.cfg
+        if self.dir.parent.resolve() != session.sessions_dir().resolve() or session.credentials_problem(cfg):
+            raise localmail.MailError("Use a signed-in local session.")
+        return (self.dir, cfg.get("provider"), cfg.get("model"), cfg.get("api_base"), auth.Store().load().get("active"))
+
+    def _listen_collab(self) -> None:
+        area, link = self.prompt, self.collab
+        if not area or not link:
+            return
+
+        def ready():
+            return (not self.busy and not self.asking and not self.queued and not area.app.is_done
+                    and not area.buffer.text and not area.finding and not area.help)
+
+        def submit(text):
+            self.renderer.user(text)
+            self.start_turn(text)
+
+        area.app.create_background_task(link.listen(self, ready, self._collab_target, submit))
+
+    def _collaboration(self, cmd: str, arg: str) -> None:
+        if cmd == "/disconnect":
+            self.say("Collaboration stopped. Esc interrupts a running turn." if self.collab else "No collaboration.")
+            self.collab = None
+            return
+        if cmd == "/send":
+            peer, _, text = arg.partition(" ")
+            if not self.collab or peer != "." or time.monotonic() >= self.collab.deadline:
+                raise localmail.MailError("Use /send . TEXT during collaboration.")
+            with localmail.mailbox() as db:
+                key = localmail.post(db, self.dir.name, self.collab.request.peer, text)
+            self.say(f"Local mail #{key} queued.")
+            return
+        if self.collab:
+            self.say(self.collab.status() + (" · disconnect before switching" if arg else ""))
+            return
+        if self.fresh:
+            raise localmail.MailError("Send a message before starting collaboration.")
+        if not arg:
+            peers = localmail.recent_peers(self.dir.name)
+            if not peers:
+                self.say("No other local sessions yet.")
+                return
+            rows = []
+            for sid, ts, cwd, title, text in peers:
+                where = short_path(Path(cwd)) if cwd else "—"
+                raw = clean(f"{tui.ago(ts)} · {where} · {text or title}")
+                label = " ".join("".join(c for c in raw if not 128 <= ord(c) <= 159).split())
+                rows.append((tui.fit(label, 80), sid))
+            pick = self.select("Collab · recent local sessions", rows)
+            if pick is None:
+                return
+            arg = peers[pick][0]
+        request = collab.Request.parse(self.dir.name, arg, native=False)
+        target = self._collab_target()
+        preview = request.preview(self.agent.cfg["model"])
+        if self.select("Allow automatic coding turns?", [("Cancel", ""), ("Allow coding turns", "")],
+                       subtitle=preview, filterable=False) == 1:
+            self.collab = collab.Grant(request, target)
+            self.say(self.collab.status())
+
     def command(self, text: str) -> str | None:
         cmd, _, arg = text.partition(" ")
         arg = arg.strip()
+        if cmd in ("/collab", "/send", "/disconnect"):
+            try:
+                self._collaboration(cmd, arg)
+            except localmail.MailError as exc:
+                self.say(str(exc), "warn")
+            except (sqlite3.Error, OSError, ValueError):
+                self.say("Local collaboration unavailable.", "warn")
+            return None
+        if self.collab and cmd in ("/model", "/effort", "/login", "/logout", "/resume", "/fork", "/new", "/undo"):
+            self._collaboration("/disconnect", "")
         if cmd == "/quit":
             return "quit"
         if cmd == "/undo":
