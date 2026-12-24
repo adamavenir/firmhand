@@ -760,6 +760,7 @@ class Agent:
         self._ws_off = False                           # the service refused WebSocket mode: HTTP for the session
         self._inbox: list[tuple[str, list[dict[str, Any]]]] = []  # keep each message paired with its images
         self._inbox_lock = threading.Lock()
+        self.redirect_between_tools = False
         self.trace = _trace.Trace(_trace.trace_dir(root))   # what each call sent and got back; out of the model's view
         self._req: int | None = None                    # the request being sent in this attempt (trace number)
         self._summary = ""                              # the reasoning summary part being streamed
@@ -2021,8 +2022,17 @@ class Agent:
                 self.journal("assistant", text=reply)
             if resp.get("input_transformations"):        # Anthropic: thinking blocks the API dropped (e.g. after edits)
                 self.journal("input_transformations", entries=resp["input_transformations"])
+            redirected = False
             for k, call in enumerate(calls, 1):
                 self._check_cancel()
+                if k > 1 and self.redirect_between_tools:
+                    with self._inbox_lock:
+                        redirected = redirected or bool(self._inbox)
+                    if redirected:
+                        # Pair every call before the next user item, without executing the rest of a stale batch.
+                        result = "Not started: the user redirected this batch."
+                        self.items.append(self.provider.tool_result(call.get("call_id"), result))
+                        continue
                 name = call.get("name")
                 try:
                     args = json.loads(call.get("arguments") or "{}")

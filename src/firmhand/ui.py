@@ -1303,6 +1303,7 @@ class Interactive:
         self.agent.log_to_stderr = False
         self.agent.login_hint = "/login"           # a failed sign-in is fixed from here, without leaving
         self.agent.observer = self.observe
+        self.agent.redirect_between_tools = True
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, self.cwd)
         self.resumed = bool(self.agent.start())
@@ -1789,14 +1790,12 @@ class Interactive:
         model_text, images, labels, problems = self.compose(model_text or text)
         with self.queue_lock:
             if self.busy:
-                if images:
-                    self.renderer.notice("Images go with a new message once the model is done (esc stops it); your "
-                                         "message is back in the input.", "warn")
-                    self.prefill = text
-                    return None
+                for note in problems:
+                    self.renderer.info(Text(note, style="warn"))
+                parts = self.image_parts(images)
                 self.queued.append(text)
                 self.sent_as[text] = model_text
-                self.agent.queue_message(model_text)
+                self.agent.queue_message(model_text, parts)
                 return None
         self.renderer.user(stripped, labels)
         for note in problems:
@@ -1867,27 +1866,33 @@ class Interactive:
         self.renderer.stream_chars = 0
 
         def work() -> None:
-            try:
-                message: str | None = text
-                attached = images or []
-                while message:
-                    if not self.send(message, attached):
-                        break
-                    attached = []
-                    with self.queue_lock:
-                        leftovers = self.agent.take_inbox()   # sent after the model's last step: the next message
-                        if leftovers:
-                            self.queued.clear()
-                    message = "\n\n".join(leftovers) if leftovers else None
-                    if message:
+            pending = []
+            while True:
+                sent = False
+                try:
+                    if pending:
+                        message, parts = pending[0]
                         self.renderer.user(message)
-            finally:
-                with self.queue_lock:
-                    self.return_pending()
-                    self.stopping = False
-                    self.renderer.close_line()
-                    self.busy = False
-                self.refresh()
+                        sent = self.send_parts(message, parts)
+                    else:
+                        sent = self.send(text, images)
+                finally:
+                    with self.queue_lock:
+                        # If the final answer beat the queue, start one follow-up. The runtime drains the
+                        # rest, with their own images, before that follow-up's first model call.
+                        pending = self.agent.take_pending(limit=1) if sent else []
+                        if pending:
+                            if self.queued:
+                                self.queued.pop(0)
+                        else:
+                            # Mark idle atomically with the empty check so a late Enter isn't given back.
+                            self.return_pending()
+                            self.stopping = False
+                            self.renderer.close_line()
+                            self.busy = False
+                    self.refresh()
+                if not pending:
+                    return
 
         self.worker = threading.Thread(target=work, name="firmhand-turn", daemon=True)
         self.worker.start()
@@ -1954,7 +1959,18 @@ class Interactive:
             app.invalidate()
         tui.redraw_questions()                    # a picker open over the log draws it too, as it grows
 
+    def image_parts(self, images: list[tuple[str, bytes]] | None) -> list[dict[str, Any]]:
+        parts = []
+        for _, data in images or []:
+            if part := image_part(data):
+                export.store_image(self.dir, data)
+                parts.append(part)
+        return parts
+
     def send(self, text: str, images: list[tuple[str, bytes]] | None = None) -> bool:
+        return self.send_parts(text, self.image_parts(images))
+
+    def send_parts(self, text: str, parts: list[dict[str, Any]]) -> bool:
         """Run one turn (in the working thread). Returns False when the turn was interrupted or failed."""
         self.agent.sync()                    # turns run meanwhile by another Firmhand on this session come first
         asked, at, sent = text, len(self.agent.items), time.time()
@@ -1968,10 +1984,6 @@ class Interactive:
                                             lock=self.snap_lock)
         self._last_snap = ready
         self.agent.tools_gate = ready
-        parts = []
-        for _, data in images or []:
-            export.store_image(self.dir, data)
-            parts.append(image_part(data))
         if self.fresh:
             text = session.context_block(self.cwd, project=self.trusted()) + text
             self.fresh = False
@@ -1992,7 +2004,7 @@ class Interactive:
                 self.agent.save_meta()
 
         try:
-            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
+            status, summary = self.agent.submit(text, parts, clear_cancel=False, on_cancel=stopped)
         except (Cancelled, KeyboardInterrupt):
             self.agent.tools_gate = None
             self._said = ""

@@ -306,6 +306,51 @@ def test_typing_while_the_model_works_is_delivered_at_its_next_step(tmp_path):
     assert drv.out.index("also check b") < drv.out.index("Checked both.")      # shown when the model received it
 
 
+@pytest.mark.parametrize("with_tools", [True, False])
+def test_busy_terminal_takes_a_screenshot_and_followup_on_first_enter(tmp_path, with_tools):
+    entered, release = threading.Event(), threading.Event()
+
+    def first(_):
+        entered.set()
+        release.wait(10)
+        if with_tools:
+            return [call("mlld", 1, source='show "first"'),
+                    call("mlld", 2, source=shell_script("touch should-not-run"))]
+        return [say("First answer.")]
+
+    srv = FakeResponses([first, [say("Screenshot received.")]])
+    data = b"GIF89aqueued"
+    try:
+        session.save_setting("api_base", srv.url)
+        drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
+        drv.send("start\r")
+        assert entered.wait(10)
+        token = drv.app.add_image(data, "clipboard")
+        drv.send(token + "\rthen this\r")
+        wait_until(lambda: drv.app.queued == [token, "then this"], timeout=3, what="two queued messages")
+        assert not drv.app.prefill
+        release.set()
+        drv.wait_idle()
+        assert not drv.app.queued
+    finally:
+        release.set()
+        drv.wait_idle()
+        if drv.app.prompt.buffer.text:
+            drv.send("\x03")
+        drv.quit()
+        srv.close()
+    assert len(srv.requests) == 2
+    items = srv.requests[1]["input"]
+    users = [i["content"] for i in items if i.get("role") == "user"]
+    assert len(users) == 3
+    assert users[1] == [{"type": "input_text", "text": token}, runtime.image_part(data)]
+    assert users[2] == [{"type": "input_text", "text": "then this"}]
+    assert not (tmp_path / "should-not-run").exists()
+    if with_tools:
+        results = [i["output"] for i in items if i.get("type") == "function_call_output"]
+        assert len(results) == 2 and "Not started" in results[1]
+
+
 def test_esc_stops_a_running_command_and_the_session_goes_on(tmp_path):
     srv = FakeResponses([[call("mlld", 1, source=shell_script("echo $$ > pid; sleep 30"))],
                          [say("Stopped, as you asked.")]])

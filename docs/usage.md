@@ -376,7 +376,11 @@ at API prices, not what you are charged.
 ## Steering a running response
 
 A message you send while the model works normally waits for its next step: after the command it is running, before
-it is called again. With the GPT-6 family at OpenAI (a ChatGPT sign-in or an OpenAI API key), the interactive
+it is called again. In the terminal, press Enter once even for screenshots. The current tool finishes and
+any later calls in that batch are marked not started. If the model finishes first, your message starts a follow-up.
+Images and messages behind them stay in order for the next request; only text can steer a response in progress.
+
+With the GPT-6 family at OpenAI (a ChatGPT sign-in or an OpenAI API key), the interactive
 session and the browser instead use the Responses API's WebSocket mode and send the message into the response the
 model is writing (`response.steer`). The service lets the model finish the item it is on (a paragraph of its reply,
 a thought, a tool call) and continues in a new response that has your message, so the model changes course without
