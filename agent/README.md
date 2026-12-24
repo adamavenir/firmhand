@@ -600,13 +600,16 @@ or a network interface. Do not bridge external traffic into it as local identiti
 
 ### Automatic local conversation (terminal, opt in on each side)
 
-Use `/inbox` to find the other terminal's ID. Run `/connect SESSION_ID` while idle, check the grant preview and
-press Enter again to confirm (Ctrl+U clears it). Default: ten minutes, five wakes. `/connect SESSION_ID 3 2`
+While idle, run `/connect` to browse the 20 most recently active other local sessions across folders, including
+legacy sessions. Rows show age, path and a local preview of the last message (or the title if unavailable).
+Recent does not mean online. Use ↑/↓ and Enter to preview the selected ID, or Esc to cancel. You can also run
+`/connect SESSION_ID` directly. Check the grant and press Enter again to confirm (Ctrl+U clears it).
+Default: ten minutes, five wakes. `/connect SESSION_ID 3 2`
 sets three minutes and two wakes (ranges 1–30 minutes, 1–10 wakes). Repeat on the other terminal to allow replies
 in both directions. Start with `/send SESSION_ID Your question`. Messages sent before confirmation never wake it.
 
-`/connect` alone shows time and wakes left. `/disconnect` discards pending wakes and late answers, but cannot undo
-a provider request already sent. Changing target, opening account/session selection or exiting also ends the grant.
+While connected, `/connect` shows time and wakes left. `/disconnect` discards pending wakes and late answers, but cannot
+undo a provider request already sent. Changing target, opening account/session selection or exiting also ends the grant.
 No grant survives resume. Each accepted incoming message can trigger one billable, tool-free auxiliary request on
 the selected account when idle. Failures stop the connection. An abstention (`NO_REPLY`) counts as a wake.
 The model sees new peer messages and its own auto-replies for this grant only, not previous mail, hand-written local

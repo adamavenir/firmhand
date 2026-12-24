@@ -30,6 +30,59 @@ def address(sid):
     return sid
 
 
+def _last_message(journal):
+    """Both hosts journal visible messages. Never load a whole transcript or display tool output here."""
+    with journal.open("rb") as stream:
+        start = max(0, stream.seek(0, os.SEEK_END) - 256 * 1024)
+        stream.seek(start)
+        lines = stream.read(256 * 1024).splitlines()
+    for line in reversed(lines[1:] if start else lines):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue  # the last record may still be in flight
+        if not isinstance(row, dict) or row.get("kind") not in ("user", "assistant"):
+            continue
+        text = row.get("text")
+        if isinstance(text, str) and text.strip():
+            return text.rsplit("</context>", 1)[-1].strip()[:512]
+        if row.get("images"):
+            return "[Image]"
+    return ""
+
+
+def recent_peers(sid, limit=20):
+    """Local addresses across workspaces, ordered by last activity, not session creation."""
+    from .driver import SESSION_ID
+    candidates = []
+    for directory in session.sessions_dir().iterdir():
+        if directory.name == sid or not SESSION_ID.fullmatch(directory.name) or directory.is_symlink():
+            continue
+        info = directory / "session.json"
+        journal = directory / "log" / "journal.jsonl"
+        if info.is_symlink() or not info.is_file() or journal.parent.is_symlink() or journal.is_symlink():
+            continue
+        with contextlib.suppress(OSError):
+            timestamp = (journal if journal.is_file() else info).stat().st_mtime
+            candidates.append((timestamp, directory))
+    rows = []
+    for timestamp, directory in sorted(candidates, reverse=True):
+        try:
+            data = json.loads((directory / "session.json").read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("id", directory.name) != directory.name:
+                continue
+            cwd, title = data.get("cwd"), data.get("title")
+            journal = directory / "log" / "journal.jsonl"
+            text = _last_message(journal) if journal.is_file() else ""
+        except (OSError, ValueError, RecursionError):
+            continue
+        rows.append((directory.name, timestamp, cwd if isinstance(cwd, str) else "",
+                     title if isinstance(title, str) else "", text))
+        if len(rows) >= limit:
+            break
+    return rows
+
+
 def current():
     path = os.environ.get("FIRMHAND_SESSION")
     if not path:

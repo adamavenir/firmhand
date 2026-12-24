@@ -273,7 +273,7 @@ class Composer(tui.InputArea):
                           "/tool": "inspect latest or /tool N · /tool N-M toggles a group",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Local mail", {"/send": "SESSION text · send locally", "/reply": "ID text · reply to local mail",
-                        "/connect": "SESSION [minutes [wakes]] · preview automatic local replies",
+                        "/connect": "choose a recent session or check automatic replies",
                         "/disconnect": "stop automatic local replies",
                         "/inbox": "recent local exchanges", "/wake": "ID · draft a request to read one message"}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
@@ -982,6 +982,9 @@ class Terminal(ui.PasteBuffer):
         elif kind in Composer.preferences:
             if value is not None:
                 self._preference(kind, value)
+        elif kind == "/connect":
+            if value is not None:
+                self._mail(kind, value)  # revalidate the exact ID and preview; selection is not consent
         elif kind == "/copy":
             if value is not None:
                 self._clipboard(value, "code block")
@@ -998,6 +1001,22 @@ class Terminal(ui.PasteBuffer):
 
     def _picker(self):
         size = self.app.output.get_size()
+        if self.picker_kind == "/connect":
+            rows = []
+            for sid, timestamp, cwd, title, text in self.picker:
+                age = tui.ago(timestamp)
+                where = " ".join(clean(ui.short_path(Path(cwd))).split()) if cwd else "—"
+                room = max(8, (size.columns - len(age) - 10) // 2)
+                width = tui.get_cwidth(where)
+                if width > room:
+                    where = "…" + tui.cells(where, width - room + 1, width)
+                preview = " ".join(clean(text or title).split()) or "No message yet"
+                rows.append((f"{age} · {where} · {tui.fit(preview, 48)}", ""))
+            sid, _, _, title, _ = self.picker[self.selected]
+            subtitle = sid + (" · " + " ".join(clean(title).split()) if title else "")
+            return tui.picker_body("Connect · recent local sessions", rows, list(range(len(rows))), self.selected,
+                                   size.columns, subtitle=subtitle, height=size.rows - 3,
+                                   hint="↑/↓ choose  ·  Enter preview  ·  Esc cancel")
         if self.picker_kind:
             rows = [(name, detail) for _, name, detail in self.picker]
             hint = "↑/↓ choose  ·  Enter select  ·  Esc cancel"
@@ -1148,15 +1167,22 @@ class Terminal(ui.PasteBuffer):
 
     def _connect(self, db, arg):
         from .driver import auxiliary
-        if not arg:
-            help_text = "Use /connect SESSION_ID [minutes [wakes]]"
-            self.renderer.notice(self.exchange.status() if self.exchange else help_text)
+        if not arg and self.exchange:
+            self.renderer.notice(self.exchange.status())
             return
         if self.exchange:
             raise mail.MailError("Use /disconnect before connecting again.")
         if self.needs_login or not self.mail_target or not self.waiting or self.busy:
             raise mail.MailError("Connect when signed in and idle.")
         sid = self.session_id
+        if not arg:
+            self.picker = mail.recent_peers(sid)
+            if self.picker:
+                self.selected = 0
+                self.picker_kind = "/connect"
+            else:
+                self.renderer.notice("No other local sessions yet.")
+            return
         peer, minutes, wakes, confirm = exchange.terms(sid, arg)
         if not confirm:
             self.renderer.notice(f"Unverified local {peer} · {minutes} min · up to {wakes} paid tool-free wakes "

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import threading
 import time
 
@@ -136,3 +137,64 @@ def test_busy_terminal_does_not_wake_after_disconnect(peers):
 
     asyncio.run(exercise())
     assert not calls and link.remaining == 1
+
+
+def test_recent_peers_across_folders(peers, tmp_path):
+    current, old, new = peers
+    root = tmp_path / '.firmhand/sessions'
+    for sid, age in [(old, 1500), (new, 10)]:
+        (root / sid / 'session.json').write_text(json.dumps(dict(cwd='/outside/' + sid, title='Saved title')))
+        log = root / sid / 'log'
+        log.mkdir()
+        journal = log / 'journal.jsonl'
+        journal.write_text(json.dumps(dict(kind='tool_result', output='x' * 300000)) + '\n' +
+                           json.dumps(dict(kind='user', text='question')) + '\n' +
+                           json.dumps(dict(kind='assistant', text='last answer')) + '\n' +
+                           json.dumps(dict(kind='tool_result', text='private')) + '\n{"kind":')
+        when = time.time() - age
+        os.utime(journal, (when, when))
+    (root / '20261223-110000-dddddd').mkdir()
+    (root / '20261223-110000-dddddd/session.json').write_text('invalid')
+    rows = mail.recent_peers(current)
+    assert [row[0] for row in rows] == [new, old]
+    assert rows[1][2:] == ('/outside/' + old, 'Saved title', 'last answer')
+    assert mail.recent_peers(current, limit=1) == rows[:1]
+
+
+def test_recent_picker_previews_then_confirms(launch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.say('Ready-here')]]
+    home = tmp_path / '.firmhand/sessions'
+    with terminal_client(expect_timeout=55) as (send, see):
+        send(b'Local-question\r')
+        see(b'Ready-here')
+        send(b'/connect\r')
+        see(b'No other local sessions')
+        for i, letter in enumerate('ab'):
+            peer = home / ('20261223-110000-' + letter * 6)
+            (peer / 'log').mkdir(parents=True)
+            (peer / 'session.json').write_text(json.dumps(dict(cwd='/elsewhere/' + letter, title='Lab ' + letter)))
+            journal = peer / 'log/journal.jsonl'
+            journal.write_text(json.dumps(dict(kind='user', text='\x1b[31mPeer-\nmessage ' + letter)))
+            when = time.time() - 1500 - i * 60
+            os.utime(journal, (when, when))
+        send(b'/connect\r')
+        see(b'recent local sessions')
+        see(b'25m ago')
+        see(b'/elsewhere/a')
+        see(b'Peer- message a')
+        send(b'\x1b')
+        see(b'Local-question')
+        send(b'/connect\r')
+        see(b'recent local sessions')
+        send(b'\x1b[B\r')
+        see(b'Unverified local ' + peer.name.encode())
+        see(b'Enter to allow')
+        send(b'\r')
+        see(b'Connected')
+        see(b'wakes left')
+        send(b'/connect\r')
+        see(b'wakes left')
+        send(b'/disconnect\r')
+        see(b'stopped')
+    assert len(server.requests) == 1
