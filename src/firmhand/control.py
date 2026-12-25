@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from firmhand import attachments, export, hooks, inputs, session, ui
-from firmhand.runtime import imagefiles
+from firmhand.host.history import HistoryError
 from firmhand.host.stream import StreamingClient
-from firmhand.runtime.agent import Cancelled, SessionBusy, StreamHost, image_part
+from firmhand.runtime import auth, imagefiles, providers
+from firmhand.runtime.agent import Cancelled, SessionBusy, image_part
 from firmhand.snapshots import SnapshotError, Snapshots
 from firmhand.suggestions import Suggestions
 
@@ -201,10 +202,10 @@ class Controller:
         self.dir, self.cwd = session_dir, cwd
         self.agent = StreamingClient(session_dir)
         self.agent.log_to_stderr = False
-        self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, cwd)
         resumed = bool(self.agent.start())
+        self.agent.observer = self.observe
         self.fresh = not resumed or not self.agent.items
         self.snaps = Snapshots(session_dir, Path(self.agent.cfg.get("workdir") or cwd))
         self.listeners: list[Callable[[dict[str, Any]], Any]] = []
@@ -344,7 +345,12 @@ class Controller:
                 return {"turn": turn, "status": "cancelled", "text": ""}
             if self.closed or self.busy or self.elsewhere or self.agent.cfg.get("next_question") is not True:
                 return {"turn": turn, "status": "disabled", "text": ""}
-            return self.suggestions.request(turn, self.agent.cfg, history(self.dir))
+            # The journal can include messages removed from the transferred transcript.
+            meta = self.agent.meta
+            if meta.get("stream_transferred") or not meta.get("stream_account"):
+                return self.suggestions.cached(turn)
+            expected = meta["session_id"], meta["stream_account"]
+            return self.suggestions.request(turn, self.agent.cfg, history(self.dir), expected=expected)
 
     def publish_suggestion(self, result: dict[str, Any]) -> None:
         with self.lock:
@@ -495,7 +501,8 @@ class Controller:
         threading.Thread(target=read, name="firmhand-tail", daemon=True).start()
 
     # ---- turns ---------------------------------------------------------------------------------------------------- #
-    def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer") -> str:
+    def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer",
+             *, confirmation: str | None = None) -> str:
         """Start a turn, steer the running one, or defer a separate turn until it finishes.
         Returns "started" or "queued". Raises ControlError when there is nothing to sign a request with."""
         if mode not in ("steer", "queue"):
@@ -506,6 +513,8 @@ class Controller:
         text = text or "(see the image)"
         with self.lock:
             if self.busy:
+                if confirmation is not None:
+                    raise ControlError("The session is already busy. Your message was not sent.")
                 parts = [image_part(data) for _, data in images or []]
                 attachments = [{"name": name, "picture": export.store_image(self.dir / ".state" / "queue", data).name}
                                for name, data in images or []]
@@ -524,6 +533,10 @@ class Controller:
             problem = session.credentials_problem(self.agent.cfg)
             if problem:
                 raise ControlError(problem)
+            try:
+                self.agent.destination.authorize(self.agent, confirmation)
+            except (auth.AuthError, providers.RequestConfigError) as exc:
+                raise ControlError(str(exc)) from None
             self.invalidate_suggestion()
             self.agent.reset_cancel()
             self.stopping = False
@@ -576,7 +589,10 @@ class Controller:
 
     def name(self) -> None:
         """The session's name, from its first exchange, when the person has not given it one."""
-        title = session.auto_title(self.dir)
+        meta = self.agent.meta
+        if meta.get("stream_transferred") or not meta.get("stream_account"):
+            return
+        title = session.auto_title(self.dir, expected=(meta["session_id"], meta["stream_account"]))
         if title:
             self.emit({"type": "title", "title": title})
 
@@ -892,15 +908,22 @@ class Controller:
                                     f"“{last['label']}”; these files are back to their earlier state: {files}.")
         return {"label": last["label"], "files": [{"status": s, "path": p} for s, p in done]}
 
-    def cut_point(self, record: dict[str, Any] | None, text: str, nth: int) -> int | None:
-        """Where the transcript goes back to: before the message's item. None when a context edit took it out."""
-        items, snippet = self.agent.items, text.strip()[:200]
-        found = [i for i, item in enumerate(items) if snippet and snippet in ui.user_item_text(item)]
-        if record is not None:
-            at = int(record.get("items") or 0)
-            if any(at <= i <= at + 2 for i in found):
-                return at
-        return found[min(nth, len(found) - 1)] if found else None
+    def context_prefix(self, record, shown, n):
+        # The journal counts submissions, while each provider also stores notes, tools and results.
+        snippet, occurrence = "", None
+        if n < len(shown):
+            firsts = [(e["text"].strip().splitlines() or [""])[0] for e in shown]
+            occurrence = firsts[:n].count(firsts[n])
+            snippet = shown[n]["text"].strip()[:200]
+
+        def matches(items):
+            return [i for i, item in enumerate(items) if snippet and snippet in ui.user_item_text(item)]
+
+        recorded = int(record.get("items") or 0) if record is not None else None
+        try:
+            return self.agent.context_prefix(matches, recorded, occurrence)
+        except HistoryError as exc:
+            raise ControlError(str(exc)) from None
 
     def rewind_preview(self, n: int) -> dict[str, Any]:
         self.idle()
@@ -932,9 +955,8 @@ class Controller:
         records = self.messages()
         offset = len(shown) - len(records)                 # records line up with the newest messages
         record = records[n - offset] if 0 <= n - offset < len(records) else None
-        firsts = [(e["text"].strip().splitlines() or [""])[0] for e in shown]
         text = shown[n]["text"]
-        cut = self.cut_point(record, text, sum(1 for f in firsts[:n] if f == firsts[n]))
+        prefix = self.context_prefix(record, shown, n) if what != "code" else None
         changes: list[tuple[str, str]] = []
         if record and record.get("commit") and not self.snaps.disabled:
             try:
@@ -942,7 +964,7 @@ class Controller:
             except SnapshotError:
                 changes = []
         code, talk = what in ("code", "both"), what in ("conversation", "both")
-        if talk and cut is None:
+        if talk and prefix is None:
             raise ControlError("A context edit took this message out of the transcript; only the files can go back.")
         if code and not talk and not changes:
             raise ControlError("The files have not changed since this message.")
@@ -957,21 +979,21 @@ class Controller:
                 listing = ", ".join(p for _, p in changes[:20]) + more
             except SnapshotError as exc:
                 raise ControlError(f"The files could not be restored: {exc}") from None
-        if talk and cut is not None:
+        if talk and prefix is not None:
             with self.lock:
-                self.agent.items = self.agent.items[:cut]
-                self.agent.save_transcript()
+                self.agent.save_prefix(*prefix)
                 self.agent.journal("rewind", users=n)
                 self.agent.save_meta()
                 self.mine()
             self.save_messages(records[:max(n - offset, 0)])
-            self.fresh = self.fresh or cut == 0
+            self.fresh = self.fresh or not self.agent.items
             if not code and changes:
                 self.agent.notes.append("[harness] the user rewound the conversation to before one of their messages; "
                                         f"the files kept the changes made after it: {listing}.")
         elif code and changes:
+            first = (text.strip().splitlines() or [""])[0]
             self.agent.notes.append(f"[harness] the user put the files back as they were before their message "
-                                    f"“{firsts[n][:80]}”: {listing}.")
+                                    f"“{first[:80]}”: {listing}.")
         return {"text": text if talk else "", "files": len(changes) if code else 0, "conversation": talk,
                 "overwritten": overwritten}
 
@@ -1005,16 +1027,13 @@ class Controller:
             raise ControlError("There is no such reply to branch from.")
         records = self.messages()
         offset = len(shown) - len(records)                 # records line up with the newest messages
-        items, kept = list(self.agent.items), records[:max(n + 1 - offset, 0)]
-        if n + 1 < len(shown):                             # a reply before the last: cut before the next message
-            nxt = n + 1
-            record = records[nxt - offset] if 0 <= nxt - offset < len(records) else None
-            firsts = [(e["text"].strip().splitlines() or [""])[0] for e in shown]
-            cut = self.cut_point(record, shown[nxt]["text"], sum(1 for f in firsts[:nxt] if f == firsts[nxt]))
-            if cut is None:
-                raise ControlError("A context edit took the next message out of the transcript, so the conversation "
-                                   "cannot be cut after this reply.")
-            items = items[:cut]
+        kept = records[:max(n + 1 - offset, 0)]
+        at = n + 1 - offset
+        record = records[at] if 0 <= at < len(records) else None
+        prefix = self.context_prefix(record, shown, n + 1)
+        if prefix is None:
+            raise ControlError("A context edit took the next message out of the transcript, so the conversation "
+                               "cannot be cut after this reply.")
         d = session.create(self.cwd, interactive=True, project=session.project_path(session.info(self.dir)) is not None)
         for name in ("config.json", "prompt.md", "snapshots.json"):
             if (self.dir / name).exists():
@@ -1035,11 +1054,10 @@ class Controller:
         meta = {**self.agent.meta, "status": "idle", "finish_summary": None}
         session.fork_mlld(meta, self.dir, d)
         session._atomic_write_json(d / ".state" / "meta.json", meta)
-        copy = StreamHost(d)
+        copy = StreamingClient(d)
         copy.log_to_stderr = False
         copy.start()
-        copy.items = items
-        copy.save_transcript()
+        copy.save_prefix(*prefix)
         copy.save_meta()
         title = session.info(self.dir).get("title") or "Untitled"
         session.set_title(d, title if title.endswith("(branch)") else f"{title} (branch)")

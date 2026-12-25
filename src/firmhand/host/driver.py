@@ -137,6 +137,7 @@ class Driver:
         self.link = self.target if self.target and not self.target.plan else None
         self.store = self.target.store if self.target else store
         self.allow_account_change = allow_account_change
+        self.bound_tag = None
         self.next_prompt = None
         self.resume_prompt = None
         self.resume_screen = None
@@ -193,7 +194,7 @@ class Driver:
             self.host.meta["copilot_window"] = sample
             self.show_session(self.host.meta["turn"])
 
-    def account_tag(self, history):
+    def base_tag(self, history):
         # Native forks keep the tape key. Unrelated sessions should not carry a shared account identifier.
         if self.link:
             return agent.sha(f"firmhand:provider:{history.session}:{self.account}".encode())
@@ -230,26 +231,31 @@ class Driver:
                                            on_verified=progress.verified if progress else None)
             if progress:
                 progress.reconstructed()
-            transfer = restored.get("account_tag") != self.account_tag(self.history)
-            if not self.allow_account_change and transfer:
-                reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
-                          "The previous ChatGPT account is unknown")
-                if self.link:
-                    reason = "The provider, endpoint or credential differs from the previous turn"
-                raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
             if restored["turn"] != meta.get("turn"):
                 raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
             cfg = self.host.cfg
             saved = restored.get("rollback")
             plan = self.history.pure(
-                "resume.mld", "resumePlan", selection=restored.get("selection"),
+                "resume.mld", "resumeRoute", selection=restored.get("selection"),
+                destination=dict(base=self.base_tag(self.history), previous=restored.get("account_tag"),
+                                 accounts=self.link.cfg.get("accounts") if self.link else None),
                 current={"model": cfg["model"], "effort": cfg.get("reasoning_effort")},
-                requested=self.target.requested if self.target else None, transfer=transfer,
+                requested=self.target.requested if self.target else None,
                 unfinished=restored["replace_pending"], saved=saved is not None,
             )
+            transfer = plan["transfer"]
+            if not self.allow_account_change and transfer:
+                reason = ("The ChatGPT account has changed" if restored.get("account_tag") else
+                          "The previous ChatGPT account is unknown")
+                if self.link:
+                    reason = "The provider, endpoint, gateway account or credential differs from the previous turn"
+                raise Stop(f"{reason}. Use --allow-account-change to send this context to the active account.")
+            self.bound_tag = plan["account"]
             edit = self.history.validate_edit("resume", plan["edit"])
             if self.target:
                 self.target.restore(self.history, plan)
+                if self.target.route != plan["route"]:
+                    raise Stop("Gateway account changed during resume.")
                 self.apply_model()
             self.history.withheld.update(restored["withheld"])
             recovery = restored.get("recovery")
@@ -455,7 +461,7 @@ class Driver:
         if batch["disposition"] == "refused":
             self.host.trace.note(self.host._req, **entry)
             self.host.log(f"classifier refusal on {self.host.cfg['model']}: stopped")
-            self.history.record_opening(batch, self.host.items, self.account_tag(self.history))
+            self.history.record_opening(batch, self.host.items, self.bound_tag)
             raise Stop("the model's safety classifier declined this turn; nothing from that response was kept or run")
         if self.diagnostic:
             self.host.observe("diagnostic", **batch["events"])
@@ -473,8 +479,30 @@ class Driver:
         if batch["pending"]:
             # A killed launcher cannot run its interrupt handler. Persist usage and identity before any side effects.
             prefix = self.host.items if self.replace_pending else None
-            self.history.record_opening(batch, prefix, self.account_tag(self.history))
+            self.history.record_opening(batch, prefix, self.bound_tag)
             self.host.save_meta()
+
+    def refresh(self, batch, charge):
+        # The callback carries only usage and sanitized journal rows, never the request or provider error.
+        usage, balance = charge["usage"], charge["balance"]
+        previous = batch["usage"]
+        totals = usage["totals"]
+        fields = {*previous["totals"], "cache_keepalives", "cache_keepalive_cost_usd"}
+        if (not set(totals) <= fields or not set(previous["totals"]) <= set(totals)
+                or usage["tokens"] != previous["tokens"] or set(balance) != set(batch["balance"])
+                or balance["cost_usd"] < batch["balance"]["cost_usd"]
+                or totals["model_calls"] != previous["totals"]["model_calls"]
+                or totals["last_context_tokens"] != previous["totals"]["last_context_tokens"]):
+            raise Stop("Invalid cache refresh charge")
+        for key, value in totals.items():
+            if key != "cache_keepalive_cost_usd":
+                totals[key] = int(value)
+        batch.update(usage=usage, balance=balance)
+        self.host.meta.update(totals)
+        self.host.meta.update(balance)
+        for entry in charge["entries"]:
+            self.host.journal(**entry)
+        self.host.save_meta()
 
     def turn_facts(self):
         self.load_transcript_if_edited(when="mid-turn")
@@ -482,7 +510,7 @@ class Driver:
                 "status": status_facts(self.host, bool(self.link and self.link.sdk))}
 
     def accept(self, batch, plan):
-        self.history.finish_turn(batch=batch, plan=plan, account=self.account_tag(self.history), fallback=self.rollback)
+        self.history.finish_turn(batch=batch, plan=plan, account=self.bound_tag, fallback=self.rollback)
         self.host.items.extend(plan["notes"])
         self.apply_edit(plan["edit"], plan["notes"])
         self.host.notes = []
@@ -513,7 +541,8 @@ class Driver:
 
     def settings_inputs(self):
         # The full session config can contain environment overrides and connection details.
-        fields = ("model", "accounts", "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
+        fields = ("model", "accounts", "cache_keepalive_s", "cache_keepalive_max",
+                  "parallel_tool_calls", "prompt_cache_key", "reasoning_effort",
                   "reasoning_summary", "service_tier", "pricing_per_token", "request_max_retries",
                   "stream_max_retries", "retry_budget_s", "stream_idle_timeout_ms", "max_turns", "max_cost_usd")
         model = str(self.host.cfg["model"])
@@ -636,6 +665,8 @@ class Driver:
                 if awaiting_result is None or not workspace_slot(active, next_slot, argument):
                     raise Stop("Unexpected workspace result from agent.mld")
                 item, event = self.history.result(awaiting_result, argument.get("plan"))
+                if "refresh" in argument:
+                    self.refresh(active, argument["refresh"])
                 self.host.items.append(item)
                 self.host.observe(**event)
                 awaiting_result = None
@@ -822,6 +853,11 @@ class Driver:
         status = "error"
         try:
             with conversation(self.host.cfg["mlld_bin"], self.host.h) as self.history:
+                if self.bound_tag is None:
+                    self.bound_tag = self.base_tag(self.history)
+                    if self.link and self.link.route:
+                        self.bound_tag = self.history.pure("gateway.mld", "gatewayTag", base=self.bound_tag,
+                                                          route=self.link.route)
                 if self.link and self.link.sdk and self.host.meta.get("copilot_window"):
                     self.apply_window(self.host.meta["copilot_window"])
                 self.history.withheld.update(self.withheld)
@@ -1475,7 +1511,7 @@ def live_check(store, preset, model, effort, task):
         return rc, run.host.meta, run.host.items, events
 
 
-def auxiliary(config, prompt, text, cancelled=None, *, expected=None):
+def auxiliary(config, prompt, text, cancelled=None, *, expected=None, mail_target=None):
     """One private UI inference. Never open a conversation, workspace, hook, or tape."""
     binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
     if not binary or (cancelled and cancelled.is_set()):
@@ -1496,8 +1532,12 @@ def auxiliary(config, prompt, text, cancelled=None, *, expected=None):
         worker.cancelled = cancelled
         try:
             link.pin()
-            if expected is not None and not link.same_account(expected):
+            if mail_target is not None and not link.same_account(mail_target):
                 raise Stop("Account changed before the mail request.")
+            if expected:
+                from .transfer import matches_auxiliary
+                if not matches_auxiliary(link, expected):
+                    return ""
             worker.account = link.identity
             status, answer = worker.run_driver()
             if status != "done":

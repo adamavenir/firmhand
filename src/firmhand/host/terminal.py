@@ -1257,7 +1257,7 @@ class Terminal(ui.PasteBuffer):
                     and not self.shell and not self.needs_login and not self.closed.is_set())
 
         def ask(prompt, text, cancelled):
-            return auxiliary(cfg, prompt, text, cancelled, expected=target)
+            return auxiliary(cfg, prompt, text, cancelled, mail_target=target)
 
         async def serve():
             try:

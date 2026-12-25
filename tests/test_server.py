@@ -400,7 +400,11 @@ def test_a_model_that_another_api_serves_is_picked_through_the_gateway(tmp_path,
         status, changed = client.request(f"/api/sessions/{sid}/config", {"key": "model", "value": "claude-opus-5-5"})
         assert status == 200 and changed["state"]["model"] == "claude-opus-5-5"
         assert changed["state"]["provider"] == "anthropic"
-        client.request(f"/api/sessions/{sid}/message", {"text": "your turn"})
+        path = f"/api/sessions/{sid}/message"
+        status, challenge = client.request(path, {"text": "your turn"})
+        assert status == 409 and challenge["code"] == "confirm_transfer" and not claude.requests
+        assert claude.url in challenge["error"]
+        assert client.request(path, {"text": "your turn", "confirm_transfer": challenge["challenge"]})[0] == 200
         wait_until(lambda: sum(e["type"] == "idle" for e in seen) == 2, what="the second turn")
     finally:
         gpt.close()
@@ -1036,7 +1040,10 @@ def test_a_model_and_effort_chosen_while_the_model_works_are_set_when_the_turn_e
         idle = next(e for e in seen if e["type"] == "idle")
         assert idle["state"]["model"] == "claude-opus-5-5" and idle["state"]["provider"] == "anthropic"
         assert idle["state"]["reasoning_effort"] == "low" and idle["state"]["pending"] == {}
-        client.request(at + "/message", {"text": "your turn"})
+        status, challenge = client.request(at + "/message", {"text": "your turn"})
+        assert status == 409 and challenge["code"] == "confirm_transfer" and not claude.requests
+        body = {"text": "your turn", "confirm_transfer": challenge["challenge"]}
+        assert client.request(at + "/message", body)[0] == 200
         wait_until(lambda: sum(e["type"] == "idle" for e in seen) == 2, what="the second turn")
     finally:
         gpt.close()
@@ -1571,7 +1578,10 @@ def test_streaming_clients_never_summarize_history(project, overflow, enabled):
         host.items.extend(history)
         host.save_transcript()
         project.events(sid, seen)
-        assert project.request(f"/api/sessions/{sid}/message", {"text": "continue"})[0] == 200
+        path = f"/api/sessions/{sid}/message"
+        status, challenge = project.request(path, {"text": "continue"})
+        assert status == 409 and "no saved account" in challenge["error"] and not srv.requests
+        assert project.request(path, {"text": "continue", "confirm_transfer": challenge["challenge"]})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="model-managed context")
     finally:
         srv.close()
@@ -1583,6 +1593,23 @@ def test_streaming_clients_never_summarize_history(project, overflow, enabled):
     assert not list(host.out_dir.glob("compaction-*.json"))
     assert not any(e["type"].startswith("compaction") for e in seen)
     assert "compaction_usage" not in host.meta
+
+
+def test_stream_chat_rejects_reserved_fields_before_accepting_message(project):
+    srv = FakeChat([{"content": "unexpected"}])
+    try:
+        session.save_setting("provider", "openai-chat")
+        session.save_setting("api_base", srv.url)
+        session.save_setting("request_extra", {"model": "other-account"})
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        path = f"/api/sessions/{sid}"
+        before = project.request(path)[1]["history"]
+        status, result = project.request(path + "/message", {"text": "question"})
+        assert status == 409 and "request_extra" in result["error"] and "other-account" not in str(result)
+        assert project.request(path)[1]["history"] == before and not srv.requests
+    finally:
+        srv.close()
 
 
 def test_stream_display_retries_without_unsupported_options_and_accepts_json(project):
@@ -1665,3 +1692,142 @@ def test_bad_stream_checkpoint_stops_before_next_request(project, monkeypatch, f
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "error"
     finally:
         srv.close()
+
+
+@pytest.mark.parametrize("operation", ["rewind", "branch", "whole"])
+def test_rejected_edit_after_rewind_or_branch_respects_selected_reply(project, monkeypatch, operation):
+    from firmhand.host.stream import StreamingClient
+    from firmhand.runtime import agent, providers
+
+    d = session.create(project.hub.cwd, interactive=True)
+    writer = StreamingClient(d)
+    writer.start()
+    writer.before_submit()
+    first = {"role": "user", "content": "first question"}
+    second = {"role": "user", "content": "later question"}
+    writer.items = [first, say("original answer"), writer.provider.note("status"), second, say("later answer")]
+    writer.journal("user", text="first question")
+    writer.journal("user", text="later question")
+    writer.save_transcript()
+    writer.save_meta()
+    # The accepted copy and the offline edit no longer have the same message offsets.
+    edited = [first, say("edited answer"), second, say("later answer")]
+    agent.write_json(d / "transcript.json", {"items": edited})
+    controller = project.hub.controller(d.name)
+    assert controller.agent.edited_pending
+    if operation == "rewind":
+        controller.rewind(1, "conversation")
+        target = d
+    else:
+        target = controller.branch(1 if operation == "whole" else 0)
+        assert agent.read_json(d / "transcript.json", {})["items"] == edited
+    fresh = StreamingClient(target)
+    fresh.start()
+    sent = []
+
+    def reject_once(host, *args):
+        sent.append(str(host.items))
+        if len(sent) == 1:
+            raise providers.HTTPStatusError(422, "messages[1].content: invalid type")
+        return {"status": "completed", "output": [say("ok")]}
+
+    monkeypatch.setattr(fresh.provider, "send", reject_once)
+    assert fresh.submit("new follow-up") == ("replied", "ok")
+    assert len(sent) == 2 and "edited answer" in sent[0] and "original answer" in sent[1]
+    assert "edited answer" not in sent[1]
+    counts = "5 -> 4" if operation == "whole" else "3 -> 2"
+    assert sent[0].count(f"loaded your edited transcript.json ({counts} items)") == 1
+    for request in sent:
+        assert request.count("new follow-up") == 1
+        assert ("later question" in request) == (operation == "whole")
+        assert ("later answer" in request) == (operation == "whole")
+
+
+def test_stream_transfer_binds_confirmation_and_never_retries_hidden_history(project, monkeypatch):
+    from firmhand.runtime import agent, providers
+
+    session.save_setting("api_base", "https://one.invalid/v1")
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    ctl = project.hub.controller(sid)
+    path = f"/api/sessions/{sid}/message"
+    host = ctl.agent
+    sent = []
+
+    def send(client, *_):
+        sent.append(str(client.items))
+        if len(sent) == 2:
+            raise providers.HTTPStatusError(422, "messages[1].content: invalid type")
+        return {"status": "completed", "output": [say("ok")]}
+
+    monkeypatch.setattr(host.provider, "send", send)
+    assert project.request(path, {"text": "original question"})[0] == 200
+    ctl.worker.join(10)
+    assert len(sent) == 1
+    raw = [{"role": "user", "content": "visible replacement"}]
+    agent.write_json(ctl.dir / "transcript.json", raw)
+    host.cfg["api_base"] = "https://two.invalid/v1"
+    status, first = project.request(path, {"text": "next"})
+    assert status == 409 and first["code"] == "confirm_transfer" and "two.invalid" in first["error"]
+    assert "original question" not in str(first)
+    host.cfg["api_base"] = "https://three.invalid/v1"
+    status, again = project.request(path, {"text": "next", "confirm_transfer": first["challenge"]})
+    assert status == 409 and "three.invalid" in again["error"]
+    agent.write_json(ctl.dir / "transcript.json", {"items": raw})
+    status, last = project.request(path, {"text": "next", "confirm_transfer": again["challenge"]})
+    assert status == 409 and len(sent) == 1 and not ctl.busy
+    assert len(ctl.asked()) == 1
+    assert project.request(path, {"text": "next", "confirm_transfer": last["challenge"]})[0] == 200
+    ctl.worker.join(10)
+    assert len(sent) == 2 and "visible replacement" in sent[1] and "original question" not in sent[1]
+    assert "original question" not in (host.state_dir / "transcript.last_good.json").read_text()
+    assert host.meta["stream_transferred"] is True and host.rollback is None
+    assert project.request(path, {"text": "next", "confirm_transfer": last["challenge"]})[0] == 409
+    assert project.request(path, {"text": "continue"})[0] == 200
+    ctl.worker.join(10)
+    assert len(sent) == 3 and "original question" not in sent[2]
+    host.cfg["next_question"] = True
+    assert ctl.suggest(ctl.suggestion_turn)["status"] == "disabled"
+
+
+def test_account_pin_survives_restart_and_checks_actual_credential_on_refresh(project, monkeypatch):
+    import secrets
+    from firmhand.control import Controller
+    from firmhand.runtime import auth
+    from firmhand.host.transfer import Confirmation
+
+    session.save_setting("api_base", "https://example.invalid/v1")
+    session.save_setting("api_key_env", "TEST_STREAM_ACCOUNT")
+    monkeypatch.setenv("TEST_STREAM_ACCOUNT", secrets.token_hex())
+    session.set_trust(project.hub.cwd, True)
+    ctl = project.hub.create(project.hub.cwd)
+    sent = []
+
+    def send(client, *args):
+        sent.append(client.cfg["model"])
+        return {"status": "completed", "output": [say("ok")]}
+
+    monkeypatch.setattr(ctl.agent.provider, "send", send)
+    ctl.send("first")
+    ctl.worker.join(10)
+    assert len(sent) == 1
+    ctl.closed = True
+    fresh = Controller(ctl.dir, ctl.cwd)
+    try:
+        monkeypatch.setattr(fresh.agent.provider, "send", send)
+        fresh.configure("model", "another-model")
+        fresh.send("same destination")
+        fresh.worker.join(10)
+        assert len(sent) == 2 and sent[-1] == "another-model"
+        monkeypatch.setenv("TEST_STREAM_ACCOUNT", secrets.token_hex())
+        with pytest.raises(auth.NeedLogin, match="changed"):
+            fresh.agent.credentials(force_refresh=True)
+        with pytest.raises(Confirmation) as challenge:
+            fresh.send("changed account")
+        assert len(sent) == 2
+        fresh.send("changed account", confirmation=challenge.value.challenge)
+        fresh.worker.join(10)
+        assert len(sent) == 3
+    finally:
+        fresh.closed = True
+        fresh.agent.close()

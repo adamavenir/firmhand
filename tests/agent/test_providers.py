@@ -212,14 +212,91 @@ def test_chat_provider(launch, tmp_path, monkeypatch):
         assert api.requests[-1]["messages"][2:5] == messages[2:5]
 
 
+@pytest.mark.parametrize("field", ["model", "messages", "tools"])
+def test_chat_reserved_fields_rejected_before_send(launch, tmp_path, monkeypatch, field):
+    with contextlib.closing(fake.FakeChat([{"content": "unexpected"}])) as api:
+        options = {"local": {"request_extra": {field: "private-value"}}}
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="local", model_options=options)
+        with pytest.raises(run.Stop, match="request_extra") as exc:
+            run.main()
+        assert field in str(exc.value) and "private-value" not in str(exc.value)
+        assert not api.requests
+
+
+def test_gateway_resume_pins_saved_route_and_rebinds_once(launch, tmp_path, monkeypatch):
+    _, store = launch
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
+    model = "gw-gemini-test"
+    with contextlib.closing(fake.FakeChat([{"content": f"Reply {i}"} for i in range(4)])) as api:
+        def configure(account):
+            accounts = {"gw-": account, "gw-gemini-": "ignored", "other-": "third"}
+            gateway = dict(api_base=api.url, api_key_env="FIXTURE_KEY", accounts=accounts)
+            (home / "config.json").write_text(json.dumps(dict(gateway=gateway, model="other-gemini-default")))
+
+        configure("first")
+        assert run.main(["--model", model, "-p", "First"]) == 0
+        folder, = (home / "sessions").iterdir()
+        args = ["--resume", folder.name, "-p", "More"]
+        assert run.main(args) == 0  # The checkpoint, not the current default, selects the account.
+        before = fakes.meta(folder), fakes.transcript(folder), history_events(folder)
+        configure("second")
+        with pytest.raises(run.Stop, match="--allow-account-change"):
+            run.main(args)
+        assert len(api.requests) == 2
+        assert before == (fakes.meta(folder), fakes.transcript(folder), history_events(folder))
+        assert run.main([*args, "--allow-account-change", "--model", model]) == 0
+        assert run.main(args) == 0
+        assert [r["model"] for r in api.requests] == ["gw/gemini-test@first"] * 2 + ["gw/gemini-test@second"] * 2
+        assert "Reply 0" in json.dumps(api.requests[2]["messages"])
+        link = run.Connection.select(store, model=model, binary=os.environ["FIRMHAND_MLLD_BIN"])
+        assert link.same_account(link.choose("/model", "gw-gemini-other"))
+        assert not link.same_account(link.choose("/model", "other-gemini-test"))
+
+
+@pytest.mark.parametrize("mapped", [True, False])
+def test_legacy_gateway_requires_one_confirmation(launch, tmp_path, monkeypatch, mapped):
+    server, _ = launch
+    home = tmp_path / ".firmhand"
+    home.mkdir()
+    monkeypatch.setenv("FIXTURE_KEY", secrets.token_urlsafe())
+    gateway = dict(api_base=server.url + "/v1", api_key_env="FIXTURE_KEY")
+    if mapped:
+        gateway["accounts"] = {"gw-": "unlisted-team"}
+    (home / "config.json").write_text(json.dumps(dict(gateway=gateway, model="gw-test")))
+    server.script = [[fakes.say(text)] for text in ("Old", "New", "Same")]
+    accept = run.Driver.accept
+
+    def legacy(self, batch, plan):
+        self.bound_tag = self.base_tag(self.history)
+        return accept(self, batch, plan)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run.Driver, "accept", legacy)
+        assert run.main() == 0
+    folder, = (home / "sessions").iterdir()
+    args = ["--resume", folder.name, "-p", "Continue"]
+    with pytest.raises(run.Stop, match="--allow-account-change"):
+        run.main(args)
+    assert len(server.requests) == 1
+    assert run.main([*args, "--allow-account-change"]) == 0
+    assert run.main(args) == 0
+    expected = "gw/test@unlisted-team" if mapped else "gw-test"
+    assert [r["model"] for r in server.requests] == [expected] * 3
+    assert "unlisted-team" not in json.dumps(history_events(folder))
+
+
 def test_chat_gateway_fallback_without_key(launch, tmp_path, monkeypatch):
     with contextlib.closing(fake.FakeChat([("error", 400, {"error": "stream_options"}), {"content": "OK"}])) as api:
         home = tmp_path / ".firmhand"
         home.mkdir()
         cfg = dict(provider=run.providers.CHAT, api_base=api.url, auth="none", model="local", max_output_tokens=100)
+        cfg["request_extra"] = {"temperature": 0.25, "reasoning": {"effort": "high"}}
         (home / "config.json").write_text(json.dumps(cfg))
         assert run.main() == 0
         first, second = api.requests
+        assert all(first[key] == value for key, value in cfg["request_extra"].items())
         assert first.pop("stream_options") and first == second and first["max_tokens"] == 100
         assert all("authorization" not in h for h in api.headers)
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import contextvars
 import errno
 import getpass
 import hashlib
@@ -95,7 +96,7 @@ USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 # output. A request with more than LONG_CONTEXT_ABOVE input tokens is billed entirely at its "long" rates.
 # Benchmark runs pin flat gpt-6-astra rates instead (integrations/harbor.py). Prices change: pricing_per_token
 # in a session's config.json overrides this table.
-CATALOG = json.loads((RUNTIME_DIR / "catalog.json").read_text(encoding="utf-8"))
+CATALOG = _providers.CATALOG
 LONG_CONTEXT_ABOVE = CATALOG["long_above"]
 PRICING: dict[str, dict[str, Any]] = CATALOG["pricing"]
 
@@ -175,7 +176,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "shell_environment_policy": "Subprocess env filter: inherit (all|core|none), "
                                     "ignore_default_excludes, exclude, include_only, set",
         "send_reasoning": "openai-chat: auto | true | false: send earlier reasoning back where the model expects it",
-        "request_extra": "openai-chat: extra request fields for the service, e.g. {\"reasoning\": {\"effort\": \"high\"}}",
+        "request_extra": "openai-chat: extra fields like temperature; model, messages and tools are reserved",
         "retry_budget_s": "optional cap on accumulated retry waits per model call, excluding request time; "
                           "null = use retry counts and keep waiting for a lost network",
         "request_max_retries": "HTTP request retries (0-100, default 4)",
@@ -636,6 +637,7 @@ class SessionHost:
         self.context_est: int | None = None # the estimated context after an edit, until a request reports usage
         self.structured_notes = False
         self.prompt_facts: dict | None = None
+        self.pending_turn: int | None = None
         self.notes: list[Any] = []          # harness notes queued for the next turn
         self.state_loaded = False           # start() has read the session's transcript and metadata
         self.meta: dict[str, Any] = {
@@ -687,7 +689,7 @@ class SessionHost:
             raise Cancelled()
 
     def journal(self, kind: str, **fields: Any) -> None:
-        rec = {"ts": round(now(), 3), "turn": self.meta["turn"], "kind": kind, **fields}
+        rec = {"ts": round(now(), 3), "turn": self.pending_turn or self.meta["turn"], "kind": kind, **fields}
         with open(self.log_dir / "journal.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
@@ -751,10 +753,8 @@ class SessionHost:
         return added
 
     # ---- classifier refusals ------------------------------------------------------------------------------------- #
-    def handle_refusal(self, resp: dict[str, Any]) -> str | None:
-        """A response that a safety classifier stopped ends the turn: none of it is
-        kept in the transcript or run, and the request is not retried or sent to another model. Returns what the
-        person is told, or None when the response is not a refusal."""
+    @staticmethod
+    def refusal_details(resp: dict[str, Any]) -> Any:
         details = resp.get("refusal")
         output = resp.get("output")
         if details is None and isinstance(output, list):
@@ -763,6 +763,13 @@ class SessionHost:
                         part.get("type") == "refusal" for part in item.get("content") or []):
                     details = {"type": "refusal"}
                     break
+        return details
+
+    def handle_refusal(self, resp: dict[str, Any]) -> str | None:
+        """A response that a safety classifier stopped ends the turn: none of it is
+        kept in the transcript or run, and the request is not retried or sent to another model. Returns what the
+        person is told, or None when the response is not a refusal."""
+        details = self.refusal_details(resp)
         if details is None:
             return None
         category = details.get("category") if isinstance(details, dict) else None
@@ -785,14 +792,15 @@ class SessionHost:
         if good and not self.edited_pending:
             shutil.copyfile(self.h / "transcript.json", self.state_dir / "transcript.last_good.json")
 
-    def load_transcript_if_edited(self, when: str = "before the call", *, merge: Callable | None = None) -> None:
+    def load_transcript_if_edited(self, when: str = "before the call", *, merge: Callable | None = None,
+                                  raw: bytes | None = None) -> None:
         """Adopt an edited transcript.json. Items appended since the file was written (this turn's model output and tool
         results, when the edit happened mid-turn through bash) are kept after the edited items."""
-        p = self.h / "transcript.json"
-        try:
-            raw = p.read_bytes()
-        except FileNotFoundError:
-            return
+        if raw is None:
+            try:
+                raw = (self.h / "transcript.json").read_bytes()
+            except FileNotFoundError:
+                return
         if sha(raw) == self.transcript_sha:
             return
         tail = self.items[self.saved_len:]
@@ -852,8 +860,11 @@ class SessionHost:
         self.meta.update(meta)
         self.edited_pending = bool(self.meta.get("transcript_edit_pending"))
         p = self.h / "transcript.json"
-        if p.exists():
-            raw = p.read_bytes()
+        self.restore_transcript(p.read_bytes() if p.exists() else None)
+        return True
+
+    def restore_transcript(self, raw: bytes | None) -> None:
+        if raw is not None:
             try:
                 self.items = json.loads(raw.decode("utf-8"))["items"]
                 self.transcript_sha = sha(raw)
@@ -862,7 +873,6 @@ class SessionHost:
                 self.items = json.loads(good.read_text(encoding="utf-8"))["items"]
                 self.transcript_sha = ""
             self.saved_len = len(self.items)
-        return True
 
     def out_path(self, k: int) -> Path:
         return self.out_dir / f"t{self.meta['turn']:03d}_c{k}.txt"
@@ -1039,6 +1049,9 @@ class SessionHost:
         cost = f"${self.meta['cost_usd']:.2f}" if self.meta.get("cost_known", True) else "cost unknown"
         self.log(f"finished: {status} after {self.meta['turn']} turns, {cost}")
 
+    def restore_sdk_window(self) -> None:
+        self.provider.apply_window(self)
+
     def prepare(self) -> None:
         self.state_loaded = True
         previous = getattr(self, "provider", None)
@@ -1046,7 +1059,7 @@ class SessionHost:
             previous.close()
         self.provider = _providers.get(self.cfg.get("provider"))
         if self.provider.name == _providers.COPILOT:
-            self.provider.apply_window(self)
+            self.restore_sdk_window()
         self.load_prompt()
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
 
@@ -1290,13 +1303,19 @@ class StreamHost(SessionHost):
         self.observe("transport_fallback", message=message, detail=detail[:2000])
 
     def _send_once(self, token: str | None, kind: str) -> dict[str, Any]:
-        t1 = now()
-        self._req, self._summary = None, ""
-        self._pending_summaries = []
         self._response_started = False
         self._last_transport = "http"
         try:
-            out = self.provider.send(self._summary_request or self, token, kind)
+            return self._receive_once(lambda: self.provider.send(self._summary_request or self, token, kind))
+        except _providers.RequestConfigError as exc:
+            raise ModelError(0, str(exc)) from None
+
+    def _receive_once(self, receive: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        t1 = now()
+        self._req, self._summary = None, ""
+        self._pending_summaries = []
+        try:
+            out = receive()
         except BaseException as exc:
             self._outcome(False, latency_s=round(now() - t1, 3), error_type=type(exc).__name__,
                           status=getattr(exc, "status", None), code=getattr(exc, "code", None),
@@ -1372,24 +1391,35 @@ class StreamHost(SessionHost):
     def sending(self, body: dict[str, Any], key: str, cache_points: list[int] | None = None) -> None:
         """Called by the provider with the request exactly as it is about to go out; `key` names its item list, and
         `cache_points` the items sent with a prompt-cache breakpoint on their last block (Claude)."""
-        self._req = self.trace.request(body, key, self.meta["turn"], cache_points)
+        self._req = self.trace.request(body, key, self.pending_turn or self.meta["turn"], cache_points)
 
     def _outcome(self, ok: bool, **fields: Any) -> None:
         if self._req is not None:
             self.trace.response(self._req, ok, **fields)
 
-    def _rates(self, inp: int) -> dict[str, Any]:
+    def pricing(self) -> dict[str, Any]:
         model = str(self.cfg.get("model"))
-        pr = self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
+        return self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
+
+    def _rates(self, inp: int) -> dict[str, Any]:
+        pr = self.pricing()
         return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
 
-    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
-        u = resp.get("usage") or {}
+    @staticmethod
+    def token_counts(u: dict[str, Any]) -> dict[str, int]:
         inp = int(u.get("input_tokens") or 0)
         cached = int(((u.get("input_tokens_details") or {}).get("cached_tokens")) or 0)
         written = int(((u.get("input_tokens_details") or {}).get("cache_write_tokens")) or 0)
         out = int(u.get("output_tokens") or 0)
         reasoning = int(((u.get("output_tokens_details") or {}).get("reasoning_tokens")) or 0)
+        return dict(input_tokens=inp, cached_tokens=cached, cache_write_tokens=written,
+                    output_tokens=out, reasoning_tokens=reasoning)
+
+    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
+        u = resp.get("usage") or {}
+        counts = self.token_counts(u)
+        inp, cached, written = counts["input_tokens"], counts["cached_tokens"], counts["cache_write_tokens"]
+        out, reasoning = counts["output_tokens"], counts["reasoning_tokens"]
         priced = str(self.cfg.get("model"))
         rate = self._rates(inp)
         m = self.meta
@@ -1478,72 +1508,36 @@ class StreamHost(SessionHost):
         return host
 
     def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
-        interval = self.cfg.get("cache_keepalive_s")
-        if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
-            return None
-        rates = self._rates(self.meta["last_context_tokens"])
-        read = float(rates.get("cached_input") or 0)
-        write = float(rates.get("cache_write", rates.get("input")) or 0)
-        if not 0 < read < write:
-            return None
-        # A refresh is only useful while its cost is less than the write it can save.
-        cap = self.cfg.get("cache_keepalive_max")
-        stop_at = self.meta["cost_usd"] + self._last_cache_tokens * (write - read)
-        budget = self.cfg.get("max_cost_usd")
-        remaining = cap if isinstance(cap, int) else 200
+        return None
 
-        def tick(done: threading.Event, deadline: float) -> None:
-            nonlocal remaining
-            if not self._last_wire or remaining <= 0 or self._cancel.is_set():
-                return
-            age = time.monotonic() - self._cache_t0
-            if age < interval or age >= 300:  # already expired: refreshing would buy another write
-                return
-            after = self.meta["cost_usd"] + self._last_cache_tokens * read
-            if after >= stop_at or (budget and after > float(budget)):
-                return
-            remaining -= 1
-            try:
-                self._refresh_cache(done, deadline)
-            except Exception as exc:  # noqa: BLE001 -- even failure to start the worker must not abandon the process
-                self._last_wire = None
-                self.log(f"prompt cache keep-alive failed ({exc.__class__.__name__})")
-
-        return tick
-
-    def _refresh_cache(self, done: threading.Event, deadline: float) -> None:
+    def _read_cache(self, done: threading.Event, deadline: float, refresh: Callable) -> tuple | None:
         # Only the command's owner updates the session. A stalled request must never delay killing the process.
-        wire, refresh = self._last_wire, self.provider.keepalive
+        wire = self._last_wire
         usage, status = None, None
 
         def send() -> None:
             nonlocal usage, status
             try:
                 token, _ = self.credentials()
-                if token:
-                    usage = refresh(self, token, wire, tracker)
+                if token and not (done.is_set() or self._cancel.is_set() or time.monotonic() >= deadline):
+                    usage = refresh(token, wire, tracker)
             except Exception as exc:  # noqa: BLE001 -- don't log provider error bodies or fail the command
                 status = getattr(exc, "status_code", None)
 
         self._cache_t0 = time.monotonic()
         with _providers._SocketTracker(self) as tracker:
-            worker = threading.Thread(target=send, daemon=True)
+            # The worker needs the same pinned agent modules as the active turn.
+            worker = threading.Thread(target=contextvars.copy_context().run, args=(send,), daemon=True)
             worker.start()
             try:
                 while worker.is_alive():
                     left = deadline - time.monotonic()
                     if left <= 0 or self._cancel.is_set() or done.is_set():
-                        self._last_wire = None
                         return
                     worker.join(min(left, 0.05))
             finally:
                 tracker.abort()
-        if usage is None:
-            self._last_wire = None
-            self._keepalive_off = status in (400, 404, 422)
-            self.journal("cache_keepalive", ok=False, status=status)
-            return
-        self.account({"usage": usage}, keepalive=True)
+        return usage, status
 
     def start(self) -> bool:
         """Load state, config and prompt. Returns whether an earlier run of this session was resumed."""
@@ -1567,6 +1561,10 @@ class StreamHost(SessionHost):
             self.items.append(self.provider.user([{"type": "input_text", "text": text}]))
             self.journal("user", text=text, context_only=True)
             self.save_transcript()
+            self.save_meta()  # A context-only save must not look like an offline edit on restart.
+
+    def before_submit(self) -> None:
+        """Host checks that require the session lock and the latest working transcript."""
 
     def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
                on_cancel: Callable[[], None] | None = None) -> tuple[str, str]:
@@ -1580,6 +1578,7 @@ class StreamHost(SessionHost):
                     self.reset_cancel()
                 self._check_cancel()
                 self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
+                self.before_submit()
                 self.flush_notes()
                 self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
                 self.journal("user", text=text, images=len(images or []))
@@ -1611,7 +1610,6 @@ class StreamHost(SessionHost):
         self.save_meta()
 
     def stage_stream(self):
-        m = self.meta
         self._check_cancel()
         self.load_transcript_if_edited()
         # Older histories and offline edits may still refer to local files. Freeze them before the first send.
@@ -1624,7 +1622,6 @@ class StreamHost(SessionHost):
             self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
             self.journal("user", text=text, queued=True, images=len(images))
             self.observe("delivered", text=text, images=images)
-        m["turn"] += 1
 
     def start_stream(self, progress):
         m = self.meta
@@ -1634,7 +1631,7 @@ class StreamHost(SessionHost):
                 self.append_note(note)
                 self.journal("progress_reminder", count=progress.sent)
                 self.save_transcript()
-        self.observe("model_call", turn=m["turn"])
+        self.observe("model_call", turn=self.pending_turn or m["turn"])
 
     def rejection_facts(self, exc):
         # Provider errors can quote private inputs. The planner receives only fixed diagnostic flags.
@@ -1685,9 +1682,12 @@ class StreamHost(SessionHost):
                                     f"(last request: {m['last_context_tokens']:,} tokens before this turn)")
         return "error", self.failure_text(exc)
 
+    def begin_response(self):
+        self.edited_pending = False      # the API accepted what we sent
+
     def receive_stream(self, resp, checkpoint=None):
         m = self.meta
-        self.edited_pending = False      # the API accepted what we sent
+        self.begin_response()
         if resp.get("_steered"):
             self.steered(list(resp["_steered"]))
         self.account(resp)
@@ -1773,6 +1773,56 @@ class StreamHost(SessionHost):
 
 class Agent(StreamHost):
     """Legacy Python runner. Only this loop can replace history with an automatic summary."""
+
+    def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
+        interval = self.cfg.get("cache_keepalive_s")
+        if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
+            return None
+        rates = self._rates(self.meta["last_context_tokens"])
+        read = float(rates.get("cached_input") or 0)
+        write = float(rates.get("cache_write", rates.get("input")) or 0)
+        if not 0 < read < write:
+            return None
+        # A refresh is only useful while its cost is less than the write it can save.
+        cap = self.cfg.get("cache_keepalive_max")
+        stop_at = self.meta["cost_usd"] + self._last_cache_tokens * (write - read)
+        budget = self.cfg.get("max_cost_usd")
+        remaining = cap if isinstance(cap, int) else 200
+
+        def tick(done: threading.Event, deadline: float) -> None:
+            nonlocal remaining
+            if not self._last_wire or remaining <= 0 or self._cancel.is_set():
+                return
+            age = time.monotonic() - self._cache_t0
+            if age < interval or age >= 300:  # already expired: refreshing would buy another write
+                return
+            after = self.meta["cost_usd"] + self._last_cache_tokens * read
+            if after >= stop_at or (budget and after > float(budget)):
+                return
+            remaining -= 1
+            try:
+                self._refresh_cache(done, deadline)
+            except Exception as exc:  # noqa: BLE001 -- even failure to start the worker must not abandon the process
+                self._last_wire = None
+                self.log(f"prompt cache keep-alive failed ({exc.__class__.__name__})")
+
+        return tick
+
+    def _refresh_cache(self, done: threading.Event, deadline: float) -> None:
+        def read(token, wire, tracker):
+            return self.provider.keepalive(self, token, wire, tracker)
+
+        result = self._read_cache(done, deadline, read)
+        if result is None:
+            self._last_wire = None
+            return
+        usage, status = result
+        if usage is None:
+            self._last_wire = None
+            self._keepalive_off = status in (400, 404, 422)
+            self.journal("cache_keepalive", ok=False, status=status)
+            return
+        self.account({"usage": usage}, keepalive=True)
 
     def _backoff(self, wait: float, reason: str, attempt: int, status: int | None = None, detail: str = "",
                  *, layer: str = "stream", max_retries: int | None = None) -> bool:
@@ -2054,6 +2104,7 @@ class Agent(StreamHost):
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
                 return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
             self.stage_stream()
+            m["turn"] += 1
             if not overflow_compacted:
                 self.compact_context()
             if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):

@@ -85,7 +85,7 @@ else
     mkdir "$tmp/context"
     ( . "$agent/discover.sh" )
 fi
-# Match Connection.identity and Driver.account_tag without placing the key in argv or the live protocol.
+# Match Connection.identity and Driver.base_tag without placing the key in argv or the live protocol.
 quote() { printf '%s' "$1" | sed 's/["\\]/\\&/g'; }
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum); else sum=$(shasum -a 256); fi
@@ -166,6 +166,12 @@ while IFS= read -r frame <&5; do
         cut -c 2- "$tmp/records" > "$tmp/batch"
         tape record --batch - < "$tmp/batch" >/dev/null
         rm "$tmp/records" "$tmp/batch"
+    fi
+    if [ -f "$tmp/journal" ]; then
+        if [ -L "$dir/log" ] || [ -L "$dir/log/journal.jsonl" ]; then echo 'Refusing linked journal' >&2; exit 1; fi
+        mkdir -p "$dir/log"
+        cut -c 2- "$tmp/journal" >> "$dir/log/journal.jsonl"
+        rm "$tmp/journal"
     fi
     for file in session.json config.json task.md transcript.json; do
         if [ -f "$tmp/$file" ]; then mv "$tmp/$file" "$dir/$file"; fi

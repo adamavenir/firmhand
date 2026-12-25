@@ -48,6 +48,7 @@ except ImportError:                    # run as a script (container mode)
     import imagefiles  # noqa: E402
     from calltrace import mark_cache_points  # noqa: E402
 
+CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text(encoding="utf-8"))
 COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
@@ -328,7 +329,8 @@ class Responses:
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         cfg = agent.cfg
-        body = self.body(agent, kind == "chatgpt")
+        build = getattr(agent, "provider_request", None)
+        body = build(kind)[0] if build else self.body(agent, kind == "chatgpt")
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -375,12 +377,26 @@ class Responses:
         return host == "api.openai.com" and bool(re.match(r"gpt-(?:[6-9]|\d{2,})(?:[.\-]|$)", slug))
 
     def send_ws(self, agent: Any, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
-        """One model call over a WebSocket, steerable while it runs. A message the person sends meanwhile goes out as
-        `response.steer`; once accepted, the service ends the response at its current item and continues in a new
-        one that has the message. The responses of such a chain come back as one: their output items in order, with
-        each steered message as a user message where it went in (`_steered` lists them, so the agent takes them out
-        of its inbox), and the last one's status and usage (the earlier ones are counted here). A response that ends
-        in a tool call is not continued by the service: what was steered at it stays in the inbox for the next call."""
+        chain = self.ws_responses(agent, url, headers, body)
+        reader = getattr(agent, "ws_reader", None)
+        if reader is not None:
+            return reader(chain)
+
+        # The legacy runner expects a single combined reply.
+        output: list[dict[str, Any]] = []
+        consumed: list[str] = []
+        for final, accepted in chain:
+            output.extend(final.get("output") or [])
+            if not accepted:
+                return {**final, "output": output, "_steered": consumed}
+            agent.account(final)
+            output.extend(self.user([{"type": "input_text", "text": text}]) for text in accepted)
+            consumed.extend(accepted)
+        raise StreamInterrupted("the WebSocket ended without a reply")
+
+    def ws_responses(self, agent: Any, url: str, headers: dict[str, str], body: dict[str, Any]
+                     ) -> Iterator[tuple[dict[str, Any], list[str]]]:
+        """Pause at each response boundary with the messages accepted for the continuation, if any."""
         ws_mod = _wsclient()
         with _SocketTracker(agent) as tracker:
             agent._last_transport = "websocket"
@@ -409,11 +425,8 @@ class Responses:
                         return True
                     return send_steer(text)
 
-            output: list[dict[str, Any]] = []
-            consumed: list[str] = []
             items: list[tuple[int, dict[str, Any]]] = []
-            last: dict[str, Any] | None = None
-            streaming = True                                  # a response of the chain is under way
+            final = None
             agent._resp = ws
             watch = _StallWatch(tracker, stall_timeout(agent))     # recv_json answers pings without returning
             try:
@@ -424,6 +437,14 @@ class Responses:
                     try:
                         d = ws.recv_json()
                     except (ws_mod.Closed, OSError) as exc:
+                        if final is not None:
+                            # We lost a late steer acknowledgement, not the completed response.
+                            with lock:
+                                state["open"] = False
+                                accepted = state["accepted"]
+                            yield final, accepted
+                            if not accepted:
+                                return
                         if watch.fired:       # like a silent socket: a retry here, not the fallback to HTTP
                             raise StreamInterrupted(f"the WebSocket stalled: {watch.error()}") from None
                         raise StreamInterrupted(f"the WebSocket closed before the response finished ({exc})") from None
@@ -431,7 +452,6 @@ class Responses:
                     if not isinstance(d, dict):
                         continue
                     kind = str(d.get("type") or "")
-                    ended = False
                     if kind == "response.steer.accepted":
                         with lock:
                             if state["pending"]:
@@ -443,16 +463,10 @@ class Responses:
                     else:
                         if kind == "response.created":
                             with lock:
-                                if state["current"] is not None:      # a continuation: it carries what was steered in
-                                    output.extend(self.user([{"type": "input_text", "text": t}])
-                                                  for t in state["accepted"])
-                                    consumed.extend(state["accepted"])
-                                    state["accepted"] = []
                                 state["current"] = (d.get("response") or {}).get("id")
                                 early, state["early"] = state["early"], []
                                 for text in early:
                                     send_steer(text)
-                            items, streaming = [], True
                         agent._on_stream(kind, d)
                         if kind == "response.output_item.done" and isinstance(d.get("item"), dict):
                             items.append((int(d.get("output_index", len(items))), d["item"]))
@@ -460,23 +474,24 @@ class Responses:
                             final = dict(d.get("response") or {})
                             if items:
                                 final["output"] = [it for _, it in sorted(items, key=lambda p: p[0])]
-                            output.extend(final.get("output") or [])
-                            if last is not None:
-                                agent.account(last)               # an earlier response of the chain
-                            last, streaming = final, False
-                            ended = True
                         elif kind == "response.failed":
                             err = (d.get("response") or {}).get("error") or {}
                             raise StreamFailure(err.get("code"), json.dumps({"error": err}))
                         elif kind == "error":
                             raise StreamFailure(d.get("code") or (d.get("error") or {}).get("code"), json.dumps(d))
-                    if not streaming and (ended or kind.startswith("response.steer.")):
+                    if final is not None:
                         with lock:
-                            calls = any(it.get("type") == "function_call" for it in last.get("output") or [])
-                            if calls or not (state["pending"] or state["accepted"]):
-                                state["current"], state["open"] = None, False   # what is left waits in the inbox
-                                break
-                            # else a steer is still to be answered, or its continuation is still to come
+                            # The service does not continue a tool call. Leave its input queued until after results.
+                            calls = any(it.get("type") == "function_call" for it in final.get("output") or [])
+                            if not calls and state["pending"]:
+                                continue
+                            accepted = [] if calls else state["accepted"]
+                            state["current"], state["accepted"], state["open"] = None, [], bool(accepted)
+                        if not accepted:
+                            break
+                        # Never hold the send lock across a host checkpoint. New steers wait for the next ID.
+                        yield final, accepted
+                        items, final = [], None
             finally:
                 watch.stop()
                 with lock:
@@ -484,10 +499,7 @@ class Responses:
                 agent._steer = None
                 agent._resp = None
                 ws.close()
-        result = dict(last or {})
-        result["output"] = output
-        result["_steered"] = consumed
-        return result
+        yield final, []
 
 
 def _wsclient() -> Any:
@@ -869,6 +881,20 @@ def _chat_mark_anthropic_cache(messages: list[dict[str, Any]]) -> list[dict[str,
     return out
 
 
+class RequestConfigError(ValueError):
+    """A local option error, never a provider rejection of edited history."""
+
+
+def validate_chat_extra(extra: Any) -> None:
+    if extra is None:
+        return
+    if not isinstance(extra, dict):
+        raise RequestConfigError("request_extra must be a JSON object.")
+    for key in CATALOG["chat_reserved"]:
+        if key in extra:
+            raise RequestConfigError(f"Remove '{key}' from request_extra; Firmhand sets this field.")
+
+
 class Chat:
     """OpenAI-compatible Chat Completions (OpenRouter, Gemini, DeepSeek, Kimi, Qwen, vLLM, Ollama, ...). The transcript
     is the `messages` list without the system message, which comes from prompt.md."""
@@ -996,6 +1022,8 @@ class Chat:
 
     def body(self, agent: Any) -> dict[str, Any]:
         cfg = agent.cfg
+        extra = cfg.get("request_extra")
+        validate_chat_extra(extra)
         host, raw, slug = _chat_target(cfg.get("api_base"), cfg.get("model"))
         send_reasoning, fill_empty = _chat_sends_reasoning(cfg.get("send_reasoning", "auto"), host, slug, agent.items)
         mistral = host.endswith("mistral.ai") or slug.startswith(_MISTRAL_MODELS)
@@ -1035,7 +1063,7 @@ class Chat:
             key = "max_completion_tokens" if slug.startswith(("o1", "o3", "o4", "gpt-5", "gpt-6")) else "max_tokens"
             body[key] = int(cfg["max_output_tokens"])
         body.update(_chat_effort(cfg.get("reasoning_effort"), host, slug))
-        body.update(cfg.get("request_extra") or {})            # explicit user fields always win
+        body.update(extra or {})
         return body
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
@@ -1048,14 +1076,15 @@ class Chat:
         if "openrouter.ai" in (urllib.parse.urlparse(str(agent.cfg["api_base"])).hostname or "").lower():
             headers["x-session-id"] = str(uuid.UUID(agent.meta["session_id"]))
         url = str(agent.cfg["api_base"]).rstrip("/") + "/chat/completions"
-        body = self.body(agent)
+        build = getattr(agent, "provider_request", None)
+        body = build(kind)[0] if build else self.body(agent)
         agent.sending(body, "messages")
         try:
             out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
         except HTTPStatusError as exc:
             if exc.status == 400 and "stream_options" in exc.body and body.get("stream_options"):
                 agent._no_stream_options = True
-                body = self.body(agent)
+                body = build(kind)[0] if build else self.body(agent)
                 agent.sending(body, "messages")
                 out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
             else:
@@ -1509,21 +1538,27 @@ class Anthropic:
             params["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
         return params
 
+    def post(self, agent: Any, token: str, body: dict[str, Any], **options: Any) -> dict[str, Any]:
+        url = str(agent.cfg.get("api_base") or self.api_base).rstrip("/") + "/v1/messages"
+        headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
+        return agent.provider_post(url, headers, body, **options)
+
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         if not token:
             env = key_env(agent.cfg, self)
             need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
-        params = self.params(agent)
-        points = self.cache_points(agent.request_ends, params["messages"])
+        build = getattr(agent, "provider_request", None)
+        if build:
+            params, points = build(kind)
+        else:
+            params = self.params(agent)
+            points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         started = time.monotonic()  # generation time counts against the cache lifetime
-        post = getattr(agent, "provider_post", None)
-        if post and agent.cfg.get("auth") != "google":
-            url = str(agent.cfg.get("api_base") or self.api_base).rstrip("/") + "/v1/messages"
-            headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
-            data = post(url, headers, dict(wire, stream=True))
+        if getattr(agent, "provider_post", None) and agent.cfg.get("auth") != "google":
+            data = self.post(agent, token, dict(wire, stream=True))
         else:
             data = self._sdk_stream(agent, token, wire)
         if not data.get("stop_reason"):
@@ -1686,13 +1721,26 @@ class Copilot(Chat):
                                   "modes, request_extra and max_output_tokens are not supported.")
         if self.bridge is None:
             self.bridge = copilot.Bridge()
-        body = {"model": cfg["model"], "prompt": agent.prompt, "items": imagefiles.outgoing(agent, self.name),
-                "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
-        agent.sending(body, "items")
+        build = getattr(agent, "provider_request", None)
+        if build:
+            body, _ = build(kind)
+            agent.sending(body, "events")
+            body = {**body, "stream": True}
+        else:
+            body = {"model": cfg["model"], "prompt": agent.prompt, "items": imagefiles.outgoing(agent, self.name),
+                    "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
+            agent.sending(body, "items")
+        if getattr(self, "expected_login", None):
+            body = {**body, "expected_login": self.expected_login}
         agent._last_transport = "copilot-sdk"
         agent._resp = self.bridge
 
+        reasoning = False
+
         def notify(message: dict[str, Any]) -> None:
+            nonlocal reasoning
+            if message.get("event") == "response.reasoning_summary_part.added":
+                reasoning = True
             if message.get("event"):
                 agent._response_started = True
                 agent._on_stream(message["event"], message.get("data") or {})
@@ -1700,7 +1748,14 @@ class Copilot(Chat):
             result = self.bridge.request("call", body, timeout=response_timeout(agent), notify=notify,
                                          check=agent._check_cancel)
             limit = result.get("_provider_context_window")
-            if type(limit) is int and limit > 0 and cfg.get("model") == body["model"]:
+            if build:
+                result = agent.sdk_reply(result)
+                if not result.get("refusal"):
+                    if reasoning:
+                        agent._on_stream("response.reasoning_summary_part.done", {})
+                    agent._on_stream("response.output_item.done", {})
+                    agent._on_stream("response.completed", {})
+            elif type(limit) is int and limit > 0 and cfg.get("model") == body["model"]:
                 agent.meta["copilot_window"] = {"model": body["model"], "limit": limit}
                 self.apply_window(agent)
             return result

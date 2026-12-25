@@ -221,7 +221,9 @@ Use `--provider`, `--model` and `--effort` with the TUI, `--chat` or `-p`. For e
 
 The editable transcript stays in Responses item format. Checkpoints remember the model and effort, not credentials
 or endpoints. Resume with the same connection (repeat `--provider` if it was an override) to restore those choices.
-Changing provider, endpoint or credential on the CLI requires `--allow-account-change` for that resume only.
+Changing provider, endpoint, gateway account or credential requires `--allow-account-change` for that resume only.
+The gateway check uses the first matching account prefix for the selected model, not the whole account map.
+Older gateway checkpoints need confirmation once because their tags did not include the account.
 The new connection uses its own model defaults unless overridden. A saved session cannot redirect credentials.
 
 ## Implementation
@@ -359,6 +361,17 @@ account tag and any redacted replacement and rollback snapshots, then saves befo
 continuation, the callback returns a context delta or replacement and any steering. For a chat follow-up, the
 host sends the context update separately with the next message so it can include edits made while waiting.
 
+For Anthropic tool batches, `keepalive.mld` plans and bills refreshes of a live five-minute cache.
+Terminal and standalone keep the request in the interpreter and run `warm.mld` alongside the tool.
+Streaming hosts keep the request in memory, recheck the account at each timer tick that triggers a read,
+and use the same mlld policy and billing for native HTTP and SDK requests. The workspace never receives
+the request. Only a non-streaming `max_tokens: 0` copy goes back to the original endpoint.
+`cache_keepalive_s` defaults to 240 seconds from request start (0 or null disables it);
+`cache_keepalive_max` caps reads per command. Paid refreshes count toward session usage and `max_cost_usd`,
+not turns or context size. Refreshes stop on expiry, failure, a partial hit or exhausted savings. The tool has
+its own timeout; an in-flight native refresh has a separate one-second timeout. The result checkpoint includes
+refresh costs, and `log/journal.jsonl` gets a `cache_keepalive` entry with no request or response content.
+
 mlld validation warns about conditional state writes here. The bridge handles untrusted data, not trusted assertions.
 
 The launcher prints the session ID on stderr. `firmhand sessions` and `firmhand --sessions` (JSON) read the same
@@ -430,7 +443,18 @@ tests the workspace runner can be a fake, but the loop itself needs the real int
 `edits.mld` merges changes to the working transcript and selects when to capture or retain a rollback buffer.
 The host stores the unedited prefix and completed batch in `.state/transcript.last_good.json`, extending it with
 new submissions until the provider accepts the edit. Rejection after a restart restores those results and messages
-without replaying tools. The rollback buffer is not part of the streaming exchange.
+without replaying tools. On restart, a changed working file goes through the same merger as a live edit,
+including for a bare array of items. Branch and rewind locate the selected message in both copies before
+changing either one. Only matching positions and counts go to the cut planner; the rollback buffer is not
+part of the streaming exchange.
+
+Web, desktop and ACP pin the provider, endpoint, gateway account and sign-in to a session-scoped
+fingerprint. A changed destination (including a replaced API key), or an older conversation without a pin,
+requires confirmation before the next submission. The web composer keeps a cancelled draft; ACP uses
+`session/request_permission` with one-time choices. Approval is bound to the destination and working file,
+checked again under the session lock. Only the current transcript transfers, never the rollback copy.
+Journal-based titles and suggestions cannot follow a transfer, since the journal can contain removed text.
+Switching models on the same account or refreshing a subscription token needs no confirmation.
 
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
@@ -542,8 +566,8 @@ firmhand --resume SESSION -p "Continue."
 Both launchers share the session lock and verified conversation tape. Only the prepared tool results are
 recorded, not a raw workspace run tape or full output log. A pending batch is saved before dispatch. Resume
 reconstructs interrupted calls without running them again. The current provider configuration, not a destination
-saved in history, controls where the next request goes. Changing provider, endpoint or credential requires
-`--allow-account-change` for that invocation. Plain file invocation without `direct.sh` does not create a
+saved in history, controls where the next request goes. Changing provider, endpoint, gateway account or credential
+requires `--allow-account-change` for that invocation. Plain file invocation without `direct.sh` does not create a
 Firmhand session.
 
 The prompt names the session's editable `transcript.json`. Edits replace the saved prefix, keeping the current

@@ -94,6 +94,29 @@ def test_direct_ordered_diagnostics(standalone):
     assert protected == "[withheld: secret]"
 
 
+def test_direct_chat_config_rejected_before_session_creation(standalone, tmp_path):
+    _, invoke = standalone
+    with contextlib.closing(fake.FakeChat([{"content": "unexpected"}])) as api:
+        invoke(api=api, provider="openai-chat", model="local", reject="request_extra",
+               model_options={"local": {"request_extra": {"tools": []}}})
+    assert not list((tmp_path / ".firmhand/sessions").glob("*/transcript.json"))
+
+
+def test_direct_chat_resume_validates_the_saved_model_before_saving(standalone, tmp_path):
+    _, invoke = standalone
+    with contextlib.closing(fake.FakeChat([])) as api:
+        pin_test_provider(api)
+        cfg = dict(api=api, provider="openai-chat")
+        sid = invoke({"content": "First"}, model="saved", **cfg)["session"]
+        folder = tmp_path / ".firmhand/sessions" / sid
+        before = fakes.transcript(folder), fakes.meta(folder)
+        invalid = {"request_extra": {"model": "elsewhere"}}
+        invoke(resume=sid, model="default", model_options={"saved": invalid}, reject="request_extra", **cfg)
+        assert (fakes.transcript(folder), fakes.meta(folder)) == before
+        invoke({"content": "Second"}, resume=sid, model="default", model_options={"default": invalid}, **cfg)
+        assert [body["model"] for body in api.requests] == ["saved", "saved"]
+
+
 def test_direct_validation_and_clipping(standalone):
     server, invoke = standalone
     invoke([fakes.call("mlld", 1, source='output "bad" to "bad.txt"', timeout_s=0),
@@ -258,6 +281,32 @@ def test_standalone_history_and_resume(standalone, tmp_path, capsys):
     assert len(outputs(server)) == 1 and "truncated" in outputs(server)[0]
     assert run.main(["--history", sid]) == 0
     assert json.loads(capsys.readouterr().out) == {"turn": 3, "items": fakes.transcript(folder)}
+
+
+def test_gateway_tags_across_launchers(standalone, tmp_path, monkeypatch):
+    _, invoke = standalone
+    with contextlib.closing(fake.FakeChat([])) as api:
+        pin_test_provider(api)
+        model = "gw-gemini-test"
+        keys = {"OPENAI_API_KEY": secrets.token_urlsafe()}
+        monkeypatch.setenv("FIXTURE_KEY", keys["OPENAI_API_KEY"])
+        cfg = dict(provider="openai-chat", api=api, model=model, keys=keys, auth="api_key")
+        sid = invoke({"content": "First"}, accounts={"gw-": "first"}, **cfg)["session"]
+        home = tmp_path / ".firmhand"
+        gateway = dict(api_base=api.url, api_key_env="FIXTURE_KEY", accounts={"gw-": "first", "alt-": "another"})
+        (home / "config.json").write_text(json.dumps(dict(gateway=gateway, model=model)))
+        api.script.append({"content": "Hosted"})
+        args = ["--resume", sid, "-p", "Continue"]
+        assert run.main(args) == 0
+        before = fakes.meta(home / "sessions" / sid), fakes.transcript(home / "sessions" / sid)
+        move = dict(resume=sid, accounts={"gw-": "second"}, **cfg)
+        invoke(reject="--allow-account-change", **move)
+        assert before == (fakes.meta(home / "sessions" / sid), fakes.transcript(home / "sessions" / sid))
+        invoke({"content": "Moved"}, transfer=True, **move)
+        invoke({"content": "Same"}, **move)
+        with pytest.raises(run.Stop, match="--allow-account-change"):
+            run.main(args)
+        assert [r["model"] for r in api.requests] == ["gw/gemini-test@first"] * 2 + ["gw/gemini-test@second"] * 2
 
 
 def test_standalone_hosted_round_trip(standalone, tmp_path):
@@ -704,3 +753,39 @@ def test_standalone_context_without_git(standalone, tmp_path):
     assert "Only this folder" in actual and "Not a parent" not in actual and "git repository:" not in actual
     assert "firmhand mcp" in actual and "- visible" in actual and "- remote" in actual
     assert "disabled" not in actual and "private" not in actual and not Path("unexpected").exists()
+
+
+def test_direct_refresh(standalone, tmp_path):
+    _, invoke = standalone
+    tool = fake.tool_use("mlld", 1, source='const @delay = for parallel(2, 700ms) @i in [1,2] => @i\nshow "ready"')
+    with contextlib.closing(fake.FakeAnthropic([])) as api:
+        pin_test_provider(api)
+        reply = invoke([tool], [fake.text("Done")], provider="anthropic", api=api, model="claude-opus-4-8",
+                       cache_keepalive_s=0.15, cache_keepalive_max=1)
+        original = api.requests[1]
+        resumed = invoke([fake.text("Resumed")], resume=reply["session"], provider="anthropic", api=api,
+                         model="claude-opus-4-8")
+    assert len(api.keepalives) == 1
+    assert api.keepalives == [dict(api.requests[0], stream=False, max_tokens=0)]
+    assert "ready" in json.dumps(original["messages"][-2])
+    journal = tmp_path / ".firmhand/sessions" / reply["session"] / "log/journal.jsonl"
+    entry = json.loads(journal.read_text())
+    assert entry["turn"] == 1 and entry["hit"] and entry["kind"] == "cache_keepalive"
+    assert "messages" not in entry and "tools" not in entry
+    meta = fakes.meta(tmp_path / ".firmhand/sessions" / reply["session"])
+    assert meta["model_calls"] == 3 and meta["last_context_tokens"] == 1000
+    assert meta["cached_tokens"] == 3 * 850 + 995
+    assert resumed["usage"]["totals"]["cache_keepalives"] == 1
+
+
+def test_direct_refresh_cost_limit(standalone, tmp_path):
+    _, invoke = standalone
+    tool = fake.tool_use("mlld", 1, source='const @delay = for parallel(2, 500ms) @i in [1,2] => @i')
+    with contextlib.closing(fake.FakeAnthropic([])) as api:
+        pin_test_provider(api)
+        reply = invoke([tool], provider="anthropic", api=api, model="claude-opus-5-5",
+                       cache_keepalive_s=0.1, max_cost_usd=0.00182)
+    assert len(api.keepalives) == 1 and len(api.requests) == 1
+    assert reply["status"] == "stopped_max_cost"
+    meta = fakes.meta(tmp_path / ".firmhand/sessions" / reply["session"])
+    assert meta["turn"] == meta["model_calls"] == 1 and meta["cost_usd"] == 0.001839
