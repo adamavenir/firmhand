@@ -612,7 +612,13 @@ class Driver:
         raise Stop("Unexpected host request from agent.mld")
 
     def drive(self, live, checkpoint, *, refresh_at=None):
-        deadline = time.monotonic() + 3600
+        # This guards a silent live driver, not the total lifetime of the conversation.
+        # Tool execution, provider retries and user input have their own time limits.
+        deadline: float
+
+        def resume_wait():
+            nonlocal deadline
+            deadline = time.monotonic() + 3600
 
         def check_timeout(done, _):
             if self.cancelled and self.cancelled.is_set():
@@ -631,7 +637,7 @@ class Driver:
                 raise Stop("Cannot deliver the updated context to agent.mld")
 
         def commit(plan):
-            nonlocal deadline, pending, active, closing
+            nonlocal pending, active, closing
             if not closing:
                 raise Stop("Unexpected turn commit from agent.mld")
             batch, active, closing = active, None, False
@@ -640,8 +646,6 @@ class Driver:
             if transition is not None:
                 route, ack = transition
                 if route == "continue":
-                    if ack.get("steer"):
-                        deadline = time.monotonic() + 3600
                     return ack
                 # A user can still edit the transcript while the prompt is open.
                 pending = batch["entry"]["text"], ack
@@ -688,13 +692,14 @@ class Driver:
             return result
 
         def receive(frame):
-            nonlocal deadline, pending, active, next_slot, legacy
+            nonlocal pending, active, next_slot, legacy
             waiting = pending is not None or legacy is not None
             if frame["type"] == "host:call":
                 if not native or waiting:
                     raise Stop("Unexpected host callback from agent.mld")
                 call_id, name, argument = host_call(frame, req.id)
                 value = service(name, argument)
+                resume_wait()
                 check_timeout(None, None)
                 result = live.request("host:result", requestId=req.id, callId=call_id,
                                       value=value, labels=[".untrusted"]).wait(10)
@@ -709,6 +714,7 @@ class Driver:
                     if not self.expected_ask(ask, question, "Ready", free_text=False):
                         raise Stop("Unexpected host question from agent.mld")
                     result = service(name, value)
+                    resume_wait()
                     check_timeout(None, None)
                     if slot:
                         update(result, slot)
@@ -719,7 +725,7 @@ class Driver:
                     pending = None
                     if ack is not None:
                         update(ack)
-                    deadline = time.monotonic() + 3600
+                    resume_wait()
                 result = live.request("ask:answer", requestId=req.id, askId=ask["askId"], **reply).wait(10)
                 if "error" in result:
                     raise Stop("Cannot deliver input to agent.mld")
@@ -739,9 +745,11 @@ class Driver:
                         or value["phase"] not in ("thinking", "writing")
                         or type(value["chars"]) is not int or value["chars"] < 0):
                     raise Stop("Unexpected response progress from agent.mld")
+                resume_wait()
                 self.host.observe("response_progress", **value)
                 return
             if path == "retry" and active is None:
+                resume_wait()
                 self.host.observe("retry", **value)
                 if not self.host.observer:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
@@ -752,6 +760,7 @@ class Driver:
             active = value
             next_slot = 0
             self.begin(active)
+            resume_wait()
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
@@ -762,6 +771,7 @@ class Driver:
             payload["refresh_at"] = refresh_at
         if self.auxiliary is not None:
             payload["text"] = self.auxiliary
+        resume_wait()
         check_timeout(None, None)
         native = supports_host_modules(live)
         check_timeout(None, None)
