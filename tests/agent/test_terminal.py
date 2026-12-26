@@ -710,3 +710,40 @@ def test_display_summary_fields_only(provider_call):
     ]
     summaries = provider_call("summaries", module="./transcript.mld", output=output)
     assert summaries == ["Public", "Claude", "Chat", "Gateway"]
+
+
+def test_sent_messages_reflow_when_the_terminal_itself_changes_width(monkeypatch):
+    import os
+    from rich.console import Console
+    from firmhand import tui, ui
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+
+    width = 112
+    monkeypatch.delenv("COLUMNS", raising=False)
+    monkeypatch.setattr(os, "get_terminal_size", lambda fd=1: os.terminal_size((width, 80)))
+    log = tui.ScreenLog()
+    console = Console(file=log, force_terminal=True, highlight=False, markup=False)
+    scrollback = tui.LogConsole(console, log)
+    renderer = ui.Renderer(console, live=True)
+    control = tui.LogControl(log)
+    control.create_content(112, 80)
+    question = "Does the session retry the request if the model stops responding while running a long script?"
+    reply = "The recorded script finished successfully and the next request should see the saved output."
+    image = "clipboard-123456789-123456789-123456789-123456789.png"
+    renderer.user(question, [image])
+    renderer.reply(reply)
+    desktop = log._count()
+    for width in (46, 112, 39):
+        # Rich sees the new PTY size before prompt_toolkit asks for the next frame.
+        frame = control.create_content(width, 80)
+        rows = ["".join(text for _, text in frame.get_line(i)) for i in range(frame.line_count)]
+        assert max(map(tui.get_cwidth, rows)) <= width, rows
+        assert (log._count() > desktop) == (width < 112)
+        text = "".join("".join(rows).replace("│", "").split())
+        for item in (question, image, reply):
+            assert "".join(item.split()) in text
+    assert scrollback.console.width == 39
+    renderer.user(question)
+    renderer.reply(reply)
+    assert max(tui.get_cwidth(log.plain(i)) for i in range(log._count())) <= 39
