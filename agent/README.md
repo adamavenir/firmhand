@@ -40,6 +40,18 @@ When starting a new chat in a folder with project instructions or skills, the TU
 those files. The decision is saved under `projects` in `config.json`. Without an explicit yes, headless
 runs omit these files and warn on stderr. This setting controls context, not permission to execute scripts.
 
+`/goal TASK` starts a terminal-only series of up to eight **paid user turns**, including the first.
+Use `/goal --turns N TASK` for 1–50. A turn can involve many model requests and tools; this is not a cost cap.
+If busy, the task waits for the current reply without steering or interrupting scripts. The terminal expands each
+step into a visible, recorded user message. Only use this for work you want continued without another Enter.
+The model can end a reply with `GOAL DONE` or `GOAL BLOCKED` on a line of its own. These are self-reports,
+not verification. Without a marker the terminal continues, stopping after two consecutive replies without scripts.
+
+`/goal` shows progress. `/goal stop` cancels future messages, not work already submitted; Esc interrupts the
+current turn too. A new ordinary message, shell command, interruption or failure ends automatic follow-ups.
+Goals are text-only. Resume and fork retain submitted messages but never restart a goal. No new permissions,
+background service or separate model session are involved.
+
 These TUI commands are local. They never add a prompt or steer a running batch:
 
 - `/quit` (or `/exit`) closes the terminal client. `/resume` opens `/sessions`.

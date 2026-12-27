@@ -1,0 +1,17 @@
+>> Only an explicit terminal command supplies a goal. Replies can stop it, never start or extend it.
+exe @goalStep(objective, sent, limit, answer, quiet) = [
+  let @last = @answer.trim().split("\n").slice(-1)[0].trim()
+  if @sent > 0 [
+    if @last == "GOAL DONE" [ => { stop: "reported complete" } ]
+    if @last == "GOAL BLOCKED" [ => { stop: "waiting for you" } ]
+    if @sent >= @limit [ => { stop: "turn limit reached" } ]
+    if @quiet >= 2 [ => { stop: "two replies without scripts" } ]
+  ]
+  let @verb = @sent == 0 ? "Goal" : "Continue goal"
+  let @request = `${@verb} (${@sent + 1}/${@limit}): ${@objective}`
+  let @scope = "No new approvals. Check prior results before acting; do not repeat completed work."
+  let @end = "End with GOAL DONE on its own line when finished, or GOAL BLOCKED if you need my input."
+  => { text: `${@request}\n${@scope} ${@end} Otherwise keep working.` }
+]
+
+export { @goalStep }

@@ -268,7 +268,8 @@ class Composer(tui.InputArea):
                    "/accounts": "choose a saved account or provider"}
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
-        ("Conversation", {"/context": "view the working transcript",
+        ("Conversation", {"/goal": "[--turns N] TASK · up to 8 paid turns by default · /goal stop",
+                          "/context": "view the working transcript",
                           "/tool": "inspect latest or /tool N · /tool N-M toggles a group",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
@@ -370,7 +371,10 @@ class Composer(tui.InputArea):
                 buf.history.append_string(kept)
         buf.reset()
         self._text_changed()
-        if shell:
+        if command == "/goal":
+            host._goal_command(text[len(command):].strip())
+        elif shell:
+            host._stop_goal("shell input")
             host.start_shell(text)
         elif command in ("/sessions", "/new", "/fork", "/rename"):
             host._navigate(command, *text.split()[1:])
@@ -398,6 +402,7 @@ class Composer(tui.InputArea):
         else:
             host.viewing = False
             host.waiting = False
+            host._stop_goal("new message")
             expanded, images, labels, problems = host.compose(text)
             for problem in problems:
                 host.renderer.notice(clean(problem), "warn")
@@ -456,6 +461,8 @@ class Composer(tui.InputArea):
                 self.menu_closed, self.help = True, False
             elif host.busy:
                 host.interrupt()
+            elif host.goal:
+                host._stop_goal("cancelled")
             elif self.buffer.text:
                 self.clear_input()
 
@@ -545,6 +552,15 @@ class Queued:
     pastes: dict
 
 
+@dataclass
+class Goal:
+    objective: str
+    limit: int
+    sent: int = 0
+    scripts: int = 0
+    quiet: int = 0
+
+
 class Inbox(queue.Queue):
     """The editor can reclaim a steering message only until the launcher takes it."""
 
@@ -597,6 +613,9 @@ class Terminal(ui.PasteBuffer):
         self.renderer = ui.Renderer(self.console, thinking=settings.get("show_thinking"), live=True, theme=theme)
         self.renderer.logc = self.scrollback
         self.messages = Inbox()
+        self.goal = None
+        self.plan_goal = None
+        self._goal_lock = threading.Lock()
         if first is not None:
             # argv is literal prompt text, never an editor command or a shell shortcut.
             self.waiting = False
@@ -705,6 +724,7 @@ class Terminal(ui.PasteBuffer):
                 self.flash("No completed scripts in this group yet.")
 
     def interrupt(self):
+        self._stop_goal("interrupted")
         if not self.stopping:
             self.stopping = True
             os.kill(os.getpid(), signal.SIGINT)
@@ -793,6 +813,83 @@ class Terminal(ui.PasteBuffer):
             note += " · wheel scrolls, drag copies" if value else " · terminal selection, PgUp and PgDn scroll"
         self.renderer.notice(note)
         self.app.invalidate()
+
+    def _stop_goal(self, reason):
+        with self._goal_lock:
+            if self.goal is None:
+                return
+            self.goal = None
+        self.renderer.notice("Goal stopped: " + reason + ".")
+
+    def _goal_command(self, arg):
+        goal = self.goal
+        if arg == "stop" and goal:
+            self._stop_goal("no more automatic messages")
+        elif goal:
+            self.renderer.notice(f"Goal {goal.sent}/{goal.limit} · {clean(goal.objective)} · /goal stop")
+        elif arg in ("", "status", "stop", "help"):
+            self.renderer.notice("No active goal. /goal [--turns N] TASK · 1–50 paid turns, default 8.")
+        elif self.needs_login or self.stopping or self.closed.is_set() or not self.messages.empty():
+            self.renderer.notice("Start a goal after sign-in and pending input.")
+        else:
+            limit = 8
+            if arg.startswith("--"):
+                parts = arg.split(maxsplit=2)
+                if (len(parts) != 3 or parts[0] != "--turns" or not re.fullmatch(r"[1-9][0-9]?", parts[1])
+                        or int(parts[1]) > 50):
+                    self.renderer.notice("Use /goal --turns 1–50 TASK.")
+                    return
+                limit, arg = int(parts[1]), parts[2]
+            objective = self.expand_pastes(arg).strip()
+            if not objective or len(objective) > 4000 or self.images:
+                self.renderer.notice("Use a text goal of 1–4000 characters. Send images separately.")
+                return
+            with self._goal_lock:
+                self.waiting = False
+                self.goal = Goal(objective, limit)
+                self.messages.put(self.goal)
+            self.renderer.notice(f"Goal queued · up to {limit} paid turns · /goal stop")
+
+    def _goal_entry(self, goal, answer):
+        self.waiting = False
+        quiet = goal.quiet + 1 if goal.sent and goal.scripts == len(self.tools) else 0
+        plan = self.plan_goal(objective=goal.objective, limit=goal.limit, sent=goal.sent,
+                              answer=answer if goal.sent else "", quiet=quiet)
+        # Input, including /goal stop, can arrive during planning. Claim the next submission
+        # atomically with the last cancellation check, not before the mlld call.
+        with self._goal_lock:
+            if goal is not self.goal:
+                return None
+            if self.closed.is_set() or self.switch or self.stopping or not self.messages.empty():
+                reason = "pending input"
+            elif plan.get("stop"):
+                reason = plan["stop"]
+            elif goal.sent >= goal.limit or not plan.get("text"):
+                reason = "no continuation"
+            else:
+                goal.sent += 1
+                goal.scripts, goal.quiet = len(self.tools), quiet
+                return Queued(attachments.Message(plan["text"]), "", {}, {}, {})
+            self.goal = None
+        self.renderer.notice("Goal stopped: " + reason + ".")
+        return None
+
+    def _read_entry(self, answer=None):
+        # Only this terminal can arm a goal. A busy start may already have been drained by steering(),
+        # in which case the goal itself is the pending entry. Never use interim or replayed text.
+        with self._goal_lock:
+            entry = self.goal if answer and self.messages.empty() else None
+        if entry is None:
+            entry = self.messages.get()
+        while isinstance(entry, Goal):
+            if entry is self.goal:
+                message = self._goal_entry(entry, answer)
+                if message is not None:
+                    return message
+            self.waiting = self.goal is None
+            self.app.invalidate()
+            entry = self.messages.get()
+        return entry
 
     def _local(self, command, arg):
         self.viewing = False
@@ -1234,19 +1331,20 @@ class Terminal(ui.PasteBuffer):
                 elapsed = tui.duration(time.time() - self.turn_t0)
                 self.renderer.close_turn(Text(f"Worked for {elapsed}", style="dim"))
             else:
+                self._stop_goal("no reply")
                 self.renderer.interrupted()
         self.renderer.tool = None
         self.busy = self.stopping = False
-        self.waiting = True
+        self.waiting = self.goal is None
         self.app.invalidate()
         # If the last tool boundary has passed, a shell result waits for a real submission instead of
         # starting a new model turn. It never becomes an editable draft or crosses into another chat.
         shared = []
-        entry = self.messages.get()
+        entry = self._read_entry(answer)
         while entry is self.BROWSE or isinstance(entry, (tuple, attachments.Message)):
             if isinstance(entry, attachments.Message):
                 shared.append(entry.shared or entry.text)
-                entry = self.messages.get()
+                entry = self._read_entry(answer)
                 continue
             if entry is self.BROWSE:
                 self.selected = 0
@@ -1266,7 +1364,7 @@ class Terminal(ui.PasteBuffer):
             self.loading = False
             self.waiting = True
             self.app.invalidate()
-            entry = self.messages.get()
+            entry = self._read_entry(answer)
         self.waiting = False
         if entry is not None:
             self.turn_t0 = time.time()
@@ -1286,6 +1384,9 @@ class Terminal(ui.PasteBuffer):
                 entry = self.messages.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(entry, Goal):
+                # Keep the request armed until the answer, without redirecting a running tool batch.
+                continue
             if entry is None:
                 self.messages.put(None)
                 break
@@ -1293,6 +1394,7 @@ class Terminal(ui.PasteBuffer):
         return messages
 
     def interrupted(self):
+        self._stop_goal("turn ended without a reply")
         self._wait_stage(cut=True)
         self.renderer.stream_chars = 0
         self.viewing = False

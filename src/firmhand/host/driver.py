@@ -1297,7 +1297,15 @@ def run_session(args, link, binary, screen):
                 link.sdk.close()
         return text
 
+    def plan_goal(**facts):
+        try:
+            with contextlib.closing(History(binary, project())) as planner:
+                return planner.pure("goal.mld", "goalStep", **facts) or {}
+        except (HistoryError, OSError):
+            return {"stop": "could not prepare the next goal message"}
+
     if screen:
+        screen.plan_goal = plan_goal
         screen.export_rows = lambda: export_rows(binary, directory)
         screen.rename = lambda text: rename_session(binary, directory, text)
         screen.change_target = change_target
