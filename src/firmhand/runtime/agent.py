@@ -1700,8 +1700,7 @@ class StreamHost(SessionHost):
         new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
         return new_items, calls, reply
 
-    def empty_stream(self, new_items, empty_replies, retry):
-        self.items.extend(item for item in new_items if item.get("role") == "user")
+    def empty_stream(self, empty_replies, retry):
         self.save_transcript()
         self.save_meta()
         if not retry:
@@ -1713,13 +1712,12 @@ class StreamHost(SessionHost):
                      attempt=empty_replies, max_retries=2, layer="empty")
         self._sleep(RETRY_DELAY_S)
 
-    def accept_stream(self, resp, new_items, reply, progress):
+    def accept_stream(self, resp, new_items, reply, progress, notices):
         if progress is not None:
             progress.observe(reply)
         response_start = len(self.items)
         self.items.extend(new_items)
-        if resp.get("status") == "incomplete":
-            self.notes.append(f"[harness] the model response was cut off: {json.dumps(resp.get('incomplete_details'))}")
+        self.notes.extend(notices)
         if reply:
             self.journal("assistant", text=reply)
         if resp.get("input_transformations"):        # Anthropic: thinking blocks the API dropped (e.g. after edits)
@@ -2132,12 +2130,17 @@ class Agent(StreamHost):
                 # A completed API request can still contain no answer. Retry without adding empty assistant turns
                 # or extra harness notes to the context; the trace and usage keep every attempt.
                 empty_replies += 1
-                error = self.empty_stream(new_items, empty_replies, empty_replies < 3)
+                self.items.extend(item for item in new_items if item.get("role") == "user")
+                error = self.empty_stream(empty_replies, empty_replies < 3)
                 if error:
                     return "error", error
                 continue
             empty_replies = 0
-            response_start = self.accept_stream(resp, new_items, reply, progress)
+            notices = []
+            if resp.get("status") == "incomplete":
+                detail = json.dumps(resp.get("incomplete_details"))
+                notices.append(f"[harness] the model response was cut off: {detail}")
+            response_start = self.accept_stream(resp, new_items, reply, progress, notices)
             for k, call in enumerate(calls, 1):
                 self._check_cancel()
                 name = call.get("name")

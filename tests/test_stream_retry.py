@@ -135,6 +135,45 @@ def test_stream_native_digest_keeps_provider_history_private(client, monkeypatch
     assert text in (client.log_dir / "journal.jsonl").read_text()
 
 
+def test_empty_reply_retries_with_only_user_input_from_private_planner(client):
+    user = {"type": "message", "role": "user", "content": "private follow-up"}
+    thought = {"type": "reasoning", "encrypted_content": "opaque", "summary": []}
+    client.script = [dict(status="completed", output=[thought, user, say("  ")]), "false"]
+    assert client.run_turn() == ("replied", "false")
+    assert client.sends[1] == [user]
+    assert [r["disposition"] for a, r in client.actions if a["op"] == "stream"] == ["empty", "final"]
+    assert "private follow-up" not in str(client.actions) and "opaque" not in str(client.actions)
+    assert "opaque" not in str(fakes.transcript(client.h))
+
+
+def test_stream_cut_notice_and_partial_answer_are_not_empty(client):
+    details = {"reason": "max_output_tokens"}
+    client.script = [dict(status="incomplete", incomplete_details=details, output=[say("0")]), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert not client.waits
+    assert [r["disposition"] for a, r in client.actions if a["op"] == "stream"] == ["commentary", "final"]
+    assert "max_output_tokens" not in str(client.actions)
+    assert client.sends[1][0]["content"][0]["text"] == "0"
+    notice = "[harness] the model response was cut off: " + json.dumps(details)
+    assert client.sends[1][1] == client.provider.note(notice)
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_disposition_mismatch_stops_before_saving_or_billing(client, monkeypatch, empty):
+    apply = stream.StreamTurn.apply
+
+    def corrupt(self, action):
+        if action["op"] in ("accept", "empty"):
+            action = {**action, "op": "accept" if empty else "empty"}
+        return apply(self, action)
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    client.script = [dict(status="completed", output=[] if empty else [say("done")])]
+    with pytest.raises(stream.HistoryError, match="Unexpected stream disposition"):
+        client.run_turn()
+    assert not client.items and not client.meta["model_calls"]
+
+
 def test_stream_bills_refusal_without_copying_output(client, monkeypatch):
     pure = stream.History.pure
 

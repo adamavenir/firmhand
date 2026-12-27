@@ -600,19 +600,20 @@ class StreamTurn:
             return self.failed_attempt(exc)
         self.credentials = None
         self.phase = "received"
-        self.refused = host.refusal_details(self.response) is not None
         receipt = dict(turn=host.pending_turn, billing=self.billing_facts())
-        if self.refused:
+        if host.refusal_details(self.response) is not None:
+            self.disposition = "refused"
             return dict(receipt, refused=True)
-        # Keep the answer and replay fields off the live exchange. Only dispatch facts leave this callback.
+        incomplete = self.response.get("status") == "incomplete"
+        cut = json.dumps(self.response.get("incomplete_details")) if incomplete else None
         with host.private_planner() as planner:
             planner.on_wait = lambda *_: host._check_cancel()
             plan = planner.pure("response.mld", "streamDigest", provider=host.provider.name,
                                 output=self.response.get("output"), stop=self.response.get("stop_reason"),
-                                keep=bool(host.cfg.get("keep_reasoning_items", True)))
+                                keep=bool(host.cfg.get("keep_reasoning_items", True)), cut=cut, steers=self.steers)
         self.items, self.calls, self.text = plan["items"], plan["calls"], plan["answer"]
-        return dict(receipt, calls=self.calls, incomplete=self.response.get("status") == "incomplete",
-                    spoken=bool(self.text.strip()), continuing=bool(self.steers))
+        self.notices, self.disposition = plan["notes"], plan["disposition"]
+        return dict(receipt, calls=self.calls, incomplete=incomplete, disposition=self.disposition)
 
     def billing_facts(self):
         # Only numeric measurements cross this boundary, not provider extensions or refused content.
@@ -705,11 +706,12 @@ class StreamTurn:
             raise HistoryError("Invalid streaming action")
         op = action["op"]
         if self.phase == "received" and op in ("accept", "empty", "refused"):
-            if self.refused != (op == "refused"):
+            expected = "accept" if self.disposition in ("commentary", "continue", "final") else self.disposition
+            if op != expected:
                 raise HistoryError("Unexpected stream disposition")
             self.charge(action)
             host.cache_plan = action.get("cache")
-            if self.refused:
+            if op == "refused":
                 self.failure = "stopped_refusal", host.handle_refusal(self.response)
                 host.save_transcript()
                 host.save_meta()
@@ -720,14 +722,13 @@ class StreamTurn:
                 if (type(count) not in (int, float) or count < 1 or count % 1 != 0
                         or type(action.get("retry")) is not bool):
                     raise HistoryError("Invalid empty stream acknowledgement")
-                error = host.empty_stream(self.items, int(count), action["retry"])
+                host.items.extend(self.items)
+                error = host.empty_stream(int(count), action["retry"])
                 if error:
                     self.failure = "error", error
                 self.phase = "stream"
                 return {"ok": not error}
-            self.start = host.accept_stream(self.response, self.items, self.text, self.progress)
-            for text in self.steers:
-                host.items.append(host.provider.user([{"type": "input_text", "text": text}]))
+            self.start = host.accept_stream(self.response, self.items, self.text, self.progress, self.notices)
             self.index = 0
             return self.after_result()
         if (self.phase == "failed" and op in ("retry", "recover")) or self.phase == op == "resume":

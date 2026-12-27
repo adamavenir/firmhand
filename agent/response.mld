@@ -1,3 +1,4 @@
+import { @notice, @userItem } from "./transcript.mld"
 import { @digest, @tokenUsage, @pick, @messageText } from "./providers/openai.mld"
 import { @assistantEvents, @usageEvent } from "./events.mld"
 import { @account } from "./usage.mld"
@@ -22,7 +23,7 @@ exe @retain(output, keep) = [
 ]
 
 >> Streaming clients keep editable transcripts in the provider format rather than the normalized tape format.
-exe @streamDigest(provider, output, stop, keep) = [
+exe @providerReply(provider, output, stop, keep) = [
   if @provider == "openai-responses" [
     let @result = @digest({ output: @output }, true)
     if @result.refused [ bail "Unexpected refusal during replay planning" ]
@@ -53,11 +54,32 @@ exe @streamDigest(provider, output, stop, keep) = [
   => { items: @items, calls: @calls, answer: @text }
 ]
 
-exe @completion(calls, incomplete, spoken, previous) = [
-  let @unfinished = @calls.length > 0 || @incomplete
-  let @empty = !@unfinished && !@spoken
+exe @replyKind(calls, incomplete, answer) = [
+  if @calls.length || @incomplete [ => @answer.length ? "commentary" : "continue" ]
+  => @answer.trim().length ? "final" : "empty"
+]
+
+>> An empty completion must not add its reasoning to the next request, or discard new user input.
+exe @acceptedItems(output, disposition, keep) = [
+  if @disposition == "empty" [ => @output.filter(@item.role == "user") ]
+  => @retain(@output, @keep)
+]
+
+>> Replay fields and accepted WebSocket input stay with the private planner, not the live exchange.
+exe @streamDigest(provider, output, stop, keep, cut, steers) = [
+  let @result = @providerReply(@provider, @output, @stop, @keep)
+  let @users = for @text in @steers => @userItem(@text, [])
+  let @kind = @replyKind(@result.calls, @cut != null || @users.length > 0, @result.answer)
+  let @items = @acceptedItems(@result.items, @kind, true)
+  let @notes = @cut != null ? [@notice({ kind: "cut", detail: @cut })] : []
+  => { ...@result, items: [...@items, ...@users], notes: @notes, disposition: @kind }
+]
+
+exe @completion(disposition, previous) = [
+  let @empty = @disposition == "empty"
   let @blanks = @empty ? (@previous ?? 0) + 1 : 0
-  => { unfinished: @unfinished, empty: @empty, blanks: @blanks, more: @unfinished || (@empty && @blanks < 3) }
+  let @more = @empty ? @blanks < 3 : @disposition != "final"
+  => { empty: @empty, blanks: @blanks, more: @more }
 ]
 
 >> The host needs ordered call IDs. Keep the dispatch list and the empty-response counter in the loop.
@@ -78,20 +100,10 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
     => { batch: @batch, calls: [], blanks: 0 }
   ]
   let @calls = @response.calls.map(@item.call_id)
-  let @word = @response.answer.trim().length > 0
-  let @plan = @completion(@calls, @reply.status == "incomplete", @word, @previousBlanks)
-  let @empty = @plan.empty
-  >> Literal answers like "0" and "false" are falsy in mlld but still belong in the journal and UI.
-  let @spoken = !@empty && @response.answer.length > 0
-  let @disposition = match [
-    @empty => "empty"
-    !@plan.unfinished => "final"
-    @spoken => "commentary"
-    * => "continue"
-  ]
-  >> An empty completion must not add its reasoning to the next request, or discard new user input.
-  let @output = @response.reply.output
-  let @kept = @empty ? @output.filter(@item.role == "user") : @retain(@output, @cfg.keep_reasoning_items)
+  let @disposition = @replyKind(@calls, @reply.status == "incomplete", @response.answer)
+  let @plan = @completion(@disposition, @previousBlanks)
+  let @spoken = @disposition == "commentary" || @disposition == "final"
+  let @kept = @acceptedItems(@response.reply.output, @disposition, @cfg.keep_reasoning_items)
   let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
   let @comment = @disposition == "commentary" ? @response.answer : null
   let @usage = @usageEvent(@accounting.usage.totals, @accounting.balance)

@@ -68,8 +68,7 @@ exe @streamTurn(cfg, services) = [
       done "failed"
     ]
     let @turns = @prior.turns + 1
-    >> An accepted steer starts another response, even when it interrupted before the first word.
-    let @plan = @completion(@reply.calls, @reply.incomplete || @reply.continuing, @reply.spoken, @prior.blanks)
+    let @plan = @completion(@reply.disposition, @prior.blanks)
     let @action = { op: "empty", ...@charge, count: @plan.blanks, retry: @plan.more }
     let @ack = @plan.empty ? @exchange(@action) : null
     if @plan.empty && !@ack.ok => done "failed"
