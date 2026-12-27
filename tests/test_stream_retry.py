@@ -247,6 +247,30 @@ def test_permanent_error_never_waits(client, failure):
     assert len(client.sends) == 1 and not client.waits
 
 
+@pytest.mark.parametrize("code,status", [(agent.USAGE_LIMIT_CODE, "stopped_usage_limit"),
+                                          ("context_length_exceeded", "context_full")])
+def test_stream_explicit_error_code_survives_empty_body(client, code, status):
+    client.script = [providers.StreamFailure(code, "{}", 1)]
+    assert client.run_turn()[0] == status
+    assert not client.waits and len(client.sends) == 1
+
+
+@pytest.mark.parametrize("code", ["rate_limit_error", "rate_limit_exceeded"])
+def test_stream_rate_limit_classified_by_live_loop(client, code):
+    client.script = [providers.HTTPStatusError(429, json.dumps({"error": {"code": code}})), "done"]
+    assert client.run_turn() == ("replied", "done")
+    facts = client.actions[0][1]["failure"]
+    assert facts["code"] == code and not {"rate", "permanent", "capacity"}.intersection(facts)
+    assert len(client.waits) == 1
+
+
+@pytest.mark.parametrize("code", ["echoed_private_data", ["echoed_private_data"]])
+def test_stream_unknown_code_stays_out_of_live_exchange(client, code):
+    client.script = [providers.HTTPStatusError(503, json.dumps({"error": {"code": code}}), 0), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert "echoed_private_data" not in str(client.actions)
+
+
 def test_combined_wait_budget_respects_retry_after(client):
     client.cfg.update(request_max_retries=1, retry_budget_s=3)
     client.script = [providers.HTTPStatusError(503, "busy", 1), providers.HTTPStatusError(429, "limited", 3)]

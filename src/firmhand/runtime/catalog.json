@@ -533,6 +533,21 @@
       "google-vertex-anthropic"
     ]
   ],
+  "provider_codes": {
+    "permanent": [
+      "subscription_sharing_usage_limit_exceeded", "subscription_sharing_user_not_eligible",
+      "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported",
+      "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
+      "chatpass_v2_invalid_authorization_context", "insufficient_quota", "quota_exceeded", "usage_limit_reached",
+      "billing_hard_limit_reached", "invalid_api_key", "authentication_error", "permission_error",
+      "invalid_request_error", "context_length_exceeded", "model_not_found", "content_policy_violation"
+    ],
+    "other": [
+      "validation_error", "server_error", "overloaded_error", "server_overloaded", "policy_capacity_unavailable",
+      "invalid_image", "invalid_image_url", "invalid_prompt", "invalid_value", "rate_limit_exceeded",
+      "rate_limit_error", "bad_request", "unsupported_parameter", "invalid_tool_arguments"
+    ]
+  },
   "chat_reserved": ["model", "messages", "tools"],
   "defaults": {
     "model": "gpt-6-astra",

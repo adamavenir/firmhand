@@ -1,3 +1,21 @@
+import { @catalog } from "./catalog.mld"
+
+>> A gateway may echo private text even in a short code. Only fixed protocol names can leave the adapter.
+exe @providerCode(code) = [
+  let @codes = @catalog.provider_codes
+  let @permanent = @codes.permanent.includes(@code)
+  let @known = @permanent || @codes.other.includes(@code)
+  let @status = match @code [
+    "subscription_sharing_usage_limit_exceeded" => "usage_limit"
+    "context_length_exceeded" => "context_full"
+    "rate_limit_exceeded" => "rate_limit"
+    "rate_limit_error" => "rate_limit"
+    * => "failed"
+  ]
+  let @capacity = @code == "server_overloaded" || @code == "policy_capacity_unavailable"
+  => { code: @known ? @code : null, status: @status, permanent: @permanent, capacity: @capacity }
+]
+
 >> HTTP dates use IMF-fixdate rather than the RFC 3339 format accepted by parseTime.
 exe @retryAfter(raw, clock) = [
   if !@raw.isString() [ => null ]
@@ -63,4 +81,4 @@ exe @delayPlan(failure, previous, clock, limit, budget, deadline) = [
   => { state: @counters, event: @event }
 ]
 
-export { @retryAfter, @transportFailure, @retryPlan, @delayPlan }
+export { @providerCode, @retryAfter, @transportFailure, @retryPlan, @delayPlan }

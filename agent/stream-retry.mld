@@ -1,5 +1,5 @@
 import { @recoveryNotes } from "./transcript.mld"
-import { @delayPlan } from "./retry.mld"
+import { @delayPlan, @providerCode } from "./retry.mld"
 
 >> Request retries reuse the open authentication batch. A reconnect, refresh or new stream starts a new one.
 exe @streamLayer(cfg, failure, counters) = [
@@ -7,7 +7,7 @@ exe @streamLayer(cfg, failure, counters) = [
   let @http = @failure.http
   let @advised = @failure.after != null
   if @kind == "http" && @http == 401 && @failure.refreshable && !@counters.refreshed [ => "refresh" ]
-  if @failure.permanent || @failure.overflow [ => null ]
+  if @kind == "model" || @failure.permanent || @failure.overflow [ => null ]
   let @requests = @counters.request.count ?? 0
   let @available = @requests < @cfg.request_max_retries
   if @kind == "http" [
@@ -86,10 +86,10 @@ exe @recovery(failure, serial) = [
   => { ...@stop, repairs: @repairs, notes: @recoveryNotes(@http), status: @status }
 ]
 
-exe @recover(result, exchange) = [
-  let @action = @recovery(@result.failure, @result.serial)
+exe @recover(failure, serial, exchange) = [
+  let @action = @recovery(@failure, @serial)
   let @ack = @exchange(@action)
-  if @ack.serial != @result.serial => bail "Unexpected streaming recovery acknowledgement"
+  if @ack.serial != @serial => bail "Unexpected streaming recovery acknowledgement"
   if !@ack.failed && !@action.repairs.includes(@ack.repaired) => bail "Unexpected streaming repair"
   => @ack
 ]
@@ -99,12 +99,19 @@ exe @requestStream(cfg, exchange) = [
     let @prior = @input ?? { state: {}, action: { op: "stream" } }
     let @result = @exchange(@prior.action)
     if !@result.failure => done @result
-    let @plan = @streamRetry(@cfg, @result.failure, @prior.state)
+    let @facts = @result.failure
+    let @category = @providerCode(@facts.code)
+    let @failure = {
+      ...@facts, permanent: @category.permanent, capacity: @category.capacity, rate: @category.status == "rate_limit",
+      usage: @facts.usage || @category.status == "usage_limit",
+      overflow: @facts.overflow || @category.status == "context_full"
+    }
+    let @plan = @streamRetry(@cfg, @failure, @prior.state)
     if @plan [
       let @next = { op: "retry", serial: @result.serial, ...@plan.action }
       continue { state: @plan.state, action: @next }
     ]
-    let @ack = @recover(@result, @exchange)
+    let @ack = @recover(@failure, @result.serial, @exchange)
     if @ack.failed => done @ack
     >> The repaired request still belongs to this turn, including its retry and refresh budgets.
     continue { state: @prior.state, action: { op: "resume", serial: @result.serial } }

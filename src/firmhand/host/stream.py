@@ -481,13 +481,13 @@ class StreamTurn:
             status = exc.status if http else (429 if exc.code == agent.USAGE_LIMIT_CODE else 200)
             self.status = status
             self.error = agent.ModelError(status, exc.body)
-            code = self.error.code if http else exc.code
+            code = self.error.code if http else exc.code or self.error.code
             self.reason = f"HTTP {status}" if http else f"the stream failed ({code})"
             self.detail = agent.error_detail(exc.body)
+            codes = providers.CATALOG["provider_codes"]
+            known = isinstance(code, str) and any(code in group for group in codes.values())
             facts.update(kind="http" if http else "provider", http=status, after=exc.retry_after,
-                         permanent=code in agent.NON_RETRYABLE_CODES,
-                         rate=code in ("rate_limit_error", "rate_limit_exceeded"),
-                         capacity=code in ("server_overloaded", "policy_capacity_unavailable"),
+                         code=code if known else None,
                          refreshable=bool(self.credentials and self.credentials[1] in ("chatgpt", "google")))
         elif isinstance(exc, auth.AuthError):
             self.reason = f"sign-in refresh: {exc}"
@@ -498,7 +498,7 @@ class StreamTurn:
             self.reason = "the response could not be read"
             facts.update(kind="unreadable")
         elif isinstance(exc, agent.ModelError):
-            facts.update(kind="model", permanent=True)
+            facts.update(kind="model")
         else:
             if not isinstance(exc, providers.StreamInterrupted):
                 if not agent.network_error(exc):

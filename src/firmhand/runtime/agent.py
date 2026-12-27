@@ -79,16 +79,6 @@ RUNTIME_DIR = Path(__file__).resolve().parent
 RETRY_DELAY_S = 0.2
 CONNECTION_RETRY_DELAY_S = 5.0
 NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, OSError)
-# Error codes that retrying cannot fix (Sign in with ChatGPT errors-and-recovery, plus API quota exhaustion).
-NON_RETRYABLE_CODES = {
-    "subscription_sharing_usage_limit_exceeded", "subscription_sharing_user_not_eligible",
-    "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported",
-    "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
-    "chatpass_v2_invalid_authorization_context", "insufficient_quota",
-    "quota_exceeded", "usage_limit_reached", "billing_hard_limit_reached", "invalid_api_key",
-    "authentication_error", "permission_error", "invalid_request_error", "context_length_exceeded",
-    "model_not_found", "content_policy_violation",
-}
 USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 
 # USD per token, the prices the model sees in its status line; unknown models show no cost rather than a wrong one.
@@ -97,6 +87,7 @@ USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 # Benchmark runs pin flat gpt-6-astra rates instead (integrations/harbor.py). Prices change: pricing_per_token
 # in a session's config.json overrides this table.
 CATALOG = _providers.CATALOG
+NON_RETRYABLE_CODES = set(CATALOG["provider_codes"]["permanent"])
 LONG_CONTEXT_ABOVE = CATALOG["long_above"]
 PRICING: dict[str, dict[str, Any]] = CATALOG["pricing"]
 
