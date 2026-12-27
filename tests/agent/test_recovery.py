@@ -561,3 +561,66 @@ def test_refresh_reuses_concurrent_login_rotation(launch, monkeypatch):
     assert run.main() == 0
     assert store.access_token.call_count == 2
     store.access_token.assert_called_with()
+
+
+@pytest.mark.parametrize("fails_again", [False, True])
+def test_unexplained_chatgpt_400_retry_only_pending_request(launch, tmp_path, monkeypatch, capsys, fails_again):
+    server, store = launch
+    original = fakes.send_sse
+    execute = Mock(return_value="already recorded")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    private = "gateway quoted user input here"
+
+    def send(handler, events):
+        if len(server.requests) == 2 or fails_again and len(server.requests) > 2:
+            return fakes.send_json(handler, 400, {"error": {"message": private}}, {"Retry-After": "0"})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+    assert run.main() == int(fails_again)
+    execute.assert_called_once()
+    assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
+    assert store.access_token.call_count == 1
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["model_calls"] == meta["turn"] == (1 if fails_again else 2)
+    assert meta["tool_calls"] == 1
+    assert ("HTTP 400" if fails_again else "Recovered.") in meta["finish_summary"]
+    rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
+    retry, = (row for row in rows if row["kind"] == "provider_retry")
+    assert retry["http"] == 400 and retry["attempt"] == retry["max_retries"] == 1
+    assert retry["reason"] == "unclassified HTTP 400" and retry["wait_s"] == 0
+    assert private not in "".join(capsys.readouterr())
+    assert all(private.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("error, settings", [
+    ({"code": "invalid_request_error"}, {}), ({"code": "context_length_exceeded"}, {}),
+    ({"message": "Unsupported reasoning_effort"}, {}), ({"code": "invalid_image_url"}, {}),
+    ("opaque_rejection_code", {}), ({"type": "unknown_failure_type"}, {}),
+    ({}, {"request_max_retries": 0}), ({}, {"retry_budget_s": 0.05}),
+])
+def test_bad_request_no_blind_retry(launch, tmp_path, monkeypatch, error, settings):
+    server, store = launch
+    config = tmp_path / ".firmhand" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps(settings))
+    reject_request(server, monkeypatch, 1, 400, error)
+    assert run.main() == 1
+    assert len(server.requests) == store.access_token.call_count == 1
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_chatgpt_400_refuses_structured_detail_or_spent_retry(launch, monkeypatch, mixed):
+    server, store = launch
+
+    def send(handler, events):
+        first = mixed and len(server.requests) == 1
+        payload = {} if mixed else {"detail": [{"type": "invalid_argument"}]}
+        return fakes.send_json(handler, 503 if first else 400, payload, {"Retry-After": "0"})
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    assert run.main() == 1
+    assert len(server.requests) == (2 if mixed else 1)
+    assert store.access_token.call_count == 1

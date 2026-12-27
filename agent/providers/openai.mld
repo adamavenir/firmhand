@@ -287,7 +287,22 @@ exe @complete(cfg, items) = [
   if !@sent.ok [ => @transportFailure(@sent.error) ]
   let @r = @sent.value
   if @r.status == 400 && @expired(@r.body) [ => { status: "login_rejected", http: 400 } ]
-  if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
+  if !@r.ok [
+    let @after = @retryAfter(@r.headers["retry-after"], @end)
+    let @failureInfo = @failure(@r.body, @r.status, @after)
+    >> Only the subscription endpoint. A changed transcript or image repair still takes precedence in the loop.
+    if @r.status == 400 && !@failureInfo.code && @failureInfo.repair.edit && !@failureInfo.repair.images [
+      let @error = @r.body.isObject() ? (@r.body.error ?? @r.body) : @r.body
+      let @outer = @r.body.isObject() && (@r.body.code || @r.body.type)
+      let @inner = @error.isObject() && (@error.code || @error.type)
+      let @named = @error.isString() && @error.trim().match(/^[a-zA-Z0-9_.-]+$/)
+      let @detail = @r.body.isObject() ? @r.body.detail : null
+      if !@outer && !@inner && !@named && !@detail.isObject() && !@detail.isArray() [
+        => { ...@failureInfo, layer: "request", after: @after }
+      ]
+    ]
+    => @failureInfo
+  ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @reply = @r.reply ?? @assemble(@r.body, @cfg.diagnostic)
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }

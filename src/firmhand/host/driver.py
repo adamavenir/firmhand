@@ -742,6 +742,10 @@ class Driver:
                 self.host.observe("response_progress", **value)
                 return
             if path == "retry" and active is None:
+                # Persist the fixed planner message, never the response body or request content.
+                self.host.journal("provider_retry", http=value.get("status"), reason=value["reason"],
+                                  layer=value["layer"], attempt=value["attempt"], max_retries=value["max_retries"],
+                                  wait_s=value["wait_s"])
                 self.host.observe("retry", **value)
                 if not self.host.observer:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")

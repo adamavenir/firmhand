@@ -415,6 +415,12 @@ Image validation failures can replace image parts with rejection markers in work
 references remain on tape. Repairs retry only a changed request and keep raw
 provider errors out of the session. A successful retry checkpoints the repaired context.
 
+After checking for login and context repairs, the hosted ChatGPT client can retry an unclassified HTTP 400
+once if it carries no explicit error code or type. It uses the existing request count and wait budget, honors
+`Retry-After`, and retries only the pending request, not a completed tool. A second rejection stops. The host
+records `provider_retry` in the local journal with the fixed reason, status, layer, attempt and wait, not the
+provider's raw error text (which may quote private input).
+
 Transient network and 5xx failures allow `request_max_retries` (default 4); HTTP 408/409, temporary rate limits
 and explicit transient stream errors allow `stream_max_retries` (default 5). These counters apply to one model
 request. An unclassified 429 needs `Retry-After` to qualify.
