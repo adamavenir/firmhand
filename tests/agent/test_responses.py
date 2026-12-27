@@ -312,3 +312,69 @@ def test_native_tool_needs_complete_envelope_and_item(provider_call):
     assert provider_call("assemble", body=response) == response
     event = {"type": "response.incomplete", "response": response}
     assert provider_call("assemble", body=f"data: {json.dumps(event)}\n\n") == {"status": "interrupted"}
+
+
+def test_subscription_failure_envelopes(provider_call):
+    code = "subscription_sharing_usage_unavailable"
+    error = {"code": code, "message": "private diagnostic", "retry_after_ms": 750}
+    for frame in [
+        {"type": "response.failed", "response": {"error": error}},
+        {"type": "response.failed", "error": error},
+        {"type": "response.failed", "code": code, "retry_after_ms": 750,
+         "response": {"error": {"message": "invalid image in private diagnostic"}}},
+        {"type": "error", **error},
+        {"type": "error", "error": error},
+        {"type": "error", "code": code, "error": {"message": "private diagnostic", "retry_after_ms": 750}},
+    ]:
+        result = provider_call("assemble", body=f"data: {json.dumps(frame)}\n\n")
+        assert result == {"status": "failed", "category": "provider", "code": code, "layer": "stream", "after": 0.75}
+    result = provider_call("assemble", body={"status": "failed", "error": error})
+    assert result["code"] == code and result["layer"] == "stream"
+    assert "private diagnostic" not in json.dumps(result)
+
+
+def test_stream_retry_advice_cannot_override_permanent_codes_or_shorten_delays(provider_call):
+    for code, delay, header, expected in [
+        ("subscription_sharing_usage_unavailable", 500, 2, 2),
+        ("subscription_sharing_usage_unavailable", 500, 0, 0.5),
+        ("subscription_sharing_usage_unavailable", None, 0, 0),
+        ("subscription_sharing_usage_unavailable", 0, None, 0),
+        ("server_overloaded", None, 2, 2),
+        ("policy_capacity_unavailable", None, None, None),
+        ("subscription_sharing_usage_limit_exceeded", 0, 2, None),
+        ("misalignment_policy_violation", None, 0, None),
+        ("private_code", 0, 0, None),
+    ]:
+        error = {"code": code, "retry_after_ms": delay}
+        frame = {"type": "response.failed", "response": {"error": error}}
+        for body in (frame["response"], f"data: {json.dumps(frame)}\n\n"):
+            result = provider_call("assemble", body=body, advice=header)
+            if expected is None:
+                assert "layer" not in result
+            else:
+                assert result["layer"] == "stream" and result["after"] == expected
+
+
+def test_subscription_retry_respects_stream_limits_and_budget(provider_call):
+    error = {"code": "subscription_sharing_usage_unavailable", "retry_after_ms": 750}
+    failure = provider_call("assemble", body={"status": "failed", "error": error})
+
+    def plan(limit, budget):
+        return provider_call("retryPlan", module="./retry.mld", failure=failure, previous={},
+                             cfg={"stream_max_retries": limit, "retry_budget_s": budget},
+                             clock={"seconds": 0, "nanos": 0})
+
+    assert plan(0, 1) is None
+    assert plan(1, 0.5) is None
+    retry = plan(1, 0.75)["event"]
+    assert retry["reason"] == "subscription usage check failed" and retry["wait_s"] == 0.75
+
+
+def test_nested_failure_wins_over_outer_retry_code(provider_call):
+    for code in ["subscription_sharing_usage_limit_exceeded", "bio_policy", "image_content_policy_violation",
+                 "data_residency_mismatch", "invalid_image_format", "image_too_large", "private_code"]:
+        error = {"code": code, "message": "private diagnostic", "retry_after_ms": 0}
+        frame = {"type": "error", "code": "server_error", "error": error}
+        result = provider_call("assemble", body=f"data: {json.dumps(frame)}\n\n")
+        assert result.get("code") == (None if code == "private_code" else code)
+        assert "layer" not in result and "private" not in json.dumps(result)

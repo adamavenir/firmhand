@@ -52,10 +52,11 @@ exe @delayPlan(failure, previous, clock, limit, budget, deadline) = [
   if (@deadline != null && @total >= @deadline) || (@budget != null && @total > @budget) [ => null ]
   let @next = { count: @count, delay: @count > 32 ? @base : @base * 2 }
   let @counters = { ...@previous, [@layer]: @next, waited: @total }
+  let @checkingUsage = @failure.code == "subscription_sharing_usage_unavailable"
   let @reason = match @failure.status [
     "network" => "network error"
     "rate_limit" => "rate limit"
-    * => "temporary provider failure"
+    * => @checkingUsage ? "subscription usage check failed" : "temporary provider failure"
   ]
   let @event = {
     layer: @layer, attempt: @count, max_retries: @limit, wait_s: @wait, status: @failure.http, reason: @reason

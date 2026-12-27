@@ -15,8 +15,12 @@ const @permanent = [
   "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
   "chatpass_v2_invalid_authorization_context", "insufficient_quota", "quota_exceeded", "usage_limit_reached",
   "billing_hard_limit_reached", "invalid_api_key", "authentication_error", "permission_error",
-  "invalid_request_error", "context_length_exceeded", "model_not_found", "content_policy_violation"
+  "invalid_request_error", "context_length_exceeded", "model_not_found", "content_policy_violation",
+  "data_residency_mismatch", "bio_policy", "misalignment_policy_violation", "image_content_policy_violation"
 ]
+
+>> A temporary usage check failure can arrive after HTTP 200. Exhaustion is a separate, terminal code.
+const @transient = ["server_error", "overloaded_error", "subscription_sharing_usage_unavailable"]
 
 >> Classify only provider diagnostics, not a quoted request or arbitrary fields from a failed stream.
 exe @rejection(http, code, error) = [
@@ -51,10 +55,12 @@ exe @expired(body) = [
   => @codes.includes(@code)
 ]
 
-exe @failure(body, http, advice) = [
-  let @error = @body.isObject() ? (@body.error ?? @body) : @body
+exe @failure(body, http, advice, source = null) = [
+  >> A stream can put the code or retry hint on the event and the message under response.error.
+  let @envelope = @source && @source != "JSON" && @body.response.isObject() ? @body.response : @body
+  let @error = @envelope.isObject() ? (@envelope.error ?? @body.error ?? @envelope) : @envelope
   let @fields = @error.isObject() ? @error : {}
-  let @code = @error.isString() ? @error : (@fields.code ?? @fields.type)
+  let @code = @error.isString() ? @error : (@fields.code ?? @fields.type ?? @envelope.code ?? @body.code)
   let @reason = match @code [
     "subscription_sharing_usage_limit_exceeded" => "usage_limit"
     "context_length_exceeded" => "context_full"
@@ -64,28 +70,38 @@ exe @failure(body, http, advice) = [
   ]
   >> Only fixed protocol codes are safe: even a short, identifier-shaped string can contain private data.
   let @known = [
-    ...@permanent, "validation_error", "server_error", "overloaded_error", "server_overloaded",
-    "policy_capacity_unavailable", "invalid_image", "invalid_image_url", "invalid_prompt", "invalid_value",
+    ...@permanent, ...@transient, "validation_error", "server_overloaded", "policy_capacity_unavailable",
+    "invalid_value", "invalid_prompt", "invalid_encrypted_content", "vector_store_timeout",
+    "invalid_image", "invalid_image_url",
+    "invalid_image_format", "invalid_base64_image", "image_too_large", "image_too_small", "image_parse_error",
+    "invalid_image_mode", "image_file_too_large", "unsupported_image_media_type", "empty_image_file",
+    "failed_to_download_image", "image_file_not_found",
     "rate_limit_exceeded", "rate_limit_error", "bad_request", "unsupported_parameter", "invalid_tool_arguments"
   ]
   let @codeName = @known.includes(@code) ? @code : null
-  let @failed = { status: @reason, "http"?: @http, "code"?: @codeName, category: @http ? "http" : "provider" }
-  if @reason == "failed" [
+  let @unknown = @source && !@codeName ? { source: @source, has_code: @code && @code != @source ? true : false } : {}
+  let @failed = {
+    status: @reason, "http"?: @http, "code"?: @codeName, category: @http ? "http" : "provider", ...@unknown
+  }
+  if @reason == "failed" && !@transient.includes(@code) [
     let @repair = @rejection(@http, @code, @error)
     if @repair [ => { ...@failed, repair: @repair } ]
   ]
   if @permanent.includes(@code) [ => @failed ]
-  let @ms = @fields.retry_after_ms
-  let @after = @http == null && @ms.isNumber() && @ms >= 0 ? @ms / 1000 : @advice
+  let @ms = @fields.retry_after_ms ?? @envelope.retry_after_ms ?? @body.retry_after_ms
+  let @delay = @http == null && @ms.isNumber() && @ms >= 0 ? @ms / 1000 : null
+  let @after = @delay != null && (@advice == null || @delay > @advice) ? @delay : @advice
   let @layer = match [
     @http >= 500 => "request"
     @http == 408 || @http == 409 => "stream"
     @http == 429 && (@reason == "rate_limit" || @after != null) => "stream"
-    @http == null && (@reason == "rate_limit" || @code == "server_error" || @code == "overloaded_error") => "stream"
+    @http == null && (@reason == "rate_limit" || @transient.includes(@code)) => "stream"
     @http == null && @after != null && ["server_overloaded", "policy_capacity_unavailable"].includes(@code) => "stream"
     * => null
   ]
-  => { ...@failed, "layer"?: @layer, "after"?: @after }
+  >> Optional fields drop zero, which would turn an immediate retry into the default backoff.
+  let @timing = @after != null ? { after: @after } : {}
+  => { ...@failed, "layer"?: @layer, ...@timing }
 ]
 
 exe @responseProgress(frame, previous) = [
@@ -104,12 +120,11 @@ exe @partialCalls(output, completed) = [
   => @calls.some(!@completed || (@item.status != null && @item.status != "completed"))
 ]
 
-exe @finishResponse(done, prior, diagnostic) = [
+exe @finishResponse(done, prior, diagnostic, advice) = [
   if @done.type == "[DONE]" [ => { status: "interrupted" } ]
-  if @done.type == "error" [ => @failure(@done, null, null) ]
-  if @done.type == "response.failed" [ => @failure(@done.response, null, null) ]
-  if @done.response.status != "completed" && @done.response.status != "incomplete" [
-    => @failure(@done.response, null, null)
+  let @failed = @done.type == "response.failed" || @done.type == "error"
+  if @failed || !["completed", "incomplete"].includes(@done.response.status) [
+    => @failure(@done, null, @advice, @done.type)
   ]
   let @output = @prior.items.length ? @prior.items.sortBy(@item.pos).map(@item.value) : (@done.response.output ?? [])
   let @completed = @done.type == "response.completed" && @done.response.status == "completed"
@@ -128,8 +143,10 @@ exe @finishResponse(done, prior, diagnostic) = [
 ]
 
 >> Both transports stop at the first terminal event. Hold only finalized output items, never the delta history.
-exe @readEvents(stream, blocks, diagnostic, live) = [
+exe @readEvents(stream, blocks, diagnostic, live, advice = null) = [
   let @terminal = ["response.completed", "response.incomplete", "response.failed", "error", "[DONE]"]
+  let @header = @stream == null ? null : @stream.headers["retry-after"]
+  let @after = @header != null ? @retryAfter(@header, @now.parseTime()) : @advice
   let @reply = loop(endless) [
     let @prior = @input ?? { index: 0, count: 0, items: [], started: false, meter: { chars: 0, sent: 0 } }
     let @block = @stream == null ? @blocks[@prior.index] : @readBlock(@stream)
@@ -140,7 +157,7 @@ exe @readEvents(stream, blocks, diagnostic, live) = [
       let @hidden = ["response.function_call_arguments.delta", "response.output_item.added", "response.created"]
       @display(@hidden.includes(@frame.type) ? "activity" : @frame.type, @frame.delta)
     ]
-    if @terminal.includes(@frame.type) => done @finishResponse(@frame, @prior, @diagnostic)
+    if @terminal.includes(@frame.type) => done @finishResponse(@frame, @prior, @diagnostic, @after)
     let @meter = @live == "progress" ? @responseProgress(@frame, @prior.meter) : null
     let @added = @frame.type == "response.output_item.added" && @frame.item.type == "function_call"
     let @kept = @frame.type == "response.output_item.done" && @frame.item.isObject()
@@ -152,16 +169,17 @@ exe @readEvents(stream, blocks, diagnostic, live) = [
   => @reply
 ]
 
-exe @assemble(body, diagnostic) = [
+exe @assemble(body, diagnostic, advice = null) = [
   if @body.isObject() [
     if @body.status == "completed" || @body.status == "incomplete" [
       if @partialCalls(@body.output, @body.status == "completed") [ => { status: "interrupted" } ]
       => @body
     ]
-    => @failure(@body, null, null)
+    => @failure(@body, null, @advice ?? null, "JSON")
   ]
   if !@body.isString() [ => { status: "interrupted" } ]
-  => @readEvents(null, @body.replaceAll("\r\n", "\n").split("\n\n"), @diagnostic ?? false, false)
+  let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
+  => @readEvents(null, @blocks, @diagnostic ?? false, false, @advice ?? null)
 ]
 
 exe @subscriptionRequest(url, options, cfg) = [
@@ -285,7 +303,7 @@ exe @complete(cfg, items) = [
   if @r.status == 400 && @expired(@r.body) [ => { status: "login_rejected", http: 400 } ]
   if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
-  let @reply = @r.reply ?? @assemble(@r.body, @cfg.diagnostic)
+  let @reply = @r.reply ?? @assemble(@r.body, @cfg.diagnostic, @retryAfter(@r.headers["retry-after"], @end))
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 

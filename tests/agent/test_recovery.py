@@ -79,9 +79,13 @@ def test_http_latency_measured_locally(launch, tmp_path, monkeypatch):
     ("failed", "context window"),
     ("error", "rate limit"),
     ("unknown", "HTTP 503"),
-    ("spoofed", "provider reported a failed response"),
+    ("spoofed", "JSON, unrecognized error code"),
     ("known", "invalid_prompt"),
-    ("unrecognized", "provider reported a failed response"),
+    ("unrecognized", "response.failed, unrecognized error code"),
+    ("missing", "response.failed, no error code"),
+    ("unavailable", "could not check subscription usage"),
+    ("exhausted", "subscription usage limit"),
+    ("blocked", "misalignment_policy_violation"),
 ])
 def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, kind, expected):
     server, _ = launch
@@ -97,9 +101,14 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
         if kind == "spoofed":
             return fakes.send_json(handler, 200, {"status": "http_error", "http": marker, "code": marker})
         frames = list(events)
-        if kind in ("failed", "known", "unrecognized"):
-            code = {"failed": "context_length_exceeded", "known": "invalid_prompt"}.get(kind, marker)
-            error = {"code": code, "message": marker}
+        if kind != "error":
+            code = {
+                "failed": "context_length_exceeded", "known": "invalid_prompt",
+                "unavailable": "subscription_sharing_usage_unavailable",
+                "exhausted": "subscription_sharing_usage_limit_exceeded",
+                "blocked": "misalignment_policy_violation", "missing": None,
+            }.get(kind, marker)
+            error = {"code": code, "message": marker, "retry_after_ms": 0}
             frames[-1] = {"type": "response.failed", "response": {"error": error}}
         else:
             frames[-1] = {"type": "error", "code": "rate_limit_exceeded", "message": marker, "retry_after_ms": 0}
@@ -111,7 +120,7 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
     assert run.main() == 1
     execute.assert_not_called()
-    assert len(server.requests) == {"unknown": 5, "error": 6}.get(kind, 1)
+    assert len(server.requests) == {"unknown": 5, "error": 6, "unavailable": 6}.get(kind, 1)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert expected in fakes.meta(directory)["finish_summary"]
     out, err = capsys.readouterr()
@@ -374,9 +383,9 @@ def test_native_retry_policy(provider_call):
         assert category in str(exc.value) and message not in str(exc.value)
 
 
-@pytest.mark.parametrize("failure", ["network", "503", "429", "stream"])
+@pytest.mark.parametrize("failure", ["network", "503", "429", "stream", "subscription"])
 def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
-    server, _ = launch
+    server, store = launch
     original = fakes.send_sse
     execute = Mock(return_value="one result")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
@@ -390,6 +399,14 @@ def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
                 return
             if failure == "stream":
                 return original(handler, [{"type": "error", "code": "rate_limit_error", "retry_after_ms": 350}])
+            if failure == "subscription":
+                error = {"code": "subscription_sharing_usage_unavailable", "message": "private diagnostic"}
+                frame = {"type": "response.failed", "response": {"status": "failed", "error": error}}
+                handler.send_response(200)
+                handler.send_header("Retry-After", "0.35")
+                handler.end_headers()
+                handler.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+                return
             return fakes.send_json(handler, int(failure), {}, {"Retry-After": "0.35"})
         original(handler, events)
 
@@ -397,6 +414,7 @@ def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
     server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
     assert run.main() == 0
     execute.assert_called_once()
+    assert store.access_token.call_count == 1
     assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
     assert received[2] - received[1] >= (0.17 if failure == "network" else 0.34)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()

@@ -799,9 +799,16 @@ class Driver:
         # Provider modules reduce untrusted errors to a fixed vocabulary before crossing the bridge.
         code = result.get("code")
         detail = f" · {code}" if code else ""
+        if provider == "ChatGPT" and code == "subscription_sharing_usage_unavailable":
+            http = f" (HTTP {result['http']})" if result.get("http") else ""
+            raise Stop(f"ChatGPT could not check subscription usage{http}{detail}. Try again later.")
         if result.get("http"):
             raise Stop(f"{provider} request failed (HTTP {result['http']}){detail}")
         if result["status"] == "failed":
+            source = result.get("source")
+            if not code and source in ("response.failed", "response.completed", "response.incomplete", "error", "JSON"):
+                hint = "unrecognized error code" if result.get("has_code") else "no error code"
+                detail = f" ({source}, {hint})"
             reason = {
                 "certificate": "TLS certificate verification failed",
                 "policy": "request denied by mlld policy",

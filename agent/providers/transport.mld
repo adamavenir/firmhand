@@ -88,7 +88,7 @@ exe @apiComplete(cfg, items) = [
     @r.reply => @r.reply
     @claude => @assembleAnthropic(@r.body, @cfg.diagnostic)
     @chat => @assembleChat(@r.body, @cfg.diagnostic)
-    * => @assemble(@r.body, @cfg.diagnostic)
+    * => @assemble(@r.body, @cfg.diagnostic, @retryAfter(@r.headers["retry-after"], @end))
   ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @warm = @claude && @cfg.cache_keepalive_s && @reply.status == "completed"

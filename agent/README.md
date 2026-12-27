@@ -402,6 +402,14 @@ prompt, not once per tool or retry.
 On a failed turn the TUI shows the error and waits for fresh input. It does not resubmit queued steering or rerun
 completed tools. Headless runs still return a nonzero status. Provider diagnostics include failure categories,
 HTTP status and recognized protocol codes, never arbitrary error bodies.
+For an unclassified Responses failure, the terminal shows the event or JSON format and distinguishes
+a missing code from an unrecognized one. It withholds the raw code and message because either can contain
+private input.
+
+ChatGPT can report a temporary failure to check subscription usage after the stream opens
+(`subscription_sharing_usage_unavailable`). Firmhand retries the pending request within the stream retry
+and wait limits. If the event and `Retry-After` header both specify a delay, the longer delay applies.
+An exhausted subscription (`subscription_sharing_usage_limit_exceeded`) stops immediately.
 
 A completed reply without text or calls
 gets up to two retries, counting usage but not adding blank messages. Refusals and interrupted streams stop immediately.
