@@ -226,9 +226,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
 - With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `workspace(intent)`, `save_result(packet)`,
-  `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result` with untrusted results. The host
-  accepts SDK calls only on a Copilot connection.
+  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `open_batch(wire)`, `workspace(intent)`,
+  `save_result(packet)`, `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result` with untrusted
+  results. The host accepts SDK calls only on a Copilot connection.
   One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
   An empty, tape-free request checks support before execution. Older builds use the `agent.mld` state and
@@ -340,7 +340,9 @@ The policy history, unlike the conversation, is **not** rolled back. The origina
 **TODO:** Revisit workspace snapshots and file restoration in a future release. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
-Each hosted turn starts with a `batch` event containing usage, model output and ordered call IDs. For tools,
+Each hosted turn opens a batch containing usage, model output and ordered call IDs. Native drivers acknowledge
+`open_batch` with the turn number before dispatch or checkpointing. An asynchronous state event can arrive after
+those callbacks, so only the older state-and-question transport uses a `batch` write. For tools,
 `loop.mld` includes the assistant and pending checkpoint together. The host verifies them against the batch,
 fills in the local account tag and any redacted snapshot, and records both before the first dispatch. A refusal
 has only a context checkpoint, with no assistant record. `dispatch.mld` calls `workspace` with slot zero to check for

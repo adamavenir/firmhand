@@ -19,7 +19,7 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> Only real follow-up input needs an external ack: edits and images stay out of the chat answer.
 state external .untrusted @bridge = {
-  retry: object?, batch: object?, ack: object
+  retry: object?, ack: object
 }
 
 >> Wait for the next message without polling external state while the user is thinking.
@@ -198,7 +198,8 @@ exe @drive(start, harness, services) = [
       * => null
     ]
     let @accepted = @editTransition("accepted", {}, {})
-    @bridge.set({ batch: { ...@batch, accepted: @accepted, "opening"?: @opening } })
+    let @opened = @services.open_batch({ ...@batch, accepted: @accepted, "opening"?: @opening })
+    if @opened.opened != @turn => bail "Unexpected batch acknowledgement"
     if @batch.disposition == "refused" => done { status: "refused" }
     let @results = @dispatch(@turn, @response.calls, @start.host.timeout, @services, null, @cache)
     let @paid = @settled(@batch, @results.cache)

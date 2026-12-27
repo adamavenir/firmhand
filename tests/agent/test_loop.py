@@ -119,6 +119,52 @@ def test_mid_turn_edit_replaces_history_once(launch, updates, tmp_path, monkeypa
     assert fakes.meta(directory)["input_tokens"] == 4006
 
 
+@pytest.mark.parametrize("fault", ["late_progress", "wrong_ack", "wrong_turn", "duplicate"])
+def test_native_opening_precedes_dispatch(launch, monkeypatch, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source='show "ok"')], [fakes.say("Done")]]
+    execute = Mock(return_value="ok")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    wait = run.mlldlive.Request.wait
+    opens = []
+
+    def intercept(self, timeout_s, event=None, on_wait=None):
+        if self.method != "execute" or not event:
+            return wait(self, timeout_s, event, on_wait)
+
+        def receive(frame):
+            if frame.get("type") != "host:call" or frame.get("function") != "open_batch":
+                return event(frame)
+            batch = json.loads(frame["args"]["wire"])
+            opens.append(batch["turn"])
+            assert type(batch["usage"]["totals"]["model_calls"]) is int
+            if fault == "wrong_turn":
+                frame["args"]["wire"] = json.dumps(dict(batch, turn=99))
+            event(frame)
+            if fault == "duplicate":
+                event(frame)
+            if fault == "late_progress":
+                event(dict(type="state:write", write=dict(path="progress", value=dict(phase="writing", chars=42))))
+
+        return wait(self, timeout_s, receive, on_wait)
+
+    monkeypatch.setattr(run.mlldlive.Request, "wait", intercept)
+    request = run.mlldlive.LiveMlld.request
+
+    def send(self, method, **params):
+        if method == "execute" and params.get("filepath", "").endswith("agent.mld") and "hostModules" not in params:
+            pytest.skip("Native host callbacks need mlld-lang/mlld#719")
+        if method == "host:result" and fault == "wrong_ack" and params["value"] == {"opened": 1}:
+            params["value"] = {"opened": 2}
+        return request(self, method, **params)
+
+    monkeypatch.setattr(run.mlldlive.LiveMlld, "request", send)
+    success = fault == "late_progress"
+    assert run.main() == (0 if success else 1)
+    assert opens == ([1, 2] if success else [1])
+    assert execute.call_count == int(success) and len(server.requests) == len(opens)
+
+
 @pytest.mark.parametrize("fault", ["duplicate", "question", "mixed", "turn", "call_id", "timeout", "gate"])
 def test_bad_workspace_exchange_stops_without_repeating_tools(launch, monkeypatch, tmp_path, fault):
     server, _ = launch

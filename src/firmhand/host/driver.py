@@ -28,7 +28,7 @@ from .workspace import Project
 HOST_MODULE = "@firmhand/driver"
 HOST_FUNCTIONS = {
     "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
-    "save_result": ["packet"], "turn_facts": ["turn"], "commit": ["plan"],
+    "open_batch": ["wire"], "save_result": ["packet"], "turn_facts": ["turn"], "commit": ["plan"],
 }
 LEGACY_RECEIPTS = {
     "pause": ("Delay elapsed", None),
@@ -647,12 +647,29 @@ class Driver:
                 pending = batch["entry"]["text"], ack
             return {"turn": batch["turn"]}
 
+        def open_batch(batch):
+            nonlocal active, next_slot
+            if (self.auxiliary is not None or active is not None or not isinstance(batch, dict)
+                    or type(batch.get("turn")) is not int or batch["turn"] != self.host.meta["turn"] + 1):
+                raise Stop("Unexpected batch opening from agent.mld")
+            stack.enter_context(self.batch_signals())
+            active = batch
+            next_slot = 0
+            self.begin(active)
+            return {"opened": active["turn"]}
+
         def service(name, argument):
             nonlocal next_slot, awaiting_result, closing
             if name == "commit":
                 return commit(argument)
             if closing:
                 raise Stop("Expected turn commit from agent.mld")
+            if name == "open_batch":
+                try:
+                    batch = json.loads(argument)
+                except (TypeError, ValueError):
+                    raise Stop("Invalid batch opening from agent.mld") from None
+                return open_batch(batch)
             if name == "turn_facts":
                 if (active is None or awaiting_result is not None
                         or type(argument) not in (int, float) or argument != active["turn"]
@@ -688,7 +705,7 @@ class Driver:
             return result
 
         def receive(frame):
-            nonlocal deadline, pending, active, next_slot, legacy
+            nonlocal deadline, pending, legacy
             waiting = pending is not None or legacy is not None
             if frame["type"] == "host:call":
                 if not native or waiting:
@@ -734,24 +751,23 @@ class Driver:
                 return
             if self.auxiliary is not None:
                 raise Stop("Unexpected state write in one-shot request")
-            if path == "progress" and active is None:
+            if path == "progress":
                 if (not isinstance(value, dict) or set(value) != {"phase", "chars"}
                         or value["phase"] not in ("thinking", "writing")
                         or type(value["chars"]) is not int or value["chars"] < 0):
                     raise Stop("Unexpected response progress from agent.mld")
-                self.host.observe("response_progress", **value)
+                # A final progress update can arrive after open_batch. No longer display it during a tool.
+                if active is None:
+                    self.host.observe("response_progress", **value)
                 return
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)
                 if not self.host.observer:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
                 return
-            if path != "batch" or active is not None:
+            if native or path != "batch":
                 raise Stop("Unexpected state write from agent.mld")
-            stack.enter_context(self.batch_signals())
-            active = value
-            next_slot = 0
-            self.begin(active)
+            open_batch(value)
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.

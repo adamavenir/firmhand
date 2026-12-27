@@ -16,6 +16,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
     executions = []
     callbacks = []
+    openings = []
     closing = []
     commits = []
     receipts = []
@@ -28,6 +29,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         if method == "execute" and params.get("filepath", "").endswith("agent.mld"):
             executions.append(req.proc)
             if "hostModules" in params:
+                assert params["hostModules"]["@firmhand/driver"]["open_batch"] == ["wire"]
                 assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
                 assert params["hostModules"]["@firmhand/driver"]["save_result"] == ["packet"]
                 assert params["hostModules"]["@firmhand/driver"]["turn_facts"] == ["turn"]
@@ -36,7 +38,9 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         if method == "host:result":
             assert params["requestId"] == callbacks[-1] and params["labels"] == [".untrusted"]
             value = params["value"]
-            if "call_id" in value:
+            if "opened" in value:
+                openings.append(value["opened"])
+            elif "call_id" in value:
                 facts.append(value)
             elif "number" in value:
                 receipts.append(value)
@@ -71,7 +75,7 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
     if callbacks:
         assert not legacy
-        assert commits == closing == [1, 2, 3, 4, 5]
+        assert openings == commits == closing == [1, 2, 3, 4, 5]
         assert answers == ["Second?", "Third?", "1"]
     else:
         assert answers == ["1"] * 7 + ["Second?"] + ["1"] * 7 + ["Third?", "1", "1", "1"]
