@@ -1749,9 +1749,9 @@ class StreamHost(SessionHost):
                 self.journal("tool_error", tool=name, error=result[:3000])
         return result
 
-    def finish_tool(self, call, args, result):
+    def finish_tool(self, call, args, result, item):
         name = call.get("name")
-        self.items.append(self.provider.tool_result(call.get("call_id"), result))
+        self.items.append(item)
         self.observe("tool_end", name=name, args=args, result=result, command_failures=self._command_failures)
 
     def prepare_stream_checkpoint(self, response_start, calls):
@@ -2148,7 +2148,7 @@ class Agent(StreamHost):
                 else:
                     result = call.get("invalid") or invalid_arguments(name, args)
                 result = self.start_tool(k, call, args, result, self.tool_mlld)
-                self.finish_tool(call, args, result)
+                self.finish_tool(call, args, result, self.provider.tool_result(call.get("call_id"), result))
             self.prepare_stream_checkpoint(response_start, calls)
             self.commit_stream(calls, self.status_line())
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.

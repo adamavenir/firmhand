@@ -3,7 +3,7 @@ import { @requestStream } from "./stream-retry.mld"
 import { @turnLimit, @account } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @completion } from "./response.mld"
-import { @statusLine, @turnRoute } from "./transcript.mld"
+import { @statusLine, @turnRoute, @resultItem } from "./transcript.mld"
 
 >> Stream callbacks use zero-based positions and provider IDs, not one-based tape slots.
 exe @toolExchange(exchange, slot, id, action) = [
@@ -24,9 +24,10 @@ exe @streamWorkspace(exchange, intent) = [
   => @ran.facts
 ]
 
-exe @streamSave(exchange, packet) = [
+exe @streamSave(exchange, packet, provider) = [
   let @item = @packet.plan.item
-  let @saved = @toolExchange(@exchange, @packet, @item.call_id, { op: "result", item: @item })
+  let @row = @resultItem(@provider, @item.call_id, @item.output)
+  let @saved = @toolExchange(@exchange, @packet, @item.call_id, { op: "result", item: @row })
   => { turn: @saved.turn, number: @packet.number, status: @saved.status }
 ]
 

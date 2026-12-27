@@ -117,6 +117,8 @@ def test_stream_native_digest_keeps_provider_history_private(client, monkeypatch
         adapter.bridge.request.return_value = {"authenticated": True, "login": "fixture-user"}
     client.cfg.update(provider=provider, max_turns=1, keep_reasoning_items=keep)
     expected, _, text = adapter.digest(reply, keep)
+    result = adapter.tool_result(key, "ok")
+    monkeypatch.setattr(adapter, "tool_result", lambda *_: pytest.fail("legacy result construction"))
     monkeypatch.setattr(adapter, "send", send)
     monkeypatch.setattr(adapter, "digest", lambda *_: pytest.fail("legacy reply digestion"))
     ran = []
@@ -126,7 +128,8 @@ def test_stream_native_digest_keeps_provider_history_private(client, monkeypatch
     assert ran == [("show 1", 12)]
     saved = fakes.transcript(client.h)
     assert saved[:len(expected)] == expected
-    assert saved[len(expected)] == adapter.tool_result(key, "ok")
+    assert saved[len(expected)] == result
+    assert [a["item"] for a, _ in client.actions if a["op"] == "result"] == [result]
     assert ("opaque" in str(saved)) is keep
     assert text not in str(client.actions) and "opaque" not in str(client.actions)
     assert text in (client.log_dir / "journal.jsonl").read_text()
@@ -551,6 +554,21 @@ def test_stream_formatter_clips_public_windows_and_formats_hook_errors(client, m
     assert second == "mlld: blocked by hook: local rule"
     assert "abcdef" not in str(client.actions)
     assert [i["output"] for i in client.sends[1] if i.get("type") == "function_call_output"] == [first, second]
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_stream_result_only_accepts_the_pending_slot(provider):
+    marker = "[withheld: secret]"
+    item = providers.PROVIDERS[provider]().tool_result("pending", marker)
+    assert stream.result_text(provider, item, "pending", {"pending"}) == marker
+    with pytest.raises(stream.HistoryError):
+        stream.result_text(provider, item, "other", set())
+    with pytest.raises(stream.HistoryError):
+        stream.result_text(provider, dict(item, extra="unexpected"), "pending", {"pending"})
+    if provider == providers.ANTHROPIC:
+        item["content"].append({"type": "text", "text": "unexpected"})
+        with pytest.raises(stream.HistoryError):
+            stream.result_text(provider, item, "pending", {"pending"})
 
 
 def test_stream_rejects_replaced_withheld_marker_before_next_call(client, monkeypatch):

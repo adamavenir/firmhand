@@ -158,5 +158,15 @@ exe @summaries(output) = [
   => @rows.flat().filter(@item.isString() && @item.trim().length > 0)
 ]
 
-export { @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
+>> Editable client history keeps the original call ID, even when a wire adapter rewrites it on send.
+exe @resultItem(provider, id, output) = [
+  if @provider == "openai-responses" [ => { type: "function_call_output", call_id: @id, output: @output } ]
+  if @provider == "anthropic" [
+    => { role: "user", content: [{ type: "tool_result", tool_use_id: @id, content: @output }] }
+  ]
+  if @provider == "openai-chat" || @provider == "copilot" [ => { role: "tool", tool_call_id: @id, content: @output } ]
+  bail "Unknown tool result format"
+]
+
+export { @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
          @recoveryNotes, @recoverInput, @portable }

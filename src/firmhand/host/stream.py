@@ -29,6 +29,28 @@ def interpreter():
     return binary
 
 
+def result_text(provider, item, key, withheld):
+    # Only a single result for the pending slot can enter history, never extra content alongside a marker.
+    match provider, item:
+        case providers.RESPONSES, {"type": "function_call_output", "call_id": ref, "output": text} if len(item) == 3:
+            pass
+        case (providers.CHAT | providers.COPILOT), {
+            "role": "tool", "tool_call_id": ref, "content": text
+        } if len(item) == 3:
+            pass
+        case providers.ANTHROPIC, {"role": "user", "content": [block]} if len(item) == 2:
+            match block:
+                case {"type": "tool_result", "tool_use_id": ref, "content": text} if len(block) == 3:
+                    pass
+                case _:
+                    raise HistoryError("Invalid streamed tool outcome")
+        case _:
+            raise HistoryError("Invalid streamed tool outcome")
+    if ref != key or not isinstance(text, str) or (key in withheld and text != "[withheld: secret]"):
+        raise HistoryError("Invalid streamed tool outcome")
+    return text
+
+
 class StreamingClient(agent.StreamHost):
     def __init__(self, root=agent.H):
         super().__init__(root)
@@ -657,11 +679,8 @@ class StreamTurn:
         slot = dict(turn=host.meta["turn"], index=self.index, id=key)
         if self.phase == "result":
             item = action.get("item")
-            if (not isinstance(item, dict) or item.get("type") != "function_call_output"
-                    or item.get("call_id") != key or not isinstance(item.get("output"), str)
-                    or (key in self.planner.withheld and item["output"] != "[withheld: secret]")):
-                raise HistoryError("Invalid streamed tool outcome")
-            host.finish_tool(call, self.tool_args, item["output"])
+            output = result_text(host.provider.name, item, key, self.planner.withheld)
+            host.finish_tool(call, self.tool_args, output, item)
             self.index += 1
             return {**slot, **self.after_result()}
         if len(action.keys() & {"args", "error"}) != 1:
