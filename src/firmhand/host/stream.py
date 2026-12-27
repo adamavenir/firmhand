@@ -29,6 +29,31 @@ def interpreter():
     return binary
 
 
+def rejection_diagnostic(error):
+    # Some gateways attach the entire request to an error. Match only wire diagnostics, not user input.
+    try:
+        envelope = json.loads(error.body)
+    except ValueError:
+        return error
+    if isinstance(envelope, list) and envelope:
+        envelope = envelope[0]
+    if not isinstance(envelope, dict):
+        return error
+    inner = envelope.get("error", envelope)
+    if isinstance(inner, str):
+        return agent.ModelError(error.status, json.dumps({"error": inner}))
+    fields = ("code", "type", "message", "detail", "error_description")
+    diagnostic = {k: inner[k] for k in fields if isinstance(inner, dict) and isinstance(inner.get(k), str)}
+    detail = envelope.get("detail")
+    if isinstance(detail, str):
+        diagnostic.setdefault("detail", detail)
+    elif isinstance(detail, list):
+        # Validation entries may include both a diagnostic and the rejected value.
+        messages = [d["msg"] for d in detail if isinstance(d, dict) and isinstance(d.get("msg"), str)]
+        diagnostic.setdefault("detail", " ".join(messages))
+    return agent.ModelError(error.status, json.dumps({"error": diagnostic}))
+
+
 def result_text(provider, item, key, withheld):
     # Only a single result for the pending slot can enter history, never extra content alongside a marker.
     match provider, item:
@@ -515,7 +540,7 @@ class StreamTurn:
                 facts.update(kind="network", local=agent.refused_here(exc, host.cfg.get("api_base")),
                              disconnected=agent.connection_failure(exc))
         if isinstance(self.error, agent.ModelError):
-            facts.update(host.rejection_facts(self.error))
+            facts.update(host.rejection_facts(rejection_diagnostic(self.error)))
             repair = getattr(exc, "repair", None)
             if isinstance(repair, dict):
                 # Native SSE discards the original error after classifying it in the provider interpreter.

@@ -396,6 +396,40 @@ def test_sse_validation_restores_an_edit_without_a_retry(client, monkeypatch):
     assert "xyz" not in (client.h / "transcript.json").read_text()
 
 
+@pytest.mark.parametrize("status,echo", [
+    (400, "reasoning"), (422, "image"), (400, "maximum context length"), (422, "messages[1]: unknown field"),
+])
+def test_recovery_ignores_quoted_request_fields(client, status, echo):
+    if echo.startswith("messages"):
+        pending_edit(client)
+    else:
+        client.before_submit()
+        client.items.append({"type": "reasoning", "encrypted_content": "prior"})
+        image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+        client.items.append({"role": "user", "content": [image]})
+    error = {"message": "Unsupported service tier", "request": {"input": echo}}
+    body = json.dumps({"error": error})
+    client.script = [providers.HTTPStatusError(status, body), "unexpected"]
+    status, message = client.run_turn()
+    assert status == "error" and "Unsupported service tier" in message
+    assert len(client.sends) == 1 and recovery(client)[0]["repairs"] == []
+
+
+@pytest.mark.parametrize("body", [
+    {"error": {"code": "invalid_image_url", "request": "reasoning_effort"}},
+    [{"error": {"message": "invalid image"}, "prompt": "reasoning_effort"}],
+    {"detail": [{"msg": "invalid image", "input": "reasoning_effort"}]},
+])
+def test_stream_structured_image_diagnostic_ignores_quoted_settings(client, body):
+    client.before_submit()
+    image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+    client.items.append({"role": "user", "content": [image]})
+    client.script = [providers.HTTPStatusError(400, json.dumps(body)), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert recovery(client)[0]["repairs"] == ["images"]
+    assert providers.IMAGE_REMOVED in str(client.sends[1])
+
+
 @pytest.mark.parametrize("status,kind,note", [
     (422, "transcript_revert", "last accepted transcript was restored."),
     (422, "image_strip", "every image attached so far was removed"),
