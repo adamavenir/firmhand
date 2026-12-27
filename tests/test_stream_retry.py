@@ -689,14 +689,33 @@ def tool_output(provider, rows):
     return dict(role="assistant", tool_calls=tools)
 
 
-@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
-def test_stream_duplicate_ids_reject_only_the_malformed_batch(client, monkeypatch, provider):
+def use_tool_provider(client, monkeypatch, provider):
     send = client.provider.send
     client.provider = providers.PROVIDERS[provider]()
     if provider == providers.COPILOT:
         client.provider.bridge = Mock()
         client.provider.bridge.request.return_value = {"authenticated": True, "login": "fixture-user"}
     monkeypatch.setattr(client.provider, "send", send)
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.COPILOT, providers.ANTHROPIC])
+@pytest.mark.parametrize("key", [None, "", "  ", 42])
+def test_missing_id_rejects_entire_stream_batch(client, monkeypatch, provider, key):
+    use_tool_provider(client, monkeypatch, provider)
+    client.cfg.update(provider=provider, max_turns=1)
+    calls = [fakes.call("mlld", i, source='show "ok"') for i in (1, 2)]
+    calls[-1]["call_id"] = key
+    client.script = [dict(status="completed", output=tool_output(provider, calls))]
+    client.execute_script = lambda *a, **kw: pytest.fail("executed sibling of invalid call")
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert client.meta["model_calls"] == 1 and client.meta["tool_calls"] == 0
+    saved = str(fakes.transcript(client.h))
+    assert saved.count("missing or invalid tool call ID") == 1 and "source" not in saved
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_stream_duplicate_ids_reject_only_the_malformed_batch(client, monkeypatch, provider):
+    use_tool_provider(client, monkeypatch, provider)
     client.cfg.update(provider=provider, max_turns=3)
     batch = [fakes.call("mlld", i, source='show "ok"') for i in (1, 2)]
     invalid = [*batch, batch[0]]

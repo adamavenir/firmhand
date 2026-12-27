@@ -1168,7 +1168,9 @@ class Chat:
                 for tc in delta.get("tool_calls") or []:
                     slot = calls.setdefault(int(tc.get("index", len(calls))),
                                             {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
-                    slot["id"] = tc.get("id") or slot["id"]
+                    key = tc.get("id")
+                    if key is not None and (not isinstance(key, str) or key.strip()):
+                        slot["id"] = key
                     fn = tc.get("function") or {}
                     slot["function"]["name"] += fn.get("name") or ""
                     slot["function"]["arguments"] += fn.get("arguments") or ""
@@ -1189,8 +1191,10 @@ class Chat:
         msg: dict[str, Any] = {"role": "assistant", "content": content or ("" if calls else None)}
         if calls:
             msg["tool_calls"] = [calls[i] for i in sorted(calls)]
-            for n, c in enumerate(msg["tool_calls"]):
-                c["id"] = c["id"] or f"call_{n}"
+            # Only the legacy runner needs fallback IDs here. The mlld planner reserves all explicit IDs first.
+            if not getattr(agent, "provider_request", None):
+                for n, c in enumerate(msg["tool_calls"]):
+                    c["id"] = c["id"] or f"call_{n}"
         if reasoning:
             msg["reasoning_content"] = reasoning
         if reasoning_details:

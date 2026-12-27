@@ -131,9 +131,8 @@ exe @decode(result, chat) = [
   let @requests = @messages.map(@item.toolRequests ?? []).flat()
   let @cut = @u.finishReason == "length" || @u.finishReason == "max_tokens"
   if @cut && @requests.length [ => { status: "interrupted" } ]
-  if @requests.some(!@item.toolCallId.isString() || !@item.toolCallId.length || !@item.name.isString()) [
-    => { status: "interrupted" }
-  ]
+  >> A completed batch with missing IDs needs a correction note, not a transport retry or Chat fallback IDs.
+  if @requests.some(!@item.name.isString()) [ => { status: "interrupted" } ]
   let @parts = for @message in @messages => @chunkTools(@messages, @mx.for.index, @message)
   let @calls = for @call in @parts.flat() [
     let @id = @call.toolCallId

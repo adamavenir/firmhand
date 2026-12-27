@@ -1,4 +1,5 @@
 import { @notice, @userItem, @resultItem } from "./transcript.mld"
+import { @chatIds } from "./providers/chat.mld"
 import { @digest, @tokenUsage, @pick, @messageText } from "./providers/openai.mld"
 import { @assistantEvents, @usageEvent } from "./events.mld"
 import { @account } from "./usage.mld"
@@ -31,7 +32,8 @@ exe @providerReply(provider, output, stop, keep) = [
   ]
   if @provider == "openai-chat" || @provider == "copilot" [
     let @raw = @output ? @output : { role: "assistant", content: "" }
-    let @message = @keep ? @raw : @withoutReasoning(@raw)
+    let @normalized = @provider == "openai-chat" ? @chatIds(@raw) : @raw
+    let @message = @keep ? @normalized : @withoutReasoning(@normalized)
     let @tools = @message.tool_calls ?? []
     let @calls = for @tool in @tools [
       let @args = @tool.function.arguments ?? ""
@@ -56,9 +58,14 @@ exe @providerReply(provider, output, stop, keep) = [
 
 >> Results can only be paired unambiguously within a single response. Never key this check on source or history.
 exe @checkBatch(result) = [
-  let @calls = @result.calls
-  if @calls.length < 2 || @calls.map(@item.call_id).unique().length == @calls.length [ => @result ]
-  let @warning = "[harness] No tools ran: duplicate tool call IDs in one response. Retry with a distinct ID per call."
+  let @ids = @result.calls.map(@item.call_id)
+  let @problem = match [
+    @ids.some(!@item.isString() || !@item.trim().length) => "missing or invalid tool call ID"
+    @ids.unique().length != @ids.length => "duplicate tool call IDs in one response"
+    * => null
+  ]
+  if !@problem [ => @result ]
+  let @warning = `[harness] No tools ran: ${@problem}. Retry with a distinct ID per call.`
   => { items: @result.items.filter(@item.role == "user"), calls: [], answer: "", warning: @warning }
 ]
 

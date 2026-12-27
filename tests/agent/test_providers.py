@@ -185,6 +185,23 @@ def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch)
     assert server.paths == ["/v1/responses"] * 2
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_chat_assigns_only_missing_ids_before_dispatch(launch, tmp_path, monkeypatch, stream):
+    tools = [("mlld", {"source": 'show "ok"'}, {"id": key}) for key in (None, "call_0", "", "call_0_1")]
+    entry = {"tool_calls": tools}
+    execute = Mock(return_value="ran")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    with contextlib.closing(fake.FakeChat([entry if stream else ("json", entry), {"content": "Done"}])) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.CHAT, api.url, model="local", stream=stream)
+        assert run.main() == 0
+        assert execute.call_count == 4
+        messages = api.requests[1]["messages"]
+        ids = [tool["id"] for tool in messages[2]["tool_calls"]]
+        assert len(set(ids)) == 4 and all(ids)
+        assert ids[1:] == ["call_0", "call_2", "call_0_1"]
+        assert [msg["tool_call_id"] for msg in messages if msg["role"] == "tool"] == ids
+
+
 @pytest.mark.parametrize("keep", [True, False])
 def test_chat_provider(launch, tmp_path, monkeypatch, keep):
     extra = {"extra_content": {"google": {"thought_signature": "sample"}}}
@@ -568,11 +585,34 @@ def test_copilot_chunk_boundaries_and_finish_reasons(provider_call):
     for messages in ([{"toolRequests": [a, a]}], [{"toolRequests": [a]}] * 2, [first, dict(last, toolRequests=[a, a])]):
         assert [c.get("call_id") for c in reply(messages)["output"]].count("a") >= 2
     assert reply([first]) == reply([last]) == {"status": "interrupted"}
-    assert reply([{"toolRequests": [{"name": "mlld"}]}]) == {"status": "interrupted"}
+    assert reply([{"toolRequests": [{}]}]) == {"status": "interrupted"}
+    missing = reply([{"toolRequests": [{"name": "mlld"}]}])
+    assert missing["status"] == "completed" and missing["output"][0].get("call_id") is None
     for reason in ("max_tokens", "length"):
         assert reply([first, last], reason) == {"status": "interrupted"}
         cut = reply([{"content": "partial"}], reason)
         assert cut["status"] == "incomplete" and cut["incomplete_details"] == {"reason": "max_output_tokens"}
+
+
+def test_copilot_missing_id_rejects_batch_before_dispatch(launch, tmp_path, monkeypatch):
+    bridge = setup_sdk(tmp_path, monkeypatch)
+    imports = []
+    tool = {"name": "mlld", "arguments": {"source": "show 1"}}
+
+    def sdk(operation, body=None):
+        if operation == "status":
+            return {"authenticated": True, "login": "fixture-user"}
+        imports.append(body["events"])
+        message = {"toolRequests": [dict(tool, toolCallId="one"), tool]} if len(imports) == 1 else {"content": "Done"}
+        return {"model": "gpt-5", "messages": [message], "usage": {}}
+
+    bridge.request.side_effect = sdk
+    execute = Mock(return_value="ran")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    assert run.main() == 0
+    execute.assert_not_called()
+    assert len(imports) == 2 and "show 1" not in str(imports[1])
+    assert str(imports[1]).count("missing or invalid tool call ID") == 1
 
 
 def test_copilot_rejects_invalid_edit_before_import(launch, tmp_path, monkeypatch):
@@ -717,13 +757,15 @@ def test_chat_interleaved_calls_and_signatures(provider_call):
     deltas = [
         {"tool_calls": [fragment(1, "ml", '{"b":', id="second", extra_content=signature)]},
         {"tool_calls": [fragment(0, "mlld", '{"a":', id="first"), fragment(1, "ld", "2}")]},
-        {"tool_calls": [fragment(0, "", "1}")]},
+        {"tool_calls": [fragment(0, "", "1}", id="  ")]},
         {},
     ]
     chunks = [{"choices": [{"delta": delta}]} for delta in deltas]
     chunks[-1]["choices"][0]["finish_reason"] = "tool_calls"
     chunks.append({"choices": [], "model": "gateway", "usage": {"completion_tokens": 42}})
     body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in chunks)
+    fallback = run.providers.Chat().read_stream(body.encode().splitlines(), Mock())
+    assert [c["id"] for c in fallback["output"]["tool_calls"]] == ["first", "second"]
     for tail in ("", "data: [DONE]\n\ndata: {\"error\":true}\n\n"):
         reply = provider_call("assembleChat", module="./providers/chat.mld", body=body + tail, diagnostic=True)
         _, first, second = reply["output"]

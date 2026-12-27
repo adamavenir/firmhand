@@ -102,6 +102,27 @@ def test_chat_request_preserves_native_parts_and_provider_fields(tmp_path, hostn
     assert client.items == before
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_chat_generated_ids_reserve_later_ids_and_pair_results(tmp_path, stream):
+    calls = [("mlld", {"source": 'show "ok"'}, {"id": key}) for key in (None, "call_0", "", "call_0_1")]
+    entry = {"tool_calls": calls}
+    srv = FakeChat([entry if stream else ("json", entry), {"content": "done"}])
+    try:
+        root = make_session(tmp_path, srv.url, provider="openai-chat", auth="none", model="local")
+        client = StreamingClient(root)
+        client.start()
+        client.execute_script = lambda args, k, *a, **kw: f"result {k}"
+        assert client.submit("hello") == ("replied", "done")
+        messages = srv.requests[1]["messages"]
+        ids = [call["id"] for call in messages[2]["tool_calls"]]
+        assert len(set(ids)) == 4 and all(ids)
+        assert ids[1:] == ["call_0", "call_2", "call_0_1"]
+        assert [m for m in messages if m["role"] == "tool"] == [
+            client.provider.tool_result(key, f"result {i}") for i, key in enumerate(ids, 1)]
+    finally:
+        srv.close()
+
+
 def test_chat_rebuilds_in_mlld_after_gateway_rejects_options(tmp_path, monkeypatch):
     srv = FakeChat([("error", 400, {"error": {"message": "unsupported stream_options"}}),
                     ("json", {"content": "done"})])

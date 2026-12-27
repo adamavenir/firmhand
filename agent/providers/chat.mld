@@ -175,6 +175,32 @@ exe @chatUsage(u) = [
   }
 ]
 
+>> Reserve later wire IDs before filling gaps. The slot prefix keeps generated IDs distinct from one another.
+exe @slotId(index, reserved) = [
+  let @base = `call_${@index}`
+  if !@reserved.includes(@base) [ => @base ]
+  let @free = loop(endless) [
+    let @n = @input ?? 1
+    let @candidate = `${@base}_${@n}`
+    if !@reserved.includes(@candidate) => done @candidate
+    continue @n + 1
+  ]
+  => @free
+]
+
+exe @missingId(id) = [ => @id == null || (@id.isString() && !@id.trim().length) ]
+
+exe @chatIds(msg) = [
+  let @tools = @msg.tool_calls ?? []
+  if !@tools.some(@missingId(@item.id)) [ => @msg ]
+  let @reserved = @tools.map(@item.id)
+  let @filled = for @call in @tools [
+    let @id = @missingId(@call.id) ? @slotId(@mx.for.index, @reserved) : @call.id
+    => { ...@call, id: @id }
+  ]
+  => { ...@msg, tool_calls: @filled }
+]
+
 >> Keep provider-specific reasoning and signatures alongside, not inside, the editable tool arguments.
 exe @chatOutput(msg) = [
   let @reason = @pick(@msg, ["reasoning_content", "reasoning_details", "reasoning"])
@@ -187,7 +213,7 @@ exe @chatOutput(msg) = [
     let @keys = @tc.mx.keys.filter(@item != "index" && @item != "id" && @item != "type" && @item != "function")
     let @args = @tc.function.arguments
     => {
-      type: "function_call", call_id: @tc.id ? @tc.id : `call_${@mx.for.index}`, name: @tc.function.name,
+      type: "function_call", call_id: @tc.id, name: @tc.function.name,
       arguments: @args ? @args : "{}", "vendor"?: @keys.length ? @pick(@tc, @keys) : null
     }
   ]
@@ -200,7 +226,7 @@ exe @chatReply(msg, finish, model, usage) = [
   if !@refused && @cut && @msg.tool_calls [ => { status: "interrupted" } ]
   => {
     status: @cut ? "incomplete" : "completed", model: @model, usage: @chatUsage(@usage),
-    output: @refused ? [] : @chatOutput(@msg), refusal: @refused ? { type: "refusal" } : null,
+    output: @refused ? [] : @chatOutput(@chatIds(@msg)), refusal: @refused ? { type: "refusal" } : null,
     incomplete_details: @cut ? { reason: "length" } : null
   }
 ]
@@ -213,7 +239,8 @@ exe @mergeCall(slots, part) = [
   let @args = `${@old.function.arguments ?? ""}${@part.function.arguments ?? ""}`
   let @extra = @part.extra_content ? { extra_content: { ...@old.extra_content, ...@part.extra_content } } : {}
   let @fn = { name: @name, arguments: @args }
-  let @call = { ...@old, ...@part, ...@extra, id: @part.id ?? @old.id, index: @index * 1, function: @fn }
+  let @id = @missingId(@part.id) ? @old.id : @part.id
+  let @call = { ...@old, ...@part, ...@extra, id: @id, index: @index * 1, function: @fn }
   => { ...@slots, [@key]: @call }
 ]
 
@@ -245,9 +272,8 @@ exe @displayChat(state, calls, reply) = [
   @display("response.completed")
   let @tools = for @call in @calls [
     let @keys = @call.mx.keys.filter(@item != "index")
-    let @id = @call.id ? @call.id : `call_${@mx.for.index}`
     let @fields = @pick(@call, @keys)
-    => { type: "function", ...@fields, id: @id }
+    => { type: "function", ...@fields }
   ]
   let @msg = {
     role: "assistant", content: @state.text || @tools.length ? @state.text : null,
@@ -323,4 +349,4 @@ exe @assembleChat(body, diagnostic = false) = [
   => @readChat(null, @blocks, @diagnostic, false)
 ]
 
-export { @chatBody, @assembleChat, @readChat, @chatMessages, @chatOutput }
+export { @chatIds, @chatBody, @assembleChat, @readChat, @chatMessages, @chatOutput }
