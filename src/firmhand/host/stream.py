@@ -368,6 +368,7 @@ class StreamTurn:
         self.serial = 0
         self.chain = None
         self.steers = []
+        self.results_at = None
         self.progress = progress.Reminder() if host.cfg.get("progress_updates") is True else None
 
     def read_ws(self, chain):
@@ -613,6 +614,7 @@ class StreamTurn:
                                 keep=bool(host.cfg.get("keep_reasoning_items", True)), cut=cut, steers=self.steers)
         self.items, self.calls, self.text = plan["items"], plan["calls"], plan["answer"]
         self.notices, self.disposition = plan["notes"], plan["disposition"]
+        self.stopped = plan["stopped"]
         return dict(receipt, calls=self.calls, incomplete=incomplete, disposition=self.disposition)
 
     def billing_facts(self):
@@ -728,6 +730,7 @@ class StreamTurn:
                     self.failure = "error", error
                 self.phase = "stream"
                 return {"ok": not error}
+            self.results_at = len(host.items) + len(self.items)
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress, self.notices)
             self.index = 0
             return self.after_result()
@@ -769,6 +772,7 @@ class StreamTurn:
         if self.index < len(self.calls):
             self.phase = "tool"
             return {"ok": True}
+        self.results_at = None
         self.host.prepare_stream_checkpoint(self.start, self.calls)
         self.phase = "commit"
         return {"ok": True, "status": status_facts(self.host)}
@@ -825,6 +829,11 @@ class StreamTurn:
         host.provider_post = self.provider_post if native else None
         try:
             frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
+        except (agent.Cancelled, KeyboardInterrupt):
+            # A tool_end observer may stop us after the row was saved but before the callback advanced its index.
+            if self.results_at is not None and len(host.items) >= self.results_at:
+                host.items.extend(self.stopped[len(host.items) - self.results_at:])
+            raise
         finally:
             host.provider_post = None
             host.pending_turn = None

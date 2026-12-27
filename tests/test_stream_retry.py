@@ -680,6 +680,59 @@ def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault)
     assert [a["op"] for a, _ in client.actions] == ["stream", "accept", "tool"] + saved
 
 
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_interrupt_closes_only_pending_slots_even_if_an_older_call_reused_an_id(client, monkeypatch, provider):
+    send = client.provider.send
+    adapter = client.provider = providers.PROVIDERS[provider]()
+    if provider == providers.COPILOT:
+        adapter.bridge = Mock()
+        adapter.bridge.request.return_value = {"authenticated": True, "login": "fixture-user"}
+    monkeypatch.setattr(adapter, "send", send)
+    client.cfg.update(provider=provider)
+    calls = [fakes.call("mlld", i, source="show 1") for i in (1, 2, 3)]
+    first, reused, protected = [c["call_id"] for c in calls]
+
+    def output(rows):
+        if provider == providers.RESPONSES:
+            return rows
+        if provider == providers.ANTHROPIC:
+            return [dict(type="tool_use", id=c["call_id"], name="mlld", input=json.loads(c["arguments"])) for c in rows]
+        tools = [dict(id=c["call_id"], function=dict(name="mlld", arguments=c["arguments"])) for c in rows]
+        return dict(role="assistant", tool_calls=tools)
+
+    client.before_submit()
+    client.items = adapter.digest(dict(output=output([calls[1]])), True)[0] + [adapter.tool_result(reused, "earlier")]
+    client.withheld.add(protected)
+    client.script = [dict(status="completed", output=output(calls))]
+    client.execute_script = lambda *a, **kw: "completed"
+    client.observer = lambda event, data: client.cancel() if event == "tool_end" else None
+    with pytest.raises(agent.Cancelled):
+        client.submit("run again")
+    saved = fakes.transcript(client.h)
+    assert saved[-3:] == [adapter.tool_result(first, "completed"),
+                          adapter.tool_result(reused, "[interrupted by the user before this finished]"),
+                          adapter.tool_result(protected, "[withheld: secret]")]
+    assert client.meta["tool_calls"] == 1 and client.meta["status"] == "idle"
+
+
+@pytest.mark.parametrize("stop", ["tool_start", "tool_end"])
+def test_interrupt_inside_tool_observer_keeps_exactly_one_result(client, monkeypatch, stop):
+    def observe(kind, data):
+        if kind == stop:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(client.provider, "open_calls", lambda *_: pytest.fail("scanned older calls"))
+    monkeypatch.setattr(client.provider, "tool_result", lambda *_: pytest.fail("constructed result after cancellation"))
+    client.observer = observe
+    client.execute_script = lambda *a, **kw: "done"
+    client.script = [dict(status="completed", output=[fakes.call("mlld", 1, source="show 1")])]
+    with pytest.raises(KeyboardInterrupt):
+        client.submit("try it")
+    rows = [row for row in fakes.transcript(client.h) if row.get("type") == "function_call_output"]
+    assert [row["output"] for row in rows] == ["done" if stop == "tool_end" else
+                                               "[interrupted by the user before this finished]"]
+
+
 def test_stream_mid_turn_edit_uses_native_merge_and_keeps_tool_result(client, monkeypatch):
     client.before_submit()
     def legacy(*args):

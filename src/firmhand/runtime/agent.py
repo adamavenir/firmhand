@@ -1597,10 +1597,8 @@ class StreamHost(SessionHost):
             return status, summary
 
     def interrupted(self) -> None:
-        """The person stopped the turn. Close tool calls left without a result so the transcript stays valid.
+        """The person stopped the turn. Save the closed tool batch before allowing another writer.
         submit() calls this itself, under the session lock; call it only for a turn that did not go through it."""
-        for call_id in self.provider.open_calls(self.items):
-            self.items.append(self.provider.tool_result(call_id, "[interrupted by the user before this finished]"))
         self.notes.append("[harness] the user interrupted your previous turn.")
         self.journal("interrupt")
         self.meta["status"] = "idle"
@@ -1770,6 +1768,11 @@ class StreamHost(SessionHost):
 
 class Agent(StreamHost):
     """Legacy Python runner. Only this loop can replace history with an automatic summary."""
+
+    def interrupted(self) -> None:
+        for call_id in self.provider.open_calls(self.items):
+            self.items.append(self.provider.tool_result(call_id, "[interrupted by the user before this finished]"))
+        super().interrupted()
 
     def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
         interval = self.cfg.get("cache_keepalive_s")

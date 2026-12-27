@@ -1,4 +1,4 @@
-import { @notice, @userItem } from "./transcript.mld"
+import { @notice, @userItem, @resultItem } from "./transcript.mld"
 import { @digest, @tokenUsage, @pick, @messageText } from "./providers/openai.mld"
 import { @assistantEvents, @usageEvent } from "./events.mld"
 import { @account } from "./usage.mld"
@@ -72,7 +72,11 @@ exe @streamDigest(provider, output, stop, keep, cut, steers) = [
   let @kind = @replyKind(@result.calls, @cut != null || @users.length > 0, @result.answer)
   let @items = @acceptedItems(@result.items, @kind, true)
   let @notes = @cut != null ? [@notice({ kind: "cut", detail: @cut })] : []
-  => { ...@result, items: [...@items, ...@users], notes: @notes, disposition: @kind }
+  >> Prepare the unfilled slots now: cancellation must not depend on another RPC or a session-wide ID lookup.
+  let @stopped = for @call in @result.calls [
+    => @resultItem(@provider, @call.call_id, "[interrupted by the user before this finished]")
+  ]
+  => { ...@result, items: [...@items, ...@users], notes: @notes, disposition: @kind, stopped: @stopped }
 ]
 
 exe @completion(disposition, previous) = [
