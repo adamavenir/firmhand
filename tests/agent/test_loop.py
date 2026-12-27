@@ -291,7 +291,8 @@ def test_failed_commit_does_not_acknowledge_or_repeat_tool(launch, tmp_path, mon
 
 def test_call_ids_are_scoped_to_one_response(launch, tmp_path, monkeypatch):
     server, _ = launch
-    execute = Mock(return_value="ran")
+    values = ["first A", "first B", "second A", "second B"]
+    execute = Mock(side_effect=values)
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
     batch = [fakes.call("mlld", i, source='show "ok"') for i in (1, 2)]
     conflict = dict(fakes.call("mlld", 3, source="show 3"), call_id=batch[0]["call_id"])
@@ -307,7 +308,9 @@ def test_call_ids_are_scoped_to_one_response(launch, tmp_path, monkeypatch):
     assert run.main(["--resume", directory.name, "-p", "Again"]) == 0
     resumed = server.requests[-1]["input"]
     assert str(resumed).count("duplicate tool call IDs") == 1
-    assert [r["call_id"] for r in resumed if r["type"] == "function_call_output"] == [c["call_id"] for c in batch] * 2
+    results = [r for r in resumed if r["type"] == "function_call_output"]
+    assert [r["call_id"] for r in results] == [c["call_id"] for c in batch] * 2
+    assert [r["output"] for r in results] == values
     assert execute.call_count == 4
 
 

@@ -702,11 +702,18 @@ def test_stream_duplicate_ids_reject_only_the_malformed_batch(client, monkeypatc
     invalid = [*batch, batch[0]]
     client.script = [dict(status="completed", output=tool_output(provider, rows)) for rows in (invalid, batch, batch)]
     ran = []
-    client.execute_script = lambda args, k, *a, **kw: ran.append((client.meta["turn"], k)) or "ran"
+
+    def execute(args, k, *a, **kw):
+        ran.append((client.meta["turn"], k))
+        return f"outcome {len(ran)}"
+
+    client.execute_script = execute
     assert client.run_turn()[0] == "stopped_max_turns"
     assert ran == [(2, 1), (2, 2), (3, 1), (3, 2)]
     assert client.meta["model_calls"] == 3 and client.meta["tool_calls"] == 4
     assert "source" not in str(client.sends[1])
+    expected = [client.provider.tool_result(c["call_id"], f"outcome {i}") for i, c in enumerate(batch * 2, 1)]
+    assert [row for row in fakes.transcript(client.h) if row in expected] == expected
     for items in (client.sends[1], fakes.transcript(client.h)):
         assert str(items).count("duplicate tool call IDs") == 1
 
