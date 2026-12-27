@@ -106,6 +106,18 @@ def test_repair_plan_pairs_each_group_in_dispatch_order(agent_mlld, tmp_path):
         assert items == expected
 
 
+def test_repair_keeps_consecutive_batches_and_interleaved_assistant_output(agent_mlld, tmp_path):
+    call = {"type": "function_call", "call_id": "same"}
+    done = {"type": "function_call_output", "call_id": "same", "output": "done"}
+    comment = {"type": "message", "role": "assistant", "content": "working"}
+    items = [call, comment, done, call, call, done, done, call]
+    expected = [*items, {**done, "output": run.agent.NO_RESULT}]
+    with contextlib.closing(run.History(agent_mlld, tmp_path)) as history:
+        assert history.pair_calls(items, run.agent.NO_RESULT) == 1
+        assert items == expected
+        assert history.pair_calls(items, run.agent.NO_RESULT) == 0
+
+
 def test_resume_repairs_edited_call_before_new_prompt(launch, tmp_path):
     server, _ = launch
     server.script = [[fakes.say("First")], [fakes.say("Second")]]

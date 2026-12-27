@@ -907,6 +907,26 @@ def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, p
     assert not adapter.open_calls(client.items)
 
 
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_restart_repairs_reused_ids_in_their_own_batch(client, provider):
+    adapter = client.provider = providers.PROVIDERS[provider]()
+    if provider == providers.RESPONSES:
+        call = {"type": "function_call", "call_id": "same"}
+    elif provider == providers.ANTHROPIC:
+        call = {"role": "assistant", "content": [{"type": "tool_use", "id": "same"}]}
+    else:
+        call = {"role": "assistant", "tool_calls": [{"id": "same"}]}
+    answer = adapter.tool_result("same", "completed")
+    boundary = {"role": "user", "content": "next"}
+    client.items = [call, boundary, call, answer, boundary, call]
+    assert client.repair_tool_pairs() == 2
+    missing = adapter.tool_result("same", agent.NO_RESULT)
+    if provider == providers.ANTHROPIC:
+        missing["content"][0]["is_error"] = True
+    assert client.items == [call, missing, boundary, call, answer, boundary, call, missing]
+    assert client.repair_tool_pairs() == 0
+
+
 def resume_stream(client, monkeypatch):
     fresh = stream.StreamingClient(client.h)
     fresh.log_to_stderr = False

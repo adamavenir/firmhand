@@ -1,4 +1,4 @@
-import { @notice } from "./transcript.mld"
+import { @notice, @resultItem } from "./transcript.mld"
 
 const @imageTypes = ["input_image", "image", "image_url"]
 const @textTypes = [null, "text", "input_text", "output_text"]
@@ -102,32 +102,45 @@ exe @mergeEdit(before, edited, tail, tokens, between, state, transfer) = [
   }
 ]
 
->> Insert missing outputs at the end of each contiguous group of tool calls and results, in dispatch order.
+>> A provider may reuse an ID across batches. Look past consecutive sibling calls, but never count a result
+>> from a later batch with the same ID. Other output items may separate the calls from their results.
 exe @pairCalls(items, text) = [
-  let @have = @items.filter(@item.type == "function_call_output").map(@item.call_id)
-  let @types = ["function_call", "function_call_output"]
-  let @ends = for @row in [...@items, {}] if !@types.includes(@row.type) => @mx.for.index
-  let @gaps = for @call in @items if @call.type == "function_call" && !@have.includes(@call.call_id) [
-    let @index = @mx.for.index
-    let @at = @ends.find(@item > @index)
-    => { at: @at, item: { type: "function_call_output", call_id: @call.call_id, output: @text } }
+  let @rows = for @row in @items => { ...@row, at: @mx.for.index }
+  let @groups = for @row in @rows if @row.type == "function_call" [
+    let @prev = @row.at - 1
+    if @prev >= 0 && @rows[@prev].type == "function_call" [ => [] ]
+    let @after = @rows.slice(@row.at).find(@item.type != "function_call")
+    let @end = @after.at ?? @rows.length
+    let @calls = @rows.slice(@row.at, @end)
+    let @tail = @rows.slice(@end)
+    let @stop = @tail.find(@item.type != "function_call_output")
+    let @at = @stop.at ?? @rows.length
+    let @missing = for @call in @calls if @tail.find(@item.call_id == @call.call_id).type != "function_call_output" [
+      => { at: @at, item: @resultItem("openai-responses", @call.call_id, @text) }
+    ]
+    => @missing
   ]
-  => @gaps
+  => @groups.flat()
+]
+
+exe @unanswered(tail, id) = [
+  let @next = @tail.find(@item.results.includes(@id) || @item.calls.includes(@id))
+  => !@next || !@next.results.includes(@id)
 ]
 
 >> Message APIs need results immediately after their assistant, even before already answered siblings.
 >> Chat (including Copilot) needs one message per call; Messages groups all missing blocks into one.
 exe @pairMessages(items, text, anthropic) = [
-  let @have = @items.map(@item.results).flat()
   let @groups = for @row in @items if @row.calls.length [
     let @at = @mx.for.index + 1
-    let @ids = @row.calls.filter(!@have.includes(@item))
+    let @tail = @items.slice(@at)
+    let @ids = @row.calls.filter(@unanswered(@tail, @item))
     if !@ids.length [ => [] ]
     if @anthropic [
       let @blocks = @ids.map({ type: "tool_result", tool_use_id: @item, content: @text, is_error: true })
       => [{ at: @at, count: @ids.length, item: { role: "user", content: @blocks } }]
     ]
-    => @ids.map({ at: @at, item: { role: "tool", tool_call_id: @item, content: @text } })
+    => @ids.map({ at: @at, item: @resultItem("openai-chat", @item, @text) })
   ]
   => @groups.flat()
 ]
