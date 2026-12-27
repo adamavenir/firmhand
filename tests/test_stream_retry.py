@@ -680,6 +680,37 @@ def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault)
     assert [a["op"] for a, _ in client.actions] == ["stream", "accept", "tool"] + saved
 
 
+def tool_output(provider, rows):
+    if provider == providers.RESPONSES:
+        return rows
+    if provider == providers.ANTHROPIC:
+        return [dict(type="tool_use", id=c["call_id"], name="mlld", input=json.loads(c["arguments"])) for c in rows]
+    tools = [dict(id=c["call_id"], function=dict(name="mlld", arguments=c["arguments"])) for c in rows]
+    return dict(role="assistant", tool_calls=tools)
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_stream_duplicate_ids_reject_only_the_malformed_batch(client, monkeypatch, provider):
+    send = client.provider.send
+    client.provider = providers.PROVIDERS[provider]()
+    if provider == providers.COPILOT:
+        client.provider.bridge = Mock()
+        client.provider.bridge.request.return_value = {"authenticated": True, "login": "fixture-user"}
+    monkeypatch.setattr(client.provider, "send", send)
+    client.cfg.update(provider=provider, max_turns=3)
+    batch = [fakes.call("mlld", i, source='show "ok"') for i in (1, 2)]
+    invalid = [*batch, batch[0]]
+    client.script = [dict(status="completed", output=tool_output(provider, rows)) for rows in (invalid, batch, batch)]
+    ran = []
+    client.execute_script = lambda args, k, *a, **kw: ran.append((client.meta["turn"], k)) or "ran"
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert ran == [(2, 1), (2, 2), (3, 1), (3, 2)]
+    assert client.meta["model_calls"] == 3 and client.meta["tool_calls"] == 4
+    assert "source" not in str(client.sends[1])
+    for items in (client.sends[1], fakes.transcript(client.h)):
+        assert str(items).count("duplicate tool call IDs") == 1
+
+
 @pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
 def test_interrupt_closes_only_pending_slots_even_if_an_older_call_reused_an_id(client, monkeypatch, provider):
     send = client.provider.send
@@ -692,18 +723,11 @@ def test_interrupt_closes_only_pending_slots_even_if_an_older_call_reused_an_id(
     calls = [fakes.call("mlld", i, source="show 1") for i in (1, 2, 3)]
     first, reused, protected = [c["call_id"] for c in calls]
 
-    def output(rows):
-        if provider == providers.RESPONSES:
-            return rows
-        if provider == providers.ANTHROPIC:
-            return [dict(type="tool_use", id=c["call_id"], name="mlld", input=json.loads(c["arguments"])) for c in rows]
-        tools = [dict(id=c["call_id"], function=dict(name="mlld", arguments=c["arguments"])) for c in rows]
-        return dict(role="assistant", tool_calls=tools)
-
     client.before_submit()
-    client.items = adapter.digest(dict(output=output([calls[1]])), True)[0] + [adapter.tool_result(reused, "earlier")]
+    prior = dict(output=tool_output(provider, [calls[1]]))
+    client.items = adapter.digest(prior, True)[0] + [adapter.tool_result(reused, "earlier")]
     client.withheld.add(protected)
-    client.script = [dict(status="completed", output=output(calls))]
+    client.script = [dict(status="completed", output=tool_output(provider, calls))]
     client.execute_script = lambda *a, **kw: "completed"
     client.observer = lambda event, data: client.cancel() if event == "tool_end" else None
     with pytest.raises(agent.Cancelled):

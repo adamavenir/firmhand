@@ -54,9 +54,18 @@ exe @providerReply(provider, output, stop, keep) = [
   => { items: @items, calls: @calls, answer: @text }
 ]
 
-exe @replyKind(calls, incomplete, answer) = [
-  if @calls.length || @incomplete [ => @answer.length ? "commentary" : "continue" ]
-  => @answer.trim().length ? "final" : "empty"
+>> Results can only be paired unambiguously within a single response. Never key this check on source or history.
+exe @checkBatch(result) = [
+  let @calls = @result.calls
+  if @calls.length < 2 || @calls.map(@item.call_id).unique().length == @calls.length [ => @result ]
+  let @warning = "[harness] No tools ran: duplicate tool call IDs in one response. Retry with a distinct ID per call."
+  => { items: @result.items.filter(@item.role == "user"), calls: [], answer: "", warning: @warning }
+]
+
+exe @replyKind(result, incomplete) = [
+  if @result.warning [ => "continue" ]
+  if @result.calls.length || @incomplete [ => @result.answer.length ? "commentary" : "continue" ]
+  => @result.answer.trim().length ? "final" : "empty"
 ]
 
 >> An empty completion must not add its reasoning to the next request, or discard new user input.
@@ -67,11 +76,15 @@ exe @acceptedItems(output, disposition, keep) = [
 
 >> Replay fields and accepted WebSocket input stay with the private planner, not the live exchange.
 exe @streamDigest(provider, output, stop, keep, cut, steers) = [
-  let @result = @providerReply(@provider, @output, @stop, @keep)
+  let @result = @checkBatch(@providerReply(@provider, @output, @stop, @keep))
   let @users = for @text in @steers => @userItem(@text, [])
-  let @kind = @replyKind(@result.calls, @cut != null || @users.length > 0, @result.answer)
+  let @kind = @replyKind(@result, @cut != null || @users.length > 0)
   let @items = @acceptedItems(@result.items, @kind, true)
-  let @notes = @cut != null ? [@notice({ kind: "cut", detail: @cut })] : []
+  let @notes = match [
+    @result.warning => ([@result.warning])
+    @cut != null => ([@notice({ kind: "cut", detail: @cut })])
+    * => ([])
+  ]
   >> Prepare the unfilled slots now: cancellation must not depend on another RPC or a session-wide ID lookup.
   let @stopped = for @call in @result.calls [
     => @resultItem(@provider, @call.call_id, "[interrupted by the user before this finished]")
@@ -88,32 +101,34 @@ exe @completion(disposition, previous) = [
 
 >> The host needs ordered call IDs. Keep the dispatch list and the empty-response counter in the loop.
 exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
-  let @response = @digest(@reply)
+  let @raw = @digest(@reply)
   let @tokens = @tokenUsage(@reply.usage)
   >> Refusals still cost tokens. Do not copy provider diagnostics, model names or incomplete details to the journal.
   let @usageOnly = {
     model: @cfg.model, status: @reply.status, "context"?: @cfg.provider == "copilot" ? @reply.context : null,
     usage: { cost_usd: @reply.usage.cost_usd }, _latency_s: @reply._latency_s
   }
-  let @billing = @response.refused ? @usageOnly : @reply
+  let @billing = @raw.refused ? @usageOnly : @reply
   let @accounting = @account(@totals, @tokens, @cfg, @billing, @balance, @request)
-  if @response.refused [
+  if @raw.refused [
     >> Without a reply, recording.mld writes just the context checkpoint, never an assistant record.
-    let @entry = { kind: "refusal", discarded_blocks: @response.discarded_blocks }
+    let @entry = { kind: "refusal", discarded_blocks: @raw.discarded_blocks }
     let @batch = { ...@accounting, disposition: "refused", entry: @entry, calls: [], display: [], more: false }
     => { batch: @batch, calls: [], blanks: 0 }
   ]
+  let @response = @checkBatch({ calls: @raw.calls, answer: @raw.answer, items: @raw.reply.output })
   let @calls = @response.calls.map(@item.call_id)
-  let @disposition = @replyKind(@calls, @reply.status == "incomplete", @response.answer)
+  let @disposition = @replyKind(@response, @reply.status == "incomplete")
   let @plan = @completion(@disposition, @previousBlanks)
   let @spoken = @disposition == "commentary" || @disposition == "final"
-  let @kept = @acceptedItems(@response.reply.output, @disposition, @cfg.keep_reasoning_items)
+  let @kept = @acceptedItems(@response.items, @disposition, @cfg.keep_reasoning_items)
   let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
   let @comment = @disposition == "commentary" ? @response.answer : null
   let @usage = @usageEvent(@accounting.usage.totals, @accounting.balance)
-  let @display = @assistantEvents(@reply.output ?? [], "commentary", @comment)
+  let @display = @response.warning ? [] : @assistantEvents(@reply.output ?? [], "commentary", @comment)
   let @batch = {
     "events"?: @cfg.diagnostic ? (@reply._events ?? { completed: 0, items: 0, count: 0 }) : null,
+    "warning"?: @response.warning,
     ...@accounting, disposition: @disposition, entry: @entry, calls: @calls, pending: @calls.length > 0,
     reply: { model: @reply.model, status: @reply.status, output: @kept, incomplete_details: @reply.incomplete_details },
     display: [@usage, ...@display], more: @plan.more

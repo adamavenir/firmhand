@@ -255,7 +255,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   configured with `stream: false` use buffered HTTP.
 - `response.mld` plans the batch for every provider, including empty retries, commentary, final replies and journal
   entries. A refusal stops the turn before dispatch. Only accounting, checkpoint metadata and a discarded block count
-  reach the host, never the refused output, summaries or raw refusal details.
+  reach the host, never the refused output, summaries or raw refusal details. Duplicate tool call IDs within one
+  response reject the entire batch before dispatch and produce a correction note instead of unpaired calls.
+  Identical scripts with distinct IDs and repeated batches (including their IDs) in later responses are valid.
 - `retry.mld` parses `Retry-After` (seconds or HTTP date) and calculates the next delay and retry counters.
   Providers classify errors. The shared loop emits a `retry` event with the delay and sanitized status for the TUI.
 - `tools.mld` parses strict JSON and checks the tool name, source and timeout. A rejected call gets an error result

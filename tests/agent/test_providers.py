@@ -564,6 +564,9 @@ def test_copilot_chunk_boundaries_and_finish_reasons(provider_call):
     assert message["content"][0]["text"] == "First second"
     assert [call["call_id"] for call in calls] == ["b", "a"]
     assert all(json.loads(call["arguments"]) == a["arguments"] for call in calls)
+    # A repeated SDK chunk field is not a second call, but two slots must reach batch validation intact.
+    for messages in ([{"toolRequests": [a, a]}], [{"toolRequests": [a]}] * 2, [first, dict(last, toolRequests=[a, a])]):
+        assert [c.get("call_id") for c in reply(messages)["output"]].count("a") >= 2
     assert reply([first]) == reply([last]) == {"status": "interrupted"}
     assert reply([{"toolRequests": [{"name": "mlld"}]}]) == {"status": "interrupted"}
     for reason in ("max_tokens", "length"):

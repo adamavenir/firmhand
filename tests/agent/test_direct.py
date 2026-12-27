@@ -64,6 +64,18 @@ def outputs(server):
     return [item["output"] for item in server.requests[-1]["input"] if item.get("type") == "function_call_output"]
 
 
+def test_direct_duplicate_ids_skip_siblings_but_allow_repeating_a_batch(standalone):
+    server, invoke = standalone
+    invalid = [fakes.call("mlld", i, source='output "ran" to "unexpected.txt"') for i in (1, 2, 2)]
+    batch = [fakes.call("mlld", i, source='show "ok"') for i in (1, 2)]
+    reply = invoke(invalid, batch, batch, [fakes.say("Done")])
+    assert reply["answer"] == "Done" and reply["usage"]["totals"]["model_calls"] == 4
+    assert not Path("unexpected.txt").exists()
+    assert str(server.requests[1]["input"]).count("duplicate tool call IDs") == 1
+    assert "unexpected.txt" not in str(server.requests[-1]["input"])
+    assert len(outputs(server)) == 4 and all(t.startswith("ok\n[exit 0") for t in outputs(server))
+
+
 def test_direct_workspace(standalone):
     server, invoke = standalone
     Path("sample.txt").write_text("from workspace")

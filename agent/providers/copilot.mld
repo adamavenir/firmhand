@@ -92,6 +92,17 @@ exe @validChunk(message, previous) = [
   => @count == @total && @index == @next
 ]
 
+>> Continuation chunks can echo requests from this message. Preserve duplicate slots within a chunk or
+>> across separate messages so the shared batch check sees them before dispatch.
+exe @chunkTools(messages, end, message) = [
+  let @tools = @message.toolRequests ?? []
+  let @index = @message.chunkIndex ?? 0
+  if !@index || !@tools.length || @tools.map(@item.toolCallId).unique().length != @tools.length [ => @tools ]
+  let @prior = @messages.slice(@end - @index, @end).map(@item.toolRequests ?? []).flat()
+  let @seen = @prior.map(@item.toolCallId)
+  => @tools.filter(!@seen.includes(@item.toolCallId))
+]
+
 exe @decode(result, chat) = [
   if @result.http [ => @failure({}, @result.http, null) ]
   let @u = @result.usage
@@ -123,10 +134,9 @@ exe @decode(result, chat) = [
   if @requests.some(!@item.toolCallId.isString() || !@item.toolCallId.length || !@item.name.isString()) [
     => { status: "interrupted" }
   ]
-  >> The SDK can repeat a request across chunks. Dispatch only the first occurrence, in arrival order.
-  let @ids = @requests.map(@item.toolCallId).unique()
-  let @calls = for @id in @ids [
-    let @call = @requests.find(@item.toolCallId == @id)
+  let @parts = for @message in @messages => @chunkTools(@messages, @mx.for.index, @message)
+  let @calls = for @call in @parts.flat() [
+    let @id = @call.toolCallId
     let @args = (@call.arguments ?? {}) | @pretty
     => { id: @id, type: "function", function: { name: @call.name, arguments: @args } }
   ]

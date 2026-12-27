@@ -7,7 +7,8 @@ import { @finishTurn } from "./transcript.mld"
 exe @commitPlan(batch, model, account, state, notices, status, chat, interrupted, fallback) = [
   let @roles = @batch.reply.output.map(@item.role)
   let @empty = @batch.disposition == "empty"
-  let @end = @finishTurn(@state.edited, @state.pending, @roles, @notices, @status, @empty,
+  let @warnings = @batch.warning ? [...@notices, @batch.warning] : @notices
+  let @end = @finishTurn(@state.edited, @state.pending, @roles, @warnings, @status, @empty,
                          @batch.more, @chat, @interrupted)
   let @edit = @editTransition("checkpoint", @state, {})
   let @rollback = @edit.rollback == "extend" && @fallback != null ? [...@fallback, ...@end.notes] : null
