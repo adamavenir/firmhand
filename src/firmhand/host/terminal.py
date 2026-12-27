@@ -268,7 +268,7 @@ class Composer(tui.InputArea):
                    "/accounts": "choose a saved account or provider"}
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
     groups = [
-        ("Conversation", {"/goal": "[--turns N] TASK · up to 8 paid turns by default · /goal stop",
+        ("Conversation", {"/goal": "TASK · automatic paid turns until done or blocked · /goal stop",
                           "/context": "view the working transcript",
                           "/tool": "inspect latest or /tool N · /tool N-M toggles a group",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
@@ -402,12 +402,18 @@ class Composer(tui.InputArea):
         else:
             host.viewing = False
             host.waiting = False
-            host._stop_goal("new message")
             expanded, images, labels, problems = host.compose(text)
             for problem in problems:
                 host.renderer.notice(clean(problem), "warn")
             message = attachments.Message(expanded, tuple(data for _, data in images), tuple(labels))
-            host.messages.put(Queued(message, draft, host.images, host.image_paths, host.pastes))
+            # Steer an active goal normally. Supersede a queued goal that the model hasn't seen yet.
+            with host._goal_lock:
+                superseded = host.goal is not None and not host.goal.sent
+                if superseded:
+                    host.goal = None
+                host.messages.put(Queued(message, draft, host.images, host.image_paths, host.pastes))
+            if superseded:
+                host.renderer.notice("Queued goal cancelled by new input.")
             host.images, host.image_paths, host.pastes = {}, {}, {}
             host.log.bottom()
 
@@ -555,10 +561,7 @@ class Queued:
 @dataclass
 class Goal:
     objective: str
-    limit: int
     sent: int = 0
-    scripts: int = 0
-    quiet: int = 0
 
 
 class Inbox(queue.Queue):
@@ -826,49 +829,44 @@ class Terminal(ui.PasteBuffer):
         if arg == "stop" and goal:
             self._stop_goal("no more automatic messages")
         elif goal:
-            self.renderer.notice(f"Goal {goal.sent}/{goal.limit} · {clean(goal.objective)} · /goal stop")
+            self.renderer.notice(f"Goal · {goal.sent} messages sent · {clean(goal.objective)} · /goal stop")
         elif arg in ("", "status", "stop", "help"):
-            self.renderer.notice("No active goal. /goal [--turns N] TASK · 1–50 paid turns, default 8.")
+            self.renderer.notice("No active goal. /goal TASK · automatic paid turns · /goal stop")
         elif self.needs_login or self.stopping or self.closed.is_set() or not self.messages.empty():
             self.renderer.notice("Start a goal after sign-in and pending input.")
         else:
-            limit = 8
             if arg.startswith("--"):
-                parts = arg.split(maxsplit=2)
-                if (len(parts) != 3 or parts[0] != "--turns" or not re.fullmatch(r"[1-9][0-9]?", parts[1])
-                        or int(parts[1]) > 50):
-                    self.renderer.notice("Use /goal --turns 1–50 TASK.")
-                    return
-                limit, arg = int(parts[1]), parts[2]
+                self.renderer.notice("Use /goal TASK. There is no goal turn limit.")
+                return
             objective = self.expand_pastes(arg).strip()
             if not objective or len(objective) > 4000 or self.images:
                 self.renderer.notice("Use a text goal of 1–4000 characters. Send images separately.")
                 return
             with self._goal_lock:
                 self.waiting = False
-                self.goal = Goal(objective, limit)
+                self.goal = Goal(objective)
                 self.messages.put(self.goal)
-            self.renderer.notice(f"Goal queued · up to {limit} paid turns · /goal stop")
+            self.renderer.notice("Goal queued · automatic paid turns, no turn limit · /goal stop")
 
     def _goal_entry(self, goal, answer):
         self.waiting = False
-        quiet = goal.quiet + 1 if goal.sent and goal.scripts == len(self.tools) else 0
-        plan = self.plan_goal(objective=goal.objective, limit=goal.limit, sent=goal.sent,
-                              answer=answer if goal.sent else "", quiet=quiet)
+        plan = self.plan_goal(objective=goal.objective, sent=goal.sent, answer=answer if goal.sent else "")
         # Input, including /goal stop, can arrive during planning. Claim the next submission
         # atomically with the last cancellation check, not before the mlld call.
         with self._goal_lock:
             if goal is not self.goal:
                 return None
-            if self.closed.is_set() or self.switch or self.stopping or not self.messages.empty():
+            if self.closed.is_set() or self.switch or self.stopping:
                 reason = "pending input"
             elif plan.get("stop"):
                 reason = plan["stop"]
-            elif goal.sent >= goal.limit or not plan.get("text"):
+            elif not plan.get("text"):
                 reason = "no continuation"
             else:
+                # Consume real input first, without losing a simultaneous completion or blocker above.
+                if not self.messages.empty():
+                    return None
                 goal.sent += 1
-                goal.scripts, goal.quiet = len(self.tools), quiet
                 return Queued(attachments.Message(plan["text"]), "", {}, {}, {})
             self.goal = None
         self.renderer.notice("Goal stopped: " + reason + ".")
@@ -878,7 +876,8 @@ class Terminal(ui.PasteBuffer):
         # Only this terminal can arm a goal. A busy start may already have been drained by steering(),
         # in which case the goal itself is the pending entry. Never use interim or replayed text.
         with self._goal_lock:
-            entry = self.goal if answer and self.messages.empty() else None
+            goal = self.goal
+            entry = goal if goal and answer and (goal.sent or self.messages.empty()) else None
         if entry is None:
             entry = self.messages.get()
         while isinstance(entry, Goal):

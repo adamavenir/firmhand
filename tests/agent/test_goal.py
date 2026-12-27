@@ -49,34 +49,34 @@ def test_goal_reaches_next_reply_then_stops_with_durable_messages(launch, termin
     assert "reported complete" in output and "Ordinary reply." in output
     assert len(server.requests) == 3
     prompts = [r["input"][-1]["content"][0]["text"] for r in server.requests]
-    assert "Goal (1/8): Verify the fixture." in prompts[0]
-    assert prompts[1].startswith("Continue goal (2/8): Verify the fixture.")
+    assert "Goal (1): Verify the fixture." in prompts[0]
+    assert prompts[1].startswith("Continue goal (2): Verify the fixture.")
     assert prompts[2] == "Is it ready?"
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     messages = [row["payload"]["text"] for row in history_events(directory) if row["type"] == "message"]
     assert messages == prompts
 
 
-@pytest.mark.parametrize("answer,limit,reason", [
-    ("Still working", 1, "turn limit reached"), ("I need a key.\nGOAL BLOCKED", 5, "waiting for you"),
+@pytest.mark.parametrize("answer,reason", [
+    ("I need a key.\nGOAL BLOCKED", "blocked"), ("Stopping as requested.\nGOAL STOPPED", "stopped by agent"),
 ])
-def test_goal_limits_and_blocked_reply(launch, terminal, monkeypatch, answer, limit, reason):
+def test_goal_agent_stop(launch, terminal, monkeypatch, answer, reason):
     server, _ = launch
     server.script = [[fakes.say(answer)]]
-    output = drive(monkeypatch, terminal, "/goal", "/goal --turns 51 invalid", f"/goal --turns {limit} Check.")
-    assert "No active goal" in output and "Use /goal" in output and reason in output
+    output = drive(monkeypatch, terminal, "/goal", "/goal --turns 5 invalid", "/goal Check.")
+    assert "No active goal" in output and "Use /goal" in output and "Goal stopped: " + reason in output
     assert len(server.requests) == 1 and "invalid" not in json.dumps(server.requests)
+    assert terminal.goal is None
 
 
-def test_goal_policy_only_uses_last_line_and_has_a_stall_limit(provider_call):
-    def step(answer, quiet):
-        return provider_call("goalStep", module="./goal.mld", objective="task", limit=5,
-                             sent=2, answer=answer, quiet=quiet)
+def test_goal_policy_only_uses_last_line_and_never_expires_by_count(provider_call):
+    def step(answer):
+        return provider_call("goalStep", module="./goal.mld", objective="task", sent=100, answer=answer)
 
-    assert "text" in step("GOAL DONE\nStill working", 1)
-    assert "text" in step("Not GOAL DONE", 0)
-    assert step("No changes", 2)["stop"] == "two replies without scripts"
-    assert step("OK\r\nGOAL DONE\r\n", 2)["stop"] == "reported complete"
+    assert "text" in step("GOAL DONE\nStill working")
+    assert "text" in step("Not GOAL STOPPED")
+    assert step("Next.")["text"].startswith("Continue goal (101): task")
+    assert step("OK\r\nGOAL DONE\r\n")["stop"] == "reported complete"
 
 
 @pytest.fixture
@@ -105,17 +105,20 @@ def test_busy_goal_waits_for_reply_without_steering(terminal):
     assert terminal.busy and terminal.goal is None and not terminal.steering()
 
 
-def test_goal_is_cancelled_when_input_arrives_during_planning(terminal):
+def test_steering_wins_during_planning_without_losing_goal(terminal):
     enter(terminal, "/goal do this")
     assert terminal.prompt().text == "do this"
 
     def race(**facts):
-        enter(terminal, "Actually stop here")
+        enter(terminal, "Focus on tests first")
         return {"text": "unwanted follow-up"}
 
     terminal.plan_goal = race
-    assert terminal.prompt("Next").text == "Actually stop here"
-    assert not terminal.goal and terminal.messages.empty()
+    assert terminal.prompt("Next").text == "Focus on tests first"
+    assert terminal.goal.sent == 1 and terminal.messages.empty()
+    terminal.plan_goal = lambda **facts: {"text": facts["objective"]}
+    assert terminal.prompt("Tests passed").text == "do this"
+    assert terminal.goal.sent == 2
 
 
 def test_failure_and_interrupt_forget_goal(terminal):
@@ -161,11 +164,11 @@ def test_stop_during_planning_does_not_send_another_message(terminal):
 
 
 def test_goal_is_not_renewed_by_status_or_other_goal(terminal):
-    enter(terminal, "/goal --turns 1 review")
+    enter(terminal, "/goal review")
     assert terminal.prompt().text == "review"
     enter(terminal, "/goal")
-    enter(terminal, "/goal --turns 50 other")
-    assert terminal.goal.objective == "review" and terminal.goal.limit == 1
+    enter(terminal, "/goal other")
+    assert terminal.goal.objective == "review" and terminal.goal.sent == 1
     assert terminal.messages.empty()
 
 
@@ -181,19 +184,37 @@ def test_goal_after_script_does_not_repeat_script(launch, terminal, monkeypatch,
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 42", description="Check result")],
                      [fakes.say("Next I will review the result.")], [fakes.say("Verified.\nGOAL DONE")]]
-    output = drive(monkeypatch, terminal, "/goal --turns 2 check the answer")
+    output = drive(monkeypatch, terminal, "/goal check the answer")
     assert "reported complete" in output
     assert len(server.requests) == 3
     items = server.requests[-1]["input"]
-    assert items[-1]["content"][0]["text"].startswith("Continue goal (2/2)")
+    assert items[-1]["content"][0]["text"].startswith("Continue goal (2)")
     assert sum(row.get("type") == "function_call_output" for row in items) == 1
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert sum(row["type"] == "tool_call" for row in history_events(directory)) == 1
 
 
-def test_goal_stalls_after_two_replies_without_scripts(launch, terminal, monkeypatch):
+def test_goal_continues_without_scripts_beyond_old_budget(launch, terminal, monkeypatch):
     server, _ = launch
-    server.script = [[fakes.say("Next.")], [fakes.say("Next.")]]
+    server.script = [[fakes.say(f"Progress {i}.")] for i in range(8)] + [[fakes.say("Finished.\nGOAL DONE")]]
     output = drive(monkeypatch, terminal, "/goal Keep going")
-    assert "two replies without scripts" in output
-    assert len(server.requests) == 2
+    assert "reported complete" in output and len(server.requests) == 9
+    assert server.requests[-1]["input"][-1]["content"][0]["text"].startswith("Continue goal (9): Keep going")
+
+
+def test_stop_request_via_steering(terminal, provider_call):
+    terminal.plan_goal = lambda **facts: provider_call("goalStep", module="./goal.mld", **facts)
+    enter(terminal, "/goal review")
+    terminal.prompt()
+    enter(terminal, "Please stop working on this now.")
+    assert terminal.steering()[0].text == "Please stop working on this now."
+    enter(terminal, "What did you find?")
+    assert terminal.prompt("Stopping.\nGOAL STOPPED").text == "What did you find?"
+    assert terminal.goal is None
+
+
+def test_input_replaces_unsent_goal(terminal):
+    enter(terminal, "/goal old request")
+    enter(terminal, "Do this instead")
+    assert terminal.prompt().text == "Do this instead"
+    assert terminal.goal is None and terminal.messages.empty()

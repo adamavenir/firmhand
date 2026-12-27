@@ -1,17 +1,17 @@
->> Only an explicit terminal command supplies a goal. Replies can stop it, never start or extend it.
-exe @goalStep(objective, sent, limit, answer, quiet) = [
+>> Only a terminal command can start a goal. Only the final line of a completed reply can end it here.
+exe @goalStep(objective, sent, answer) = [
   let @last = @answer.trim().split("\n").slice(-1)[0].trim()
   if @sent > 0 [
     if @last == "GOAL DONE" [ => { stop: "reported complete" } ]
-    if @last == "GOAL BLOCKED" [ => { stop: "waiting for you" } ]
-    if @sent >= @limit [ => { stop: "turn limit reached" } ]
-    if @quiet >= 2 [ => { stop: "two replies without scripts" } ]
+    if @last == "GOAL BLOCKED" [ => { stop: "blocked" } ]
+    if @last == "GOAL STOPPED" [ => { stop: "stopped by agent" } ]
   ]
   let @verb = @sent == 0 ? "Goal" : "Continue goal"
-  let @request = `${@verb} (${@sent + 1}/${@limit}): ${@objective}`
-  let @scope = "No new approvals. Check prior results before acting; do not repeat completed work."
-  let @end = "End with GOAL DONE on its own line when finished, or GOAL BLOCKED if you need my input."
-  => { text: `${@request}\n${@scope} ${@end} Otherwise keep working.` }
+  let @request = `${@verb} (${@sent + 1}): ${@objective}`
+  let @scope = "Honor later user instructions. No new approvals. Check prior results; do not repeat completed work."
+  let @end = "End with a line of its own: GOAL DONE when finished, GOAL STOPPED if asked to stop,"
+  let @block = "or GOAL BLOCKED if you cannot proceed. Explain blockers first. Otherwise keep working."
+  => { text: `${@request}\n${@scope} ${@end} ${@block}` }
 ]
 
 export { @goalStep }

@@ -40,17 +40,18 @@ When starting a new chat in a folder with project instructions or skills, the TU
 those files. The decision is saved under `projects` in `config.json`. Without an explicit yes, headless
 runs omit these files and warn on stderr. This setting controls context, not permission to execute scripts.
 
-`/goal TASK` starts a terminal-only series of up to eight **paid user turns**, including the first.
-Use `/goal --turns N TASK` for 1–50. A turn can involve many model requests and tools; this is not a cost cap.
-If busy, the task waits for the current reply without steering or interrupting scripts. The terminal expands each
-step into a visible, recorded user message. Only use this for work you want continued without another Enter.
-The model can end a reply with `GOAL DONE` or `GOAL BLOCKED` on a line of its own. These are self-reports,
-not verification. Without a marker the terminal continues, stopping after two consecutive replies without scripts.
+`/goal TASK` starts automatic **paid turns with no goal-specific turn limit** in this terminal.
+If busy, it waits for the current reply without interrupting scripts. Each step is a visible, recorded
+user message. Existing provider and session limits still apply. Only start work you want continued without
+another Enter. A progress report, even without scripts, does not end a goal.
 
-`/goal` shows progress. `/goal stop` cancels future messages, not work already submitted; Esc interrupts the
-current turn too. A new ordinary message, shell command, interruption or failure ends automatic follow-ups.
-Goals are text-only. Resume and fork retain submitted messages but never restart a goal. No new permissions,
-background service or separate model session are involved.
+`/goal` shows the objective and number of goal messages sent. Steer with ordinary messages, including a request
+to stop. The agent signals completion, a blocker or a stop request with `GOAL DONE`, `GOAL BLOCKED` or
+`GOAL STOPPED` on the last line of its reply. These are self-reports, not verification.
+
+`/goal stop` cancels future messages directly without waiting for a reply. Esc interrupts the current turn too.
+A new message before the first goal submission replaces the queued goal. Shell input, interruption and failure
+end automatic follow-ups. Resume and fork never restart goals. No new permissions or separate model session.
 
 These TUI commands are local. They never add a prompt or steer a running batch:
 
