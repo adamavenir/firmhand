@@ -89,7 +89,7 @@ class Recorder:
         self.usage = dict(tokens={}, cost=0)
         self.counters = ["model_calls", "input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens",
                          "reasoning_tokens", "last_context_tokens"]
-        self.save(replace=True)
+        self.save("replace")
 
     def begin(self, turn, action):
         host = self.host
@@ -100,13 +100,12 @@ class Recorder:
         self.counters = list(action["totals"])
         self.start = len(host.items)
         self.prompts = [host.items[i - len(host.prompt_tail)] for i, prompt in enumerate(host.prompt_tail) if prompt]
-        if self.start != (host.recorded_length or 0) + len(self.prompts) or not all(host.prompt_tail):
-            host.recorded_length = None
-        if self.calls:
-            self.save(pending=True)
+        if action["checkpoint"] in ("batch_append", "batch_replace"):
+            self.save(action["checkpoint"])
             host.save_meta()
 
-    def save(self, *, pending=False, replace=False, interrupted=False):
+    def save(self, mode, *, interrupted=False):
+        pending = mode in ("batch_append", "batch_replace")
         host, meta = self.host, self.host.meta
         closing = self.calls and not pending
         selection = dict(model=host.cfg.get("model") or "", effort=host.cfg.get("reasoning_effort"))
@@ -119,7 +118,7 @@ class Recorder:
         end = self.start + len(self.output) + len(self.calls)
         snapshot = None
         notes = [] if pending else host.items[end:]
-        if replace or interrupted or host.recorded_length is None or host.edited_pending:
+        if mode in ("replace", "batch_replace"):
             snapshot = host.items + output if pending else host.items
             notes = []
         fallback = host.rollback if host.edited_pending else None

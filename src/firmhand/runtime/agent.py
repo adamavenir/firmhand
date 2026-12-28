@@ -1701,9 +1701,14 @@ class StreamHost(SessionHost):
         new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
         return new_items, calls, reply
 
-    def empty_stream(self, empty_replies, retry):
+    def save_stream_checkpoint(self, record=None):
         self.save_transcript()
+        if record is not None:
+            record()
         self.save_meta()
+
+    def empty_stream(self, empty_replies, retry, record=None):
+        self.save_stream_checkpoint(record)
         if not retry:
             return ("the model returned no assistant text or tool calls in 3 consecutive responses; "
                     "no final answer was received")
@@ -1761,11 +1766,10 @@ class StreamHost(SessionHost):
         self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
         self.flush_notes()                                 # so transcript.json is exactly what the next call sends
 
-    def commit_stream(self, calls, line):
+    def commit_stream(self, calls, line, record=None):
         if self.cfg.get("status_line", True):
             self.append_note(line)
-        self.save_transcript()
-        self.save_meta()
+        self.save_stream_checkpoint(record)
         self.log(line[10:] + f" | {len(calls)} tool calls | {len(self.items)} items")
 
 

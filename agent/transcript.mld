@@ -60,6 +60,8 @@ exe @turnRoute(more, chat, empty, interrupted) = match [
   * => "stop"
 ]
 
+exe @checkpointMode(pending, changed) = [ => (@pending || @changed) ? "replace" : "append" ]
+
 >> A between-prompt edit was already sent to the live loop, but the tape still needs a replacement.
 >> A new user item can contain local images that the host freezes on save, so refresh both views.
 exe @finishTurn(edited, pending, roles, notices, status, empty, more, chat, interrupted) = [
@@ -68,7 +70,8 @@ exe @finishTurn(edited, pending, roles, notices, status, empty, more, chat, inte
   let @notes = @empty ? @warnings : [...@warnings, @developer(@statusLine(@status))]
   let @route = @turnRoute(@more, @chat, @empty, @interrupted)
   => {
-    notes: @notes, snapshot: @pending || @replace, update: @replace ? "replace" : "append",
+    notes: @notes, snapshot: @checkpointMode(@pending, @replace) == "replace",
+    update: @replace ? "replace" : "append",
     route: @route, steer: @chat && @route == "continue"
   }
 ]
@@ -179,5 +182,5 @@ exe @resultItem(provider, id, output) = [
   bail "Unknown tool result format"
 ]
 
-export { @developer, @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
-         @recoveryNotes, @recoverInput, @replaceImages, @portable }
+export { @checkpointMode, @developer, @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn,
+         @advance, @recoveryNotes, @recoverInput, @replaceImages, @portable }

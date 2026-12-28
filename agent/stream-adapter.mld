@@ -2,7 +2,7 @@ import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
 import { @streamAttempt } from "./stream-retry.mld"
 import { @account } from "./usage.mld"
 import { @completion } from "./response.mld"
-import { @statusLine, @resultItem } from "./transcript.mld"
+import { @checkpointMode, @statusLine, @resultItem } from "./transcript.mld"
 
 >> Stream callbacks use zero-based positions and provider IDs, not one-based tape slots.
 exe @toolExchange(exchange, slot, id, action) = [
@@ -42,14 +42,28 @@ exe @streamRequest(cfg, services, prior) = [
   let @kind = @reply.refused ? "refused" : @reply.disposition
   let @calls = @reply.incomplete ? @reply.calls.map({ ...@item, invalid: true }) : (@reply.calls ?? [])
   let @plan = @completion(@kind, @prior.blanks)
-  let @batch = { ...@bill, turn: @reply.turn, disposition: @kind, pending: @calls.length > 0, more: @plan.more }
+  >> A delta can replay a tail of user prompts, but not interleaved notes or a revised prefix.
+  let @prefix = @reply.prefix
+  let @changed = @prefix.recorded == null || @prefix.slots != @prefix.prompts
+  let @dirty = @changed || @prefix.rows != (@prefix.recorded ?? 0) + @prefix.slots
+  let @batch = {
+    ...@bill, turn: @reply.turn, disposition: @kind, pending: @calls.length > 0, more: @plan.more, dirty: @dirty
+  }
   => { batch: @batch, calls: @calls, blanks: @plan.blanks }
 ]
 
 exe @streamOpen(cfg, batch, blanks, exchange) = [
   let @eligible = @cfg.provider == "anthropic" && @batch.pending
   let @cache = @eligible ? @cachePlan(@cfg, @batch.usage.tokens, @batch.balance.cost_usd) : null
+  >> Tools need a durable opening before dispatch. Text waits for the post-edit checkpoint.
+  let @mode = @checkpointMode(@batch.dirty, false)
+  let @opening = match [
+    @batch.pending => `batch_${@mode}`
+    @batch.disposition == "refused" || @batch.disposition == "empty" => @mode
+    * => "defer"
+  ]
   let @charge = {
+    checkpoint: @opening,
     "cache"?: @refreshAllowed(@cache, @batch.balance.cost_usd, 0) ? @cache : null,
     turn: @batch.turn, totals: @batch.usage.totals, balance: @batch.balance,
     cost: @batch.journal.cost_usd, latency: @batch.journal.latency_s
@@ -73,7 +87,8 @@ exe @streamCommit(batch, opened, results, exchange) = [
   if @batch.disposition == "empty" [ => {} ]
   let @status = @batch.pending ? @results.receipt.status : @opened.status
   if !@status.turn || @status.turn != @batch.turn => bail "Missing stream checkpoint facts"
-  let @saved = @exchange({ op: "commit", turn: @status.turn, line: @statusLine(@status) })
+  let @mode = @checkpointMode(@batch.dirty, @status.edited)
+  let @saved = @exchange({ op: "commit", turn: @status.turn, line: @statusLine(@status), checkpoint: @mode })
   if !@saved.ok || @saved.turn != @status.turn => bail "Unexpected stream checkpoint acknowledgement"
   => { cost: @saved.cost }
 ]

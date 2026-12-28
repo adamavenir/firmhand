@@ -199,3 +199,51 @@ def test_declined_transfer_never_retags_a_local_save(shared_session):
         web.add_user_context("local only")
         assert replay_screen(folder)["account_tag"] == tag
     assert len(server.requests) == 1
+
+
+def test_live_loop_selects_deltas_and_mid_turn_replacements(shared_session, monkeypatch):
+    server, folder = shared_session
+    server.script.extend([[fakes.say("first")], [fakes.call("mlld", 1, source="show 1")], [fakes.say("after edit")]])
+    plans = []
+    apply = stream.StreamTurn.apply
+
+    def watch(self, action):
+        if action["op"] in ("accept", "commit"):
+            plans.append(action["checkpoint"])
+        return apply(self, action)
+
+    def edit(*args, **kwargs):
+        (folder / "transcript.json").write_text(json.dumps([{"role": "user", "content": "shorter"}]))
+        return "one result"
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", watch)
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        web.execute_script = edit
+        web.submit("hello")
+        web.submit("run")
+    assert plans == ["defer", "replace", "batch_append", "replace", "defer", "append"]
+    saved = replay_screen(folder)
+    assert saved["items"] == fakes.transcript(folder)
+    assert "first" not in str(saved["items"]) and str(saved["items"]).count("one result") == 1
+
+
+@pytest.mark.parametrize("bad", [None, "append", "defer", "batch_append"])
+def test_missing_opening_plan_stops_before_dispatch(shared_session, monkeypatch, bad):
+    server, folder = shared_session
+    server.script.extend([[fakes.call("mlld", 1, source="show 1")], [fakes.say("unexpected")]])
+    apply = stream.StreamTurn.apply
+
+    def corrupt(self, action):
+        if action["op"] == "accept":
+            action = dict(action, checkpoint=bad)
+        return apply(self, action)
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        web.execute_script = lambda *a, **kw: pytest.fail("uncommitted tool ran")
+        with pytest.raises(stream.HistoryError, match="checkpoint|recorded prefix"):
+            web.submit("hello")
+        assert web.meta["turn"] == 0
+    assert len(server.requests) == 1

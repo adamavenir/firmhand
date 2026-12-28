@@ -740,7 +740,9 @@ class StreamTurn:
             return self.failed_attempt(exc)
         self.credentials = None
         self.phase = "received"
-        receipt = dict(turn=host.pending_turn, billing=self.billing_facts())
+        prefix = dict(recorded=host.recorded_length, rows=len(host.items), slots=len(host.prompt_tail),
+                      prompts=sum(host.prompt_tail))
+        receipt = dict(turn=host.pending_turn, billing=self.billing_facts(), prefix=prefix)
         if host.refusal_details(self.response) is not None:
             self.disposition = "refused"
             return dict(receipt, refused=True)
@@ -848,6 +850,20 @@ class StreamTurn:
         self.phase = "result"
         return dict(slot, ok=True, facts=facts)
 
+    def checkpoint(self, action):
+        mode = action.get("checkpoint")
+        if action["op"] == "accept":
+            allowed = ("batch_append", "batch_replace") if self.calls else ("defer",)
+        else:
+            allowed = ("append", "replace")
+        if mode not in allowed:
+            raise HistoryError("Invalid stream checkpoint plan")
+        if self.recorder:
+            if mode in ("append", "batch_append") and self.host.recorded_length is None:
+                raise HistoryError("Cannot append without a recorded prefix")
+            if mode in ("append", "replace"):
+                return lambda: self.recorder.save(mode)
+
     def apply(self, action):
         host = self.host
         host._check_cancel()
@@ -858,6 +874,7 @@ class StreamTurn:
             expected = "accept" if self.disposition in ("commentary", "continue", "final") else self.disposition
             if op != expected:
                 raise HistoryError("Unexpected stream disposition")
+            record = self.checkpoint(action)
             self.charge(action)
             if self.recorder:
                 self.recorder.begin(self, action)
@@ -865,10 +882,7 @@ class StreamTurn:
             host.cache_plan = action.get("cache")
             if op == "refused":
                 self.failure = "stopped_refusal", host.handle_refusal(self.response)
-                host.save_transcript()
-                if self.recorder:
-                    self.recorder.save()
-                host.save_meta()
+                host.save_stream_checkpoint(record)
                 self.phase = "stopped"
                 return {"ok": True}
             if op == "empty":
@@ -877,10 +891,7 @@ class StreamTurn:
                         or type(action.get("retry")) is not bool):
                     raise HistoryError("Invalid empty stream acknowledgement")
                 host.items.extend(self.items)
-                if self.recorder:
-                    host.save_transcript()
-                    self.recorder.save()
-                error = host.empty_stream(int(count), action["retry"])
+                error = host.empty_stream(int(count), action["retry"], record)
                 if error:
                     self.failure = "error", error
                 self.phase = "stream"
@@ -915,9 +926,7 @@ class StreamTurn:
                     or not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
                     or line.splitlines() != [line]):
                 raise HistoryError("Invalid stream checkpoint")
-            host.commit_stream(self.calls, line)
-            if self.recorder:
-                self.recorder.save()
+            host.commit_stream(self.calls, line, self.checkpoint(action))
             if self.steers:
                 host.steered(self.steers)
                 self.steers = []
@@ -932,7 +941,7 @@ class StreamTurn:
         self.results_at = None
         self.host.prepare_stream_checkpoint(self.start, self.calls)
         self.phase = "commit"
-        return {"ok": True, "status": status_facts(self.host)}
+        return {"ok": True, "status": dict(status_facts(self.host), edited=self.host.edited_pending)}
 
     def run(self):
         host = self.host
@@ -991,7 +1000,7 @@ class StreamTurn:
             if self.results_at is not None and len(host.items) >= self.results_at:
                 host.items.extend(self.stopped[len(host.items) - self.results_at:])
                 if self.recorder:
-                    self.recorder.save(interrupted=True)
+                    self.recorder.save("replace", interrupted=True)
             raise
         finally:
             host.provider_post = None
