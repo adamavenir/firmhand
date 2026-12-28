@@ -1,5 +1,22 @@
 import { @sending } from @firmhand/provider
-import { @displayPost } from "./providers/transport.mld"
+import { @streamDigest } from "./response.mld"
+import { @apiComplete } from "./providers/completion.mld"
 
-const @result = @displayPost(@input.sdk, @sending)
-=> @result
+const @request = @input.sdk
+const @cfg = { ...@request.cfg, display: { wire: true, summaries: true } }
+const @first = @apiComplete(@cfg, @request.items, @sending)
+const @result = match [
+  @first.status == "unsupported_options" => @apiComplete({ ...@cfg, no_options: true }, @request.items, @sending)
+  * => @first
+]
+const @reply = @result.reply
+>> Only the adapter can attach a plan. Provider-supplied fields stay inside reply.
+const @plan = match [
+  @reply.refusal != null => { disposition: "refused" }
+  @reply.status == "completed" || @reply.status == "incomplete" => [
+    => @streamDigest(@request.provider, @reply.output, @reply.stop_reason, @request.cfg.keep_reasoning_items,
+                    @reply.status == "incomplete", [])
+  ]
+  * => null
+]
+=> { ...@result, "plan"?: @plan }

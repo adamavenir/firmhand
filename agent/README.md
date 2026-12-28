@@ -239,7 +239,8 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   levels must be supported; saved or configured levels use the nearest offered level, preferring higher on ties.
   It builds driver settings from model options, pricing and host session facts. The host supplies catalog levels
   and keeps credentials, endpoint selection and sandbox configuration out of the selection calls.
-- `providers/transport.mld` handles HTTP requests with host-scoped key injection. `providers/chat.mld` and
+- `providers/transport.mld` handles HTTP requests with host-scoped key injection. `providers/completion.mld`
+  selects the request builder and reply reader for each HTTP provider. `providers/chat.mld` and
   `providers/chat_options.mld` handle Chat Completions, tool-call fragments, reasoning controls and vendor
   signatures. `providers/anthropic.mld` handles Messages, signed thinking, tool blocks and prompt caching.
   `providers/copilot.mld` builds the history events for the official SDK, joins reply chunks, deduplicates tool
@@ -368,8 +369,9 @@ host sends the context update separately with the next message so it can include
 For Anthropic tool batches, `keepalive.mld` plans and bills refreshes of a live five-minute cache.
 Terminal and standalone keep the request in the interpreter and run `warm.mld` alongside the tool.
 Streaming hosts keep the request in memory, recheck the account at each timer tick that triggers a read,
-and use the same mlld policy and billing for native HTTP and SDK requests. The workspace never receives
-the request. Only a non-streaming `max_tokens: 0` copy goes back to the original endpoint.
+and use the same mlld policy and billing for native HTTP and SDK requests. `hosted-refresh.mld` runs without
+callbacks or reply reducers under the tool deadline. The workspace never receives the request.
+Only a non-streaming `max_tokens: 0` copy goes back to the original endpoint.
 `cache_keepalive_s` defaults to 240 seconds from request start (0 or null disables it);
 `cache_keepalive_max` caps reads per command. Paid refreshes count toward session usage and `max_cost_usd`,
 not turns or context size. Refreshes stop on expiry, failure, a partial hit or exhausted savings. The tool has
@@ -485,6 +487,9 @@ Responses, Chat Completions and Anthropic Messages, including buffered HTTP. The
 wire settings to a tape-free interpreter with a secret scoped to the validated endpoint. Before sending, mlld
 waits for `@firmhand/provider.sending(wire)` to validate the deployment and record the uncredentialed request.
 A Chat gateway rejecting `stream_options` gets one rebuilt request with its own acknowledgement.
+The same invocation runs `response.mld`'s `@streamDigest` and returns the replay and dispatch plan alongside
+(not inside) the raw reply. A provider extension cannot substitute for a missing plan. WebSocket, SDK and older
+interpreter replies use the same digest in a separate private planner.
 Only text, provider summaries and block boundaries go to the UI;
 private tool fragments count as activity but are not displayed. Stopping a reply keeps the text already shown.
 A late refusal cannot retract displayed deltas, but discards the response before tool dispatch. The native 5 MiB

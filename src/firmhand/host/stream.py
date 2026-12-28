@@ -549,6 +549,7 @@ class StreamTurn:
         else:
             cfg, items = host.request_inputs(kind)
         cfg.update(base=base, keyed=bool(key), user_agent=host.user_agent,
+                   keep_reasoning_items=bool(host.cfg.get("keep_reasoning_items", True)),
                    stream_idle_timeout_ms=round(1000 * providers.response_timeout(host)),
                    cache_keepalive_s=0 if host._keepalive_off else host.cfg.get("cache_keepalive_s"))
         payload = dict(provider=provider, cfg=cfg, items=items, cache=cache, prefix=prefix)
@@ -596,8 +597,13 @@ class StreamTurn:
         with provider_project(project(), *target) as root:
             with contextlib.closing(mlldlive.LiveMlld(self.planner.live.argv, str(root), env, os.devnull)) as live:
                 check()
-                exchange = Exchange(live, DISPLAY, True, sending, check, HistoryError)
-                frame = exchange.execute(payload, state={}, write=receive)
+                if cache:
+                    entry = root / "hosted-refresh.mld"
+                    req = live.request("execute", filepath=str(entry), payload=payload, tape=False)
+                    frame = req.wait(float("inf"), on_wait=check)
+                else:
+                    exchange = Exchange(live, DISPLAY, True, sending, check, HistoryError)
+                    frame = exchange.execute(payload, state={}, write=receive)
         host._check_cancel()
         if "error" in frame:
             raise HistoryError("Provider request failed in mlld")
@@ -610,6 +616,10 @@ class StreamTurn:
         if result.get("http") and key and key in str(result["body"]):
             result["body"] = "Provider rejected the request (details withheld)."
         reply = self.provider_result(result)
+        # Never read a plan from the provider's extensible reply object.
+        self.native_plan = result.get("plan")
+        if not isinstance(self.native_plan, dict):
+            raise HistoryError("Missing native response plan")
         if provider == providers.ANTHROPIC:
             host._cache_t0 = sent
             host.request_ends = result["ends"]
@@ -750,6 +760,7 @@ class StreamTurn:
 
     def attempt(self, reuse=False):
         host = self.host
+        self.native_plan = None
         if self.chain is None and not reuse:
             self.credentials = None
             try:
@@ -780,14 +791,21 @@ class StreamTurn:
             self.disposition = "refused"
             return dict(receipt, refused=True)
         incomplete = self.response.get("status") == "incomplete"
-        cut = json.dumps(self.response.get("incomplete_details")) if incomplete else None
-        with host.private_planner() as planner:
-            planner.on_wait = lambda *_: host._check_cancel()
-            plan = planner.pure("response.mld", "streamDigest", provider=host.provider.name,
-                                output=self.response.get("output"), stop=self.response.get("stop_reason"),
-                                keep=bool(host.cfg.get("keep_reasoning_items", True)), cut=cut, steers=self.steers)
+        plan = self.native_plan
+        if plan is None:
+            # SDK, WebSocket and older interpreter replies arrive without a native HTTP envelope.
+            with host.private_planner() as planner:
+                planner.on_wait = lambda *_: host._check_cancel()
+                plan = planner.pure("response.mld", "streamDigest", provider=host.provider.name,
+                                    output=self.response.get("output"), stop=self.response.get("stop_reason"),
+                                    keep=bool(host.cfg.get("keep_reasoning_items", True)), incomplete=incomplete,
+                                    steers=self.steers)
+        if plan["disposition"] == "refused":
+            raise HistoryError("Unexpected refusal during replay planning")
         self.items, self.calls, self.text = plan["items"], plan["calls"], plan["answer"]
         self.notices, self.disposition = plan["notes"], plan["disposition"]
+        if plan.get("cut_prefix"):
+            self.notices.append(plan["cut_prefix"] + json.dumps(self.response.get("incomplete_details")))
         self.stopped = plan["stopped"]
         return dict(receipt, calls=self.calls, incomplete=incomplete, disposition=self.disposition)
 

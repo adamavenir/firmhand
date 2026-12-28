@@ -1,0 +1,71 @@
+import { @send, @route } from "./transport.mld"
+import { @streamRequest, @markedBody, @anthropicBody, @assembleAnthropic, @readAnthropic } from "./anthropic.mld"
+import { @chatBody, @assembleChat, @readChat } from "./chat.mld"
+import { @retryAfter, @transportFailure } from "../retry.mld"
+import { @body, @assemble, @failure, @readEvents } from "./openai.mld"
+
+exe @decoded(cfg, r) = [
+  if @r.reply [ => @r.reply ]
+  let @wire = @cfg.provider_history
+  if @wire && !@r.body.isObject() [ => { status: "interrupted" } ]
+  if @cfg.provider == "anthropic" [ => @assembleAnthropic(@r.body, @cfg.diagnostic, @wire) ]
+  if @cfg.provider == "openai-chat" [ => @assembleChat(@r.body, @cfg.diagnostic, @wire) ]
+  if @wire && @r.body.error [ => @failure(@r.body, null, null) ]
+  if @wire [
+    let @finished = @r.body.status == "completed" || @r.body.status == "incomplete"
+    if !@finished || !(@r.body.output ?? []).isArray() [ => { status: "interrupted" } ]
+  ]
+  => @assemble(@r.body, @cfg.diagnostic)
+]
+
+exe @apiComplete(cfg, items, trace = null) = [
+  let @chat = @cfg.provider == "openai-chat"
+  let @claude = @cfg.provider == "anthropic"
+  let @target = @route(@cfg)
+  let @url = @target.url
+  let @request = match [
+    @claude && @cfg.provider_history => @streamRequest(@cfg, @items)
+    @claude => { body: @anthropicBody(@cfg, @items) }
+    @chat => { body: @chatBody(@cfg, @items) }
+    * => { body: @body(@cfg, @items) }
+  ]
+  if @trace != null [
+    >> The host checks the deployment before every POST. Preserve integer fields across host:call.
+    let @record = { ...@request, no_options: @cfg.no_options ?? false } | @pretty
+    let @ready = @trace(@record)
+    if @ready != true => bail "Request not acknowledged"
+  ]
+  let @post = @claude && @cfg.provider_history ? @markedBody(@request) : @request.body
+  let @options = { method: "POST", headers: @target.headers, body: @post }
+  let @reader = match @cfg.provider [
+    "anthropic" => @readAnthropic
+    "openai-chat" => @readChat
+    * => @readEvents
+  ]
+  let @start = @now.parseTime()
+  let @sent = try @send(@cfg, @url, @options, @reader)
+  let @end = @now.parseTime()
+  let @r = @sent.ok ? @sent.value : { ok: true, reply: @transportFailure(@sent.error) }
+  if @chat && @r.status == 400 && @post.stream_options && !@cfg.no_options [
+    let @error = @r.body | @pretty
+    if @error.includes("stream_options") [ => { status: "unsupported_options", http: 400 } ]
+  ]
+  let @after = @retryAfter(@r.retryAfter ?? @r.headers["retry-after"], @end)
+  if !@r.ok [
+    if @cfg.provider_history [ => { http: @r.status, body: @r.body, after: @after } ]
+    => @failure(@r.body, @r.status, @after)
+  ]
+  let @reply = @decoded(@cfg, @r)
+  if @cfg.provider_history [
+    let @freeze = @claude && @cfg.cache_keepalive_s && @reply.stop_reason == "tool_use"
+    let @ends = @claude ? @cfg.request_ends.concat([@post.messages.length]).slice(-3) : null
+    => { reply: @reply, after: @after, "prefix"?: @freeze ? @post : null, "ends"?: @ends }
+  ]
+  let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
+  let @warm = @claude && @cfg.cache_keepalive_s && @reply.status == "completed"
+  let @tools = @warm && @reply.output.some(@item.type == "function_call")
+  let @prefix = @tools ? { start: @start, url: @url, options: @options } : null
+  => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0, "_prefix"?: @prefix }
+]
+
+export { @apiComplete }

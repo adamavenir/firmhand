@@ -1,8 +1,10 @@
 """Compare private mlld request planning with the legacy wire contract, using local providers only."""
 import copy
+import json
 
 import pytest
 
+import fakes
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import FakeResponses, call, make_session, say
 from firmhand import copilot_bridge
@@ -85,6 +87,14 @@ def test_native_http_never_round_trips_through_python_wire_adapters(tmp_path, mo
         def legacy(*args, **kwargs):
             pytest.fail("HTTP provider left the native request lifecycle")
 
+        pure = History.pure
+
+        def no_digest_rpc(self, module, function, **args):
+            if function == "streamDigest":
+                pytest.fail("started a separate planner after the native HTTP reply")
+            return pure(self, module, function, **args)
+
+        monkeypatch.setattr(History, "pure", no_digest_rpc)
         monkeypatch.setattr(adapter, "supports_host_modules", guard)
         monkeypatch.setattr(client, "provider_request", legacy)
         monkeypatch.setattr(providers, "_post", legacy)
@@ -99,6 +109,87 @@ def test_native_http_never_round_trips_through_python_wire_adapters(tmp_path, mo
             assert traced == server.requests
         if provider == providers.CHAT:
             assert client._no_stream_options and "stream_options" not in traced[1]
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_native_digest_is_bound_to_this_response_not_provider_extensions(tmp_path, monkeypatch, stream):
+    server = FakeResponses([[call("mlld", 1, source="show 1")], [say("partial")], [say("done")]])
+    details = {"reason": "max_output_tokens", "note": "two: words, café"}
+    send_json, send_sse = fakes.send_json, fakes.send_sse
+
+    def extend(reply):
+        reply["plan"] = reply["digest"] = {"disposition": "empty"}
+        if len(server.requests) == 2:
+            reply.update(status="incomplete", incomplete_details=details)
+
+    def buffered(handler, status, reply):
+        extend(reply)
+        send_json(handler, status, reply)
+
+    def events(handler, frames):
+        frames = list(frames)
+        reply = frames[-1]["response"]
+        extend(reply)
+        frames[-1]["type"] = "response." + reply["status"]
+        send_sse(handler, frames)
+
+    monkeypatch.setattr(fakes, "send_json", buffered)
+    monkeypatch.setattr(fakes, "send_sse", events)
+    try:
+        root = make_session(tmp_path, server.url, auth="none", stream=stream, keep_reasoning_items=False)
+        client = StreamingClient(root)
+        client.start()
+        ran = []
+        client.execute_script = lambda args, k, *a, **kw: ran.append(args["source"]) or "ok"
+        assert client.submit("hello") == ("replied", "done")
+        assert ran == ["show 1"] and len(server.requests) == 3
+        history = server.requests[-1]["input"]
+        assert not any(i.get("type") == "reasoning" for i in history)
+        notice = "[harness] the model response was cut off: " + json.dumps(details)
+        assert client.provider.note(notice) in history
+        assert "partial" in str(history) and "call_mlld_1" in str(history)
+    finally:
+        server.close()
+
+
+def test_missing_http_plan_stops_before_dispatch(tmp_path, monkeypatch):
+    server = FakeResponses([[call("mlld", 1, source="show 1")]])
+    execute = adapter.Exchange.execute
+
+    def drop_plan(exchange, *args, **kwargs):
+        if exchange.interface == adapter.STREAM and not exchange.native:
+            pytest.skip("needs request-scoped provider callbacks")
+        frame = execute(exchange, *args, **kwargs)
+        if exchange.interface == adapter.DISPLAY:
+            result = json.loads(frame["result"]["output"])
+            result["reply"]["plan"] = result.pop("plan")
+            frame["result"]["output"] = json.dumps(result)
+        return frame
+
+    monkeypatch.setattr(adapter.Exchange, "execute", drop_plan)
+    try:
+        client = StreamingClient(make_session(tmp_path, server.url, auth="none"))
+        client.start()
+        client.execute_script = lambda *a, **kw: pytest.fail("ran a tool without an adapter plan")
+        with pytest.raises(HistoryError, match="Missing native response plan"):
+            client.submit("hello")
+        assert len(server.requests) == 1 and not client.meta["model_calls"]
+    finally:
+        server.close()
+
+
+def test_nested_http_refusal_vetoes_an_earlier_call(tmp_path):
+    refused = dict(say(""), content=[{"type": "refusal", "refusal": "declined"}])
+    server = FakeResponses([[call("mlld", 1, source="show 1"), refused]])
+    try:
+        client = StreamingClient(make_session(tmp_path, server.url, auth="none"))
+        client.start()
+        client.execute_script = lambda *a, **kw: pytest.fail("ran a refused tool")
+        assert client.submit("hello")[0] == "stopped_refusal"
+        assert len(server.requests) == client.meta["model_calls"] == 1
+        assert "call_mlld_1" not in str(client.items)
     finally:
         server.close()
 

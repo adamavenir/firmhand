@@ -1,0 +1,12 @@
+import { @cacheReceipt } from "./keepalive.mld"
+import { @route, @refresh } from "./providers/transport.mld"
+
+>> A zero-output cache refresh runs under the tool deadline. It needs neither callbacks nor response planning.
+const @request = @input.sdk
+const @cache = @request.cache
+const @cfg = @request.cfg
+if @cfg.provider != "anthropic" || !@cache => bail "Invalid cache refresh"
+const @target = @route(@cfg)
+const @post = { method: "POST", headers: @target.headers, body: @request.prefix }
+const @read = try @refresh(@cfg, { url: @target.url, options: @post })
+=> @cacheReceipt(@cache.cfg, @cache.plan, @cache.bill, @read.value)
