@@ -275,7 +275,6 @@ def test_streaming_refresh_uses_native_billing(tmp_path, monkeypatch, installed_
                 return original(*args)
 
         monkeypatch.setattr(client, "_run_mlld", changed)
-    monkeypatch.setattr(client, "account", lambda *_a, **_kw: pytest.fail("Python billed cache usage"))
     try:
         client.start()
         status, _ = client.run_turn()

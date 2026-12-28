@@ -42,6 +42,11 @@ def client(tmp_path, monkeypatch):
     return host
 
 
+def test_stream_host_has_no_legacy_agent_fallback(client):
+    for name in ("account", "receive_stream", "tool_mlld", "compact_context", "call_model", "_summary_request"):
+        assert not hasattr(client, name), name
+
+
 @pytest.mark.parametrize("fault", ["extra", "duplicate", "blank"])
 def test_invalid_private_decision_stops_before_opening(client, monkeypatch, fault):
     apply = stream.StreamTurn.apply
@@ -134,7 +139,7 @@ def test_request_retries_reset_after_stream_failure_without_spending_turns(clien
     "input": 0.001, "cached_input": 0.0001, "output": 0.003, "long_above": 1000,
     "long": {"input": 0.002, "cached_input": 0.0003, "cache_write": 0.005, "output": 0.006},
 }])
-def test_stream_bills_responses_in_live_loop(client, tmp_path, monkeypatch, rates):
+def test_stream_bills_responses_in_live_loop(client, tmp_path, rates):
     client.cfg.update(pricing_per_token=rates)
     reference = agent.Agent(tmp_path / "reference")
     reference.cfg.update(client.cfg)
@@ -146,7 +151,6 @@ def test_stream_bills_responses_in_live_loop(client, tmp_path, monkeypatch, rate
                dict(status="completed", output=[say("done")])]
     for reply in replies:
         reference.account(reply)
-    monkeypatch.setattr(client, "account", lambda *_: pytest.fail("Python billed a response"))
     client.script = list(replies)
     assert client.run_turn() == ("replied", "done")
     assert "private-extra" not in str(client.actions)
@@ -260,7 +264,6 @@ def test_stream_bills_refusal_without_copying_output(client, monkeypatch):
     client.cfg.update(pricing_per_token=None)
     client.script = [dict(status="completed", usage=dict(cost_usd=0.625), refusal={"category": "test"},
                           output=[say("discarded text"), fakes.call("mlld", 1, source="discarded source")])]
-    monkeypatch.setattr(client, "account", lambda *_: pytest.fail("Python billed a refusal"))
     assert client.run_turn()[0] == "stopped_refusal"
     assert client.meta["model_calls"] == 1 and client.meta["cost_usd"] == 0.625
     assert "discarded" not in str(client.actions) and "discarded" not in str(client.items)
@@ -271,7 +274,7 @@ def test_stream_billing_keeps_intermediate_charges(client):
     client.cfg.update(max_cost_usd=0.5, pricing_per_token=None)
 
     def chain(host):
-        host.account(dict(usage=dict(input_tokens=120, cost_usd=0.25)))
+        host.meta.update(input_tokens=120, cost_usd=0.25, model_calls=1)
         return dict(status="completed", usage=dict(input_tokens=20, cost_usd=0.25),
                     output=[fakes.call("unknown", 1)])
 

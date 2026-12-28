@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Firmhand runtime: one ReAct loop; the model decides everything else, including what stays in its context.
+"""Shared stdlib host primitives and the legacy Python runner for benchmark containers.
 
 A run lives in a session directory, $FIRMHAND_SESSION (default /firmhand). Only transcript edits are adopted at run
 time:
@@ -1090,12 +1090,9 @@ class StreamHost(SessionHost):
         self._inbox: list[tuple[str, list[dict[str, Any]]]] = []  # keep each message paired with its images
         self._inbox_lock = threading.Lock()
         self._summary = ""                              # the reasoning summary part being streamed
-        self._compacting = False
-        self._summary_request: Any = None
         self.request_ends: list[int] = []               # message counts of the last requests (Claude cache points)
         self._last_wire: dict[str, Any] | None = None  # exact cached prefix, only while running tools
         self._cache_t0 = 0.0
-        self._last_cache_tokens = 0
         self._keepalive_off = False
         self.login_hint = "`firmhand login`"          # how the person signs in again where they are (ui: /login)
 
@@ -1187,8 +1184,6 @@ class StreamHost(SessionHost):
 
     def _on_stream(self, kind: str, data: dict[str, Any]) -> None:
         self._check_cancel()
-        if self._compacting:
-            return
         if kind == "response.reasoning_summary_text.delta":
             self._summary += str(data.get("delta") or "")
         elif kind == "response.reasoning_summary_part.done" and self._summary:
@@ -1294,11 +1289,11 @@ class StreamHost(SessionHost):
         self.log(f"{message} {detail}")
         self.observe("transport_fallback", message=message, detail=detail[:2000])
 
-    def _send_once(self, token: str | None, kind: str) -> dict[str, Any]:
+    def _send_once(self, token: str | None, kind: str, *, request: Any = None) -> dict[str, Any]:
         self._response_started = False
         self._last_transport = "http"
         try:
-            return self._receive_once(lambda: self.provider.send(self._summary_request or self, token, kind))
+            return self._receive_once(lambda: self.provider.send(request or self, token, kind))
         except _providers.RequestConfigError as exc:
             raise ModelError(0, str(exc)) from None
 
@@ -1393,10 +1388,6 @@ class StreamHost(SessionHost):
         model = str(self.cfg.get("model"))
         return self.cfg.get("pricing_per_token") or PRICING.get(base_model(model)) or cached_pricing(model) or {}
 
-    def _rates(self, inp: int) -> dict[str, Any]:
-        pr = self.pricing()
-        return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
-
     @staticmethod
     def token_counts(u: dict[str, Any]) -> dict[str, int]:
         inp = int(u.get("input_tokens") or 0)
@@ -1406,58 +1397,6 @@ class StreamHost(SessionHost):
         reasoning = int(((u.get("output_tokens_details") or {}).get("reasoning_tokens")) or 0)
         return dict(input_tokens=inp, cached_tokens=cached, cache_write_tokens=written,
                     output_tokens=out, reasoning_tokens=reasoning)
-
-    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
-        u = resp.get("usage") or {}
-        counts = self.token_counts(u)
-        inp, cached, written = counts["input_tokens"], counts["cached_tokens"], counts["cache_write_tokens"]
-        out, reasoning = counts["output_tokens"], counts["reasoning_tokens"]
-        priced = str(self.cfg.get("model"))
-        rate = self._rates(inp)
-        m = self.meta
-        reported_cost = u.get("cost_usd")
-        if rate:
-            plain = max(inp - cached - written, 0)          # input tokens neither read from nor written to the cache
-            cost = (plain * float(rate.get("input", 0)) + cached * float(rate.get("cached_input", 0))
-                    + written * float(rate.get("cache_write", rate.get("input", 0))) + out * float(rate.get("output", 0)))
-            has_cost = True
-        elif isinstance(reported_cost, (int, float)):
-            cost = float(reported_cost)
-            has_cost = True
-        else:
-            cost = 0.0
-            has_cost = False
-            m["cost_known"] = False
-        m["input_tokens"] += inp
-        m["cached_tokens"] += cached
-        m["cache_write_tokens"] = m.get("cache_write_tokens", 0) + written
-        m["output_tokens"] += out
-        m["reasoning_tokens"] += reasoning
-        m["cost_usd"] = round(m["cost_usd"] + cost, 6)
-        if keepalive:
-            # Even a partial rewrite can cost more than many reads. Don't pay for another one.
-            hit = cached >= self._last_cache_tokens and not written and not out
-            if not hit:
-                self._last_wire = None
-            m["cache_keepalives"] = m.get("cache_keepalives", 0) + 1
-            m["cache_keepalive_cost_usd"] = round(m.get("cache_keepalive_cost_usd", 0.0) + cost, 6)
-            self.journal("cache_keepalive", ok=True, hit=hit, input_tokens=inp, cached_tokens=cached,
-                         cache_write_tokens=written, output_tokens=out, cost_usd=round(cost, 6) if has_cost else None)
-            return
-        m["model_calls"] += 1
-        context = resp.get("_provider_context_tokens") if self.cfg.get("provider") == _providers.COPILOT else None
-        m["last_context_tokens"] = context if type(context) is int and context > 0 else inp
-        self.context_est = None
-        m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
-        self.journal("model_call", request=self._req, model=resp.get("model"), request_model=priced,
-                     **({"purpose": "compaction"} if self._compacting else {}),
-                     status=resp.get("status"), input_tokens=inp, cached_tokens=cached,
-                     cache_write_tokens=written,
-                     output_tokens=out, reasoning_tokens=reasoning, cost_usd=round(cost, 6) if has_cost else None,
-                     latency_s=round(float(resp.get("_latency_s") or 0), 1), incomplete=resp.get("incomplete_details"))
-
-    def tool_mlld(self, args: dict[str, Any], k: int) -> str:
-        return self.execute_script(args, k, self._run_mlld)
 
     def _run_mlld(self, live: _mlldlive.LiveMlld, args: dict[str, Any], cmd: str, timeout: int,
                   write: Callable[[str], None]) -> dict[str, Any]:
@@ -1641,11 +1580,6 @@ class StreamHost(SessionHost):
                     vision=bool(re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)),
                     reasoning=reasoning)
 
-    def strip_rejected(self, kind):
-        if kind == "images":
-            return self.provider.strip_images(self.items)
-        return self.provider.strip_reasoning(self.items)
-
     def apply_stream_repair(self, kind, exc, note):
         if kind == "pairs":
             return bool(self.repair_tool_pairs())
@@ -1684,22 +1618,6 @@ class StreamHost(SessionHost):
 
     def begin_response(self):
         self.edited_pending = False      # the API accepted what we sent
-
-    def receive_stream(self, resp, checkpoint=None):
-        m = self.meta
-        self.begin_response()
-        if resp.get("_steered"):
-            self.steered(list(resp["_steered"]))
-        self.account(resp)
-        if checkpoint is not None:
-            self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
-        refused = self.handle_refusal(resp)
-        if refused:
-            self.save_transcript()
-            self.save_meta()
-            return refused
-        new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
-        return new_items, calls, reply
 
     def save_stream_checkpoint(self, record=None):
         self.save_transcript()
@@ -1776,6 +1694,96 @@ class StreamHost(SessionHost):
 class Agent(StreamHost):
     """Legacy Python runner. Only this loop can replace history with an automatic summary."""
 
+    def __init__(self, root: Path = H) -> None:
+        super().__init__(root)
+        self._compacting = False
+        self._summary_request: Any = None
+        self._last_cache_tokens = 0
+
+    def _on_stream(self, kind: str, data: dict[str, Any]) -> None:
+        if self._compacting:
+            self._check_cancel()
+            return
+        super()._on_stream(kind, data)
+
+    def _rates(self, inp: int) -> dict[str, Any]:
+        pr = self.pricing()
+        return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
+
+    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
+        u = resp.get("usage") or {}
+        counts = self.token_counts(u)
+        inp, cached, written = counts["input_tokens"], counts["cached_tokens"], counts["cache_write_tokens"]
+        out, reasoning = counts["output_tokens"], counts["reasoning_tokens"]
+        priced = str(self.cfg.get("model"))
+        rate = self._rates(inp)
+        m = self.meta
+        reported_cost = u.get("cost_usd")
+        if rate:
+            plain = max(inp - cached - written, 0)          # input tokens neither read from nor written to the cache
+            cost = (plain * float(rate.get("input", 0)) + cached * float(rate.get("cached_input", 0))
+                    + written * float(rate.get("cache_write", rate.get("input", 0)))
+                    + out * float(rate.get("output", 0)))
+            has_cost = True
+        elif isinstance(reported_cost, (int, float)):
+            cost = float(reported_cost)
+            has_cost = True
+        else:
+            cost = 0.0
+            has_cost = False
+            m["cost_known"] = False
+        m["input_tokens"] += inp
+        m["cached_tokens"] += cached
+        m["cache_write_tokens"] = m.get("cache_write_tokens", 0) + written
+        m["output_tokens"] += out
+        m["reasoning_tokens"] += reasoning
+        m["cost_usd"] = round(m["cost_usd"] + cost, 6)
+        if keepalive:
+            # Even a partial rewrite can cost more than many reads. Don't pay for another one.
+            hit = cached >= self._last_cache_tokens and not written and not out
+            if not hit:
+                self._last_wire = None
+            m["cache_keepalives"] = m.get("cache_keepalives", 0) + 1
+            m["cache_keepalive_cost_usd"] = round(m.get("cache_keepalive_cost_usd", 0.0) + cost, 6)
+            self.journal("cache_keepalive", ok=True, hit=hit, input_tokens=inp, cached_tokens=cached,
+                         cache_write_tokens=written, output_tokens=out, cost_usd=round(cost, 6) if has_cost else None)
+            return
+        m["model_calls"] += 1
+        context = resp.get("_provider_context_tokens") if self.cfg.get("provider") == _providers.COPILOT else None
+        m["last_context_tokens"] = context if type(context) is int and context > 0 else inp
+        self.context_est = None
+        m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
+        self.journal("model_call", request=self._req, model=resp.get("model"), request_model=priced,
+                     **({"purpose": "compaction"} if self._compacting else {}),
+                     status=resp.get("status"), input_tokens=inp, cached_tokens=cached,
+                     cache_write_tokens=written,
+                     output_tokens=out, reasoning_tokens=reasoning, cost_usd=round(cost, 6) if has_cost else None,
+                     latency_s=round(float(resp.get("_latency_s") or 0), 1), incomplete=resp.get("incomplete_details"))
+
+    def tool_mlld(self, args: dict[str, Any], k: int) -> str:
+        return self.execute_script(args, k, self._run_mlld)
+
+    def strip_rejected(self, kind):
+        if kind == "images":
+            return self.provider.strip_images(self.items)
+        return self.provider.strip_reasoning(self.items)
+
+    def receive_stream(self, resp, checkpoint=None):
+        m = self.meta
+        self.begin_response()
+        if resp.get("_steered"):
+            self.steered(list(resp["_steered"]))
+        self.account(resp)
+        if checkpoint is not None:
+            self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
+        refused = self.handle_refusal(resp)
+        if refused:
+            self.save_transcript()
+            self.save_meta()
+            return refused
+        new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
+        return new_items, calls, reply
+
     def interrupted(self) -> None:
         for call_id in self.provider.open_calls(self.items):
             self.items.append(self.provider.tool_result(call_id, "[interrupted by the user before this finished]"))
@@ -1845,7 +1853,7 @@ class Agent(StreamHost):
         for attempt in range(limit + 1):
             self._check_cancel()
             try:
-                return self._send_once(token, kind)
+                return self._send_once(token, kind, request=self._summary_request)
             except _providers.HTTPStatusError as exc:
                 err = ModelError(exc.status, exc.body)
                 # Some servers (Apple's `fm serve`) report an overflow as a 5xx; resending cannot make it fit.
