@@ -830,3 +830,23 @@ def test_direct_refresh_cost_limit(standalone, tmp_path):
     assert reply["status"] == "stopped_max_cost"
     meta = fakes.meta(tmp_path / ".firmhand/sessions" / reply["session"])
     assert meta["turn"] == meta["model_calls"] == 1 and meta["cost_usd"] == 0.001839
+
+
+def test_standalone_reasoning_rejection(standalone, tmp_path, monkeypatch):
+    server, invoke = standalone
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 400, {"error": {"code": "invalid_encrypted_content"}})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    sid = invoke([fakes.say("First")])["session"]
+    result = invoke([], [fakes.say("Recovered")], resume=sid, max_turns=1)
+    assert result["answer"] == "Recovered"
+    assert "enc0" in str(server.requests[1]["input"])
+    invoke([fakes.say("Next")], resume=sid)
+    for request in server.requests[2:]:
+        assert "enc0" not in str(request["input"]) and "First" in str(request["input"])
+        assert str(request["input"]).count("rejected earlier reasoning items") == 1

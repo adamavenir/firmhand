@@ -577,3 +577,50 @@ def test_refresh_reuses_concurrent_login_rotation(launch, monkeypatch):
     assert run.main() == 0
     assert store.access_token.call_count == 2
     store.access_token.assert_called_with()
+
+
+@pytest.mark.parametrize("diagnostic,repair", [
+    ("Invalid encrypted reasoning signature", True), ("Invalid request signature", False),
+    ("Invalid signature in 'thinking' block", True), ("Missing thought_signature in functionCall", False),
+    ("The encrypted content could not be verified", True), ("Invalid reasoning budget", False),
+    ("reasoning_effort unsupported", False), ("Reasoning summary not supported", False),
+])
+def test_explicit_reasoning_rejection_only(launch, tmp_path, monkeypatch, diagnostic, repair):
+    server, _ = launch
+    server.script = [[fakes.say("First answer.")], [], [fakes.say("Recovered.")], [fakes.say("Later.")]]
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) == 2:
+            return fakes.send_json(handler, 400, {"error": {"message": diagnostic}})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert run.main(["--resume", directory.name, "-p", "Follow up."]) == (0 if repair else 1)
+    assert len(server.requests) == (3 if repair else 2)
+    assert "enc0" in str(server.requests[1]["input"])
+    assert ("enc0" in str(fakes.transcript(directory))) != repair
+    if repair:
+        assert run.main(["--resume", directory.name, "-p", "Next."]) == 0
+        for request in server.requests[2:]:
+            history = str(request["input"])
+            assert history.count("rejected earlier reasoning items") == 1 and "enc0" not in history
+            assert "First answer." in history and history.count("Follow up.") == 1 and diagnostic not in history
+
+
+def test_reasoning_repair_keeps_required_tool_signatures(provider_call):
+    tool = {"type": "function_call", "call_id": "a", "vendor": {"extra_content": {"thought_signature": "keep"}}}
+    msg = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "answer"}]}
+    rows = [{"type": "reasoning", "encrypted_content": "old"},
+            dict(msg, vendor={"anthropic": {"type": "thinking", "signature": "old"}}),
+            dict(msg, vendor={"reasoning_content": "old", "reasoning_details": ["old"]}), tool]
+
+    def plan(items):
+        return provider_call("repairPlan", module="./session-edits.mld", items=items,
+                             rollback=[{"role": "user", "content": "private"}], reason={"http": 400, "reasoning": True})
+
+    fixed = plan(rows)["items"]
+    assert fixed[:-1] == [msg, tool] and fixed[-1]["role"] == "developer"
+    assert plan(fixed) is None

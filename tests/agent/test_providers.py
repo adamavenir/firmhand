@@ -797,3 +797,22 @@ def test_buffered_anthropic_requires_tool_use_stop(provider_call):
             assert result["refusal"] and not result["output"]
         else:
             assert result == {"status": "interrupted"}
+
+
+def test_anthropic_signature_recovery_preserves_completed_tool(launch, tmp_path, monkeypatch):
+    thought = fake.thinking("Consider the file", "stale-signature")
+    tool = fake.tool_use("mlld", 1, source='show "computed"')
+    message = "messages.1.content.0: Invalid `signature` in `thinking` block."
+    error = {"type": "invalid_request_error", "message": message}
+    script = [[thought, tool], ("error", 400, {"error": error}), [fake.text("Finished.")]]
+    with contextlib.closing(fake.FakeAnthropic(script)) as api:
+        configure_api(tmp_path, monkeypatch, run.providers.ANTHROPIC, api.url, model="claude-opus-4-8")
+        assert run.main() == 0
+    _, rejected, retry = api.requests
+    before, after = rejected["messages"], retry["messages"]
+    assert before[1]["content"] == [thought, tool] and after[1]["content"] == [tool]
+    assert before[2] == after[2] and "computed" in str(after[2])
+    assert str(after).count("rejected earlier reasoning items") == 1 and "stale-signature" not in str(after)
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    assert fakes.meta(directory)["model_calls"] == 2
+    assert "stale-signature" not in str(fakes.transcript(directory))

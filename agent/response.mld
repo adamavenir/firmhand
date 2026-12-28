@@ -168,4 +168,4 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   => { batch: @batch, calls: @response.calls, blanks: @plan.blanks }
 ]
 
-export { @completion, @responsePlan, @streamDigest, @repairRows }
+export { @retain, @completion, @responsePlan, @streamDigest, @repairRows }

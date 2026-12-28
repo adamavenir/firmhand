@@ -397,7 +397,8 @@ def test_sse_validation_restores_an_edit_without_a_retry(client, monkeypatch):
 
 
 @pytest.mark.parametrize("status,echo", [
-    (400, "reasoning"), (422, "image"), (400, "maximum context length"), (422, "messages[1]: unknown field"),
+    (400, "invalid reasoning signature"), (422, "image"),
+    (400, "maximum context length"), (422, "messages[1]: unknown field"),
 ])
 def test_recovery_ignores_quoted_request_fields(client, status, echo):
     if echo.startswith("messages"):
@@ -445,7 +446,8 @@ def test_repairs_keep_provider_echoes_in_diagnostics_only(client, status, kind, 
     else:
         client.before_submit()
         client.items.append({"type": "reasoning", "encrypted_content": "prior"})
-    diagnostic = "messages[1].content: invalid type" if kind == "transcript_revert" else "invalid image or reasoning"
+    diagnostic = {"transcript_revert": "messages[1].content: invalid type", "image_strip": "invalid image",
+                  "reasoning_strip": "invalid reasoning signature"}[kind]
     body = diagnostic + ": echoed-private-content"
     client.script = [providers.HTTPStatusError(status, body), "done"]
     assert client.run_turn() == ("replied", "done")
@@ -566,6 +568,32 @@ def test_failed_follow_up_after_edit_repair_keeps_restored_history(client):
     assert "accepted context" in str(client.sends[2]) and "abandoned prompt" not in str(client.sends[2])
 
 
+@pytest.mark.parametrize("message", [
+    "Invalid request signature", "Invalid reasoning budget", "Missing thought_signature in functionCall",
+    "Thinking mode is not enabled", "Unsupported reasoning_effort", "Reasoning summary not supported",
+])
+def test_unrelated_bad_request_preserves_reasoning(client, message):
+    client.before_submit()
+    client.items.append({"type": "reasoning", "encrypted_content": "prior"})
+    client.script = [providers.HTTPStatusError(400, message), "unexpected"]
+    assert client.run_turn()[0] == "error"
+    assert len(client.sends) == 1 and recovery(client)[0]["repairs"] == []
+    assert "prior" in str(client.items)
+
+
+@pytest.mark.parametrize("diagnostic", [
+    {"code": "invalid_encrypted_content"}, {"message": "Invalid `signature` in `thinking` block"},
+    {"message": "The encrypted content could not be verified."}, {"message": "Invalid reasoning_content"},
+])
+def test_stream_explicit_reasoning_rejection(client, diagnostic):
+    client.before_submit()
+    client.items.append({"type": "reasoning", "encrypted_content": "prior"})
+    client.script = [providers.HTTPStatusError(400, json.dumps({"error": diagnostic})), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert recovery(client)[0]["repairs"] == ["reasoning"]
+    assert "prior" not in str(client.sends[1]) and "rejected earlier reasoning items" in str(client.sends[1])
+
+
 def test_failed_prompt_after_reasoning_strip_preserves_rollback(client, monkeypatch):
     client.before_submit()
     client.add_user_context("previous question")
@@ -640,7 +668,7 @@ def test_only_one_matching_repair_runs_per_failure(client):
     client.items.append({"type": "reasoning", "encrypted_content": "prior"})
     image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
     client.items.append({"role": "user", "content": [image]})
-    client.script = [providers.HTTPStatusError(400, "invalid image or reasoning signature")] * 2 + ["done"]
+    client.script = [providers.HTTPStatusError(400, "invalid image or invalid reasoning signature")] * 2 + ["done"]
     assert client.run_turn()[0] == "replied"
     assert [a["repairs"] for a in recovery(client)] == [["images", "reasoning"]] * 2
     assert providers.IMAGE_REMOVED in str(client.sends[1])
@@ -674,7 +702,7 @@ def test_stream_native_image_and_reasoning_repairs(client, monkeypatch, provider
         count = 3
     for method in ("strip_images", "strip_reasoning"):
         monkeypatch.setattr(client.provider, method, lambda *_: pytest.fail("legacy repair"))
-    client.script = [providers.HTTPStatusError(400, "invalid image or reasoning signature")] * 3
+    client.script = [providers.HTTPStatusError(400, "invalid image or invalid reasoning signature")] * 3
     assert client.run_turn()[0] == "error"
     first, second, last = map(str, client.sends)
     assert private in first and private in second and private not in last

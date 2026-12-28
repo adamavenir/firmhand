@@ -423,8 +423,10 @@ When an edit is rejected, mlld can retry with the unedited context, keeping comp
 A checkpoint containing an unconfirmed edit also saves its redacted
 fallback for same-account recovery. Transferring a session never sends that hidden fallback to a different account.
 Image validation failures can replace image parts with rejection markers in working context. Original snapshot
-references remain on tape. Repairs retry only a changed request and keep raw
-provider errors out of the session. A successful retry checkpoints the repaired context.
+references remain on tape. An HTTP 400 explicitly rejecting replayed reasoning or a thinking signature can
+remove earlier reasoning items, leaving tool signatures and results intact. A request signature or reasoning
+setting error does not trigger that repair. Repairs retry only a changed request and keep raw provider errors
+out of model history. A successful retry checkpoints the repaired context.
 
 Transient network and 5xx failures allow `request_max_retries` (default 4); HTTP 408/409, temporary rate limits
 and explicit transient stream errors allow `stream_max_retries` (default 5). These counters apply to one model

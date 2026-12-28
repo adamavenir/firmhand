@@ -533,6 +533,14 @@
       "google-vertex-anthropic"
     ]
   ],
+  "reasoning_rejections": [
+    "\\b(invalid|malformed|rejected) (encrypted )?reasoning[ _](content|details|items?|signature)\\b",
+    "\\b(invalid|malformed|rejected) (encrypted[ _](content|reasoning)|thinking[ _]signature)\\b",
+    "\\binvalid [`'\"]?signature[`'\"]? (in|for) (a )?[`'\"]?thinking[`'\"]? block\\b",
+    "\\b(encrypted[ _](content|reasoning)|thinking[ _]signature) (is |was )?(invalid|rejected)\\b",
+    "\\breasoning[ _](content|details|items?|signature) (is |was |were )?(invalid|rejected|not supported)\\b",
+    "\\bencrypted content (could not|cannot) be verified\\b"
+  ],
   "edit_rejections": [
     "^\\s*(invalid|malformed|bad) (copilot |conversation |chat )?(transcript|history)\\b",
     "^\\s*(conversation |chat )?(transcript|history) (is |was )?(invalid|malformed|rejected)\\b",

@@ -179,5 +179,5 @@ exe @resultItem(provider, id, output) = [
   bail "Unknown tool result format"
 ]
 
-export { @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
+export { @developer, @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
          @recoveryNotes, @recoverInput, @replaceImages, @portable }

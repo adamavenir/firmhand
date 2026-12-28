@@ -30,8 +30,10 @@ exe @rejection(http, code, error) = [
   let @badData = @message.match(/\bimage data\b.*\b(invalid|valid image|decode)\b/)
   let @vision = @http != null && @message.match(/\b(image|vision|multimodal)\b/)
   let @image = @invalid || @badData || @vision || @key.match(/^invalid_image(_\w+)?$/)
-  if !@edit && !@image [ => null ]
-  => { edit: @edit ? true : false, images: @image ? true : false, http: @http }
+  let @reasoning = @http == 400 &&
+    (@key == "invalid_encrypted_content" || @catalog.reasoning_rejections.some(@message.match(@item)))
+  if !@edit && !@image && !@reasoning [ => null ]
+  => { edit: @edit ? true : false, images: @image ? true : false, "reasoning"?: @reasoning, http: @http }
 ]
 
 >> Only an explicit credential error from the pinned subscription endpoint can turn a 400 into a login retry.

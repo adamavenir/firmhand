@@ -1631,12 +1631,15 @@ class StreamHost(SessionHost):
         context = (exc.code == "context_length_exceeded" or re.search(
             r"context (length|window)|maximum context|prompt is too long|input token count.*exceeds|"
             r"exceeded the model's context size", exc.body, re.I))
+        message = error_detail(exc.body).lower()
+        reasoning = exc.status == 400 and (exc.code == "invalid_encrypted_content" or any(
+            re.search(pattern, message) for pattern in CATALOG["reasoning_rejections"]))
         return dict(http=exc.status, overflow=_compaction.overflow(exc), context=bool(context),
                     usage=exc.code == USAGE_LIMIT_CODE, unpaired=bool(UNPAIRED.search(exc.body)),
                     effort=bool(re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I)),
                     image=image_input_error(exc.body), edit=self.edited_pending and exc.rejects_transcript_edit(),
                     vision=bool(re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)),
-                    reasoning=bool(re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)))
+                    reasoning=reasoning)
 
     def strip_rejected(self, kind):
         if kind == "images":

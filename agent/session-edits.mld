@@ -1,5 +1,6 @@
 import { @mergeEdit, @editTransition } from "./edits.mld"
-import { @recoverInput } from "./transcript.mld"
+import { @developer, @recoveryNotes, @recoverInput } from "./transcript.mld"
+import { @retain } from "./response.mld"
 
 >> A replacement may reintroduce an old protected result. Mask before merging or taking a rollback snapshot.
 exe @redact(items, hidden) = [
@@ -38,8 +39,13 @@ exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback, d
 exe @repairPlan(items, rollback, reason) = [
   let @marker = "[harness] an attached image was removed because the API rejected it as invalid image data]"
   let @fixed = @recoverInput(@items, @rollback, @reason, @marker)
-  if !@fixed [ => null ]
-  => { ...@fixed, edit: @editTransition("repair", {}, {}) }
+  let @edit = @editTransition("repair", {}, {})
+  if @fixed [ => { ...@fixed, edit: @edit } ]
+  if @reason.http != 400 || !@reason.reasoning [ => null ]
+  let @clean = @retain(@items, false)
+  if @clean == @items [ => null ]
+  let @notes = @recoveryNotes(400)
+  => { kind: "reasoning_strip", items: [...@clean, @developer(@notes.reasoning)], edit: @edit }
 ]
 
 exe @repairEdit(items, prior, reason) = [

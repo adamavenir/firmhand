@@ -360,8 +360,11 @@ class Driver:
         self.host.save_meta()
         self.host.journal(kind, http=reason.get("http"))
         self.show_context(self.host.items, self.host.meta)
-        self.notice("Rejected transcript edit reverted. Retrying with the previous context."
-                    if kind == "transcript_revert" else "Provider rejected image input. Retrying without images.")
+        self.notice({
+            "transcript_revert": "Rejected transcript edit reverted. Retrying with the previous context.",
+            "image_strip": "Provider rejected image input. Retrying without images.",
+            "reasoning_strip": "Provider rejected earlier reasoning. Retrying without it.",
+        }[kind])
         return {"turn": turn, "changed": True, "items": self.transcript()}
 
     def apply_model(self):
