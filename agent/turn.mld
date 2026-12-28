@@ -21,12 +21,8 @@ exe @viewOpening(cfg, batch, blanks) = [
     turn: @batch.turn, totals: @batch.usage.totals, balance: @batch.balance,
     cost: @batch.journal.cost_usd, latency: @batch.journal.latency_s
   }
-  let @action = match @batch.disposition [
-    "refused" => { op: "refused" }
-    "empty" => { op: "empty", count: @blanks, retry: @batch.more }
-    * => { op: "accept" }
-  ]
-  => { ...@action, ...@charge, calls: @batch.calls, pending: @batch.pending, disposition: @batch.disposition }
+  let @empty = @batch.disposition == "empty" ? { count: @blanks, retry: @batch.more } : {}
+  => { ...@empty, ...@charge, calls: @batch.calls, pending: @batch.pending, disposition: @batch.disposition }
 ]
 
 exe @openingPlan(cfg, batch, blanks) = [

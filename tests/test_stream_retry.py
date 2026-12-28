@@ -19,11 +19,12 @@ def client(tmp_path, monkeypatch):
     host.waits, host.actions, host.events, host.sends = [], [], [], []
     host._sleep = host.waits.append
     host.observer = lambda event, data: host.events.append((event, data))
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def record(self, action):
-        result = apply(self, action)
-        host.actions.append((action, result))
+    def record(self, name, action):
+        result = service(self, name, action)
+        packet = action if isinstance(action, dict) else {"value": action}
+        host.actions.append(({"op": name, **packet}, result))
         return result
 
     def send(client, token, kind):
@@ -37,7 +38,7 @@ def client(tmp_path, monkeypatch):
             return result
         return {"status": "completed", "output": [say(result)]}
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", record)
+    monkeypatch.setattr(stream.StreamTurn, "service", record)
     monkeypatch.setattr(host.provider, "send", send)
     return host
 
@@ -50,17 +51,17 @@ def test_stream_host_has_no_legacy_agent_fallback(client):
 
 @pytest.mark.parametrize("fault", ["extra", "duplicate", "blank"])
 def test_invalid_private_decision_stops_before_opening(client, monkeypatch, fault):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
     tool = fakes.call("mlld", 1, source="show 1")
 
-    def corrupt(self, action):
-        receipt = apply(self, action)
-        if action["op"] == "stream":
+    def corrupt(self, name, action):
+        receipt = service(self, name, action)
+        if name == "request" and action["op"] == "stream":
             receipt["calls"] = [tool, tool] if fault == "duplicate" else [dict(tool, call_id="" if fault == "blank"
                                                                             else tool["call_id"])]
         return receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     client.script = [dict(status="completed", output=[say("done") if fault == "extra" else tool])]
     with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
         client.run_turn()
@@ -69,15 +70,15 @@ def test_invalid_private_decision_stops_before_opening(client, monkeypatch, faul
 
 
 def test_stale_response_after_retry_stops_before_billing_and_dispatch(client, monkeypatch):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def stale(self, action):
-        receipt = apply(self, action)
-        if action["op"] == "resume":
+    def stale(self, name, action):
+        receipt = service(self, name, action)
+        if name == "request" and action["op"] == "resume":
             receipt["turn"] -= 1
         return receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", stale)
+    monkeypatch.setattr(stream.StreamTurn, "service", stale)
     client.execute_script = Mock(side_effect=AssertionError("unexpected dispatch"))
     tool = fakes.call("mlld", 1, source="show 1")
     client.script = [providers.HTTPStatusError(503, "busy", 0), dict(status="completed", output=[tool])]
@@ -90,13 +91,13 @@ def test_stale_response_after_retry_stops_before_billing_and_dispatch(client, mo
 @pytest.mark.parametrize("op", ["accept", "empty", "refused"])
 @pytest.mark.parametrize("turn", [None, 2])
 def test_opening_requires_current_turn_before_dispatch_or_retry(client, monkeypatch, op, turn):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def stale(self, action):
-        receipt = apply(self, action)
-        return dict(receipt, turn=turn) if action["op"] == op else receipt
+    def stale(self, name, action):
+        receipt = service(self, name, action)
+        return dict(receipt, opened=turn) if name == "open_batch" else receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", stale)
+    monkeypatch.setattr(stream.StreamTurn, "service", stale)
     client.execute_script = Mock(side_effect=AssertionError("unexpected dispatch"))
     output = [fakes.call("mlld", 1, source="show 1")] if op == "accept" else []
     reply = dict(status="completed", output=output)
@@ -105,7 +106,7 @@ def test_opening_requires_current_turn_before_dispatch_or_retry(client, monkeypa
     client.script = [reply, "must not send"]
     with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
         client.run_turn()
-    assert [a["op"] for a, _ in client.actions] == ["stream", op]
+    assert [a["op"] for a, _ in client.actions] == ["stream", "open_batch"]
     assert client.script == ["must not send"]
     client.execute_script.assert_not_called()
 
@@ -119,7 +120,7 @@ def test_committed_replies_reset_retry_state_but_not_prompt_limit(client):
     assert client.run_turn()[0] == "stopped_max_turns"
     assert client.script == ["must not send"] and client.meta["model_calls"] == 3
     assert [a["attempt"] for a, _ in client.actions if a["op"] == "retry"] == [1, 1, 1]
-    assert [a["count"] for a, _ in client.actions if a["op"] == "empty"] == [1, 1]
+    assert [a["count"] for a, _ in client.actions if a.get("disposition") == "empty"] == [1, 1]
     assert [a["turn"] for a, _ in client.actions if a["op"] == "commit"] == [1, 2, 3]
 
 
@@ -209,7 +210,7 @@ def test_stream_native_digest_keeps_provider_history_private(client, monkeypatch
     saved = fakes.transcript(client.h)
     assert saved[:len(expected)] == expected
     assert saved[len(expected)] == result
-    assert [a["item"] for a, _ in client.actions if a["op"] == "result"] == [result]
+    assert [a["item"] for a, _ in client.actions if a["op"] == "save_result"] == [result]
     assert ("opaque" in str(saved)) is keep
     assert text not in str(client.actions) and "opaque" not in str(client.actions)
     assert text in (client.log_dir / "journal.jsonl").read_text()
@@ -240,14 +241,14 @@ def test_stream_cut_notice_and_partial_answer_are_not_empty(client):
 
 @pytest.mark.parametrize("empty", [True, False])
 def test_disposition_mismatch_stops_before_saving_or_billing(client, monkeypatch, empty):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def corrupt(self, action):
-        if action["op"] in ("accept", "empty"):
-            action = {**action, "op": "accept" if empty else "empty"}
-        return apply(self, action)
+    def corrupt(self, name, action):
+        if name == "open_batch":
+            action = {**action, "disposition": "final" if empty else "empty"}
+        return service(self, name, action)
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     client.script = [dict(status="completed", output=[] if empty else [say("done")])]
     with pytest.raises(stream.HistoryError, match="Unexpected stream disposition"):
         client.run_turn()
@@ -287,14 +288,14 @@ def test_stream_billing_keeps_intermediate_charges(client):
 
 @pytest.mark.parametrize("field", ["turn", "totals", "balance"])
 def test_stream_invalid_charge_stops_before_tool(client, monkeypatch, field):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def corrupt(self, action):
-        if action["op"] == "accept":
+    def corrupt(self, name, action):
+        if name == "open_batch":
             action = {**action, field: None}
-        return apply(self, action)
+        return service(self, name, action)
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     client.script = [dict(status="completed", output=[fakes.call("mlld", 1, source="show 1")])]
     with pytest.raises(stream.HistoryError, match="Invalid streaming charge"):
         client.run_turn()
@@ -399,13 +400,13 @@ def test_retry_cancel_never_sends_again(client):
 
 @pytest.mark.parametrize("field", ["turn", "layer", "serial", "attempt"])
 def test_retry_acknowledgement_precedes_next_request(client, monkeypatch, field):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def stale(self, action):
-        receipt = apply(self, action)
-        return dict(receipt, **{field: None}) if action["op"] == "retry" else receipt
+    def stale(self, name, action):
+        receipt = service(self, name, action)
+        return dict(receipt, **{field: None}) if name == "retry" else receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", stale)
+    monkeypatch.setattr(stream.StreamTurn, "service", stale)
     client.script = [providers.HTTPStatusError(503, "busy", 0.25), "must not send"]
     with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
         client.run_turn()
@@ -414,14 +415,14 @@ def test_retry_acknowledgement_precedes_next_request(client, monkeypatch, field)
 
 
 def test_mismatched_attempt_cannot_retry(client, monkeypatch):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def corrupt(self, action):
-        if action["op"] == "retry":
+    def corrupt(self, name, action):
+        if name == "retry":
             action = {**action, "serial": -1}
-        return apply(self, action)
+        return service(self, name, action)
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     client.script = [providers.HTTPStatusError(503, json.dumps({"error": "busy"})), "unexpected"]
     with pytest.raises(stream.HistoryError):
         client.run_turn()
@@ -817,13 +818,13 @@ def test_subscription_exhaustion_is_not_a_rate_limit_retry(client):
 
 @pytest.mark.parametrize("fault", [{"serial": -1}, {"repaired": "images"}])
 def test_mismatched_recovery_acknowledgement_stops_before_retry(client, monkeypatch, fault):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def corrupt(self, action):
-        receipt = apply(self, action)
-        return {**receipt, **fault} if action["op"] == "recover" else receipt
+    def corrupt(self, name, action):
+        receipt = service(self, name, action)
+        return {**receipt, **fault} if name == "repair" else receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     pending_edit(client)
     client.script = [providers.HTTPStatusError(400, "invalid transcript"), "unexpected"]
     with pytest.raises(stream.HistoryError):
@@ -893,7 +894,7 @@ def test_mixed_tool_output_is_withheld_before_formatting_and_on_replay(client, t
     finally:
         client.close()
     marker = "[withheld: secret]"
-    facts, = [r for a, r in client.actions if a["op"] == "tool"]
+    facts, = [r for a, r in client.actions if a["op"] == "workspace" and a["number"]]
     assert facts["withheld"] and facts["output"] is None
     assert "outside line" not in str(client.actions) and "inside line" not in str(client.actions)
     for items in (client.sends[1], fakes.transcript(client.h)):
@@ -920,7 +921,7 @@ def test_stream_formatter_clips_public_windows_and_formats_hook_errors(client, m
         assert client.run_turn() == ("replied", "done")
     finally:
         client.close()
-    first, second = [a["item"]["output"] for a, _ in client.actions if a["op"] == "result"]
+    first, second = [a["item"]["output"] for a, _ in client.actions if a["op"] == "save_result"]
     assert first.startswith("🍎a\n…[5 chars truncated; full output: ") and "]…\n🍏\n[exit 0," in first
     assert first.endswith("s, untrusted, labels .example]")
     assert second == "mlld: blocked by hook: local rule"
@@ -945,20 +946,20 @@ def test_stream_result_only_accepts_the_pending_slot(provider):
 
 def test_stream_rejects_replaced_withheld_marker_before_next_call(client, monkeypatch):
     ran = []
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
     def run(live, cmd, timeout, write):
         ran.append(cmd)
         return dict(status="ok", denials=[], security={"labels": [".secret:local"]})
 
-    def corrupt(self, action):
-        if action["op"] == "result":
+    def corrupt(self, name, action):
+        if name == "save_result":
             assert action["item"]["output"] == "[withheld: secret]"
             action = {**action, "item": {**action["item"], "output": "unexpected replacement"}}
-        return apply(self, action)
+        return service(self, name, action)
 
     monkeypatch.setattr(client, "process_script", run)
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
     client.script = [{"status": "completed", "output": calls}, "unexpected"]
     try:
@@ -978,11 +979,11 @@ def test_stream_dispatch_preserves_rejected_slot_between_valid_scripts(client):
     client.script = [{"status": "completed", "output": calls}, "done"]
     assert client.run_turn() == ("replied", "done")
     assert ran == [(1, 1), (3, 3)]
-    tools = [a for a, _ in client.actions if a["op"] == "tool"]
+    tools = [a for a, _ in client.actions if a["op"] == "workspace" and a["number"]]
     assert [a["number"] for a in tools] == [1, 2, 3]
     assert set(tools[1]) == {"op", "turn", "number", "call_id", "error", "records"}
     assert "cut off before this call was complete" in tools[1]["error"]
-    results = [a for a, _ in client.actions if a["op"] == "result"]
+    results = [a for a, _ in client.actions if a["op"] == "save_result"]
     assert all(set(a) == {"op", "turn", "number", "item", "plan"} for a in results)
     assert [a["item"]["call_id"] for a in results] == [call["call_id"] for call in calls]
     assert [a["item"]["output"] for a in results] == ["result 1", tools[1]["error"], "result 3"]
@@ -991,26 +992,26 @@ def test_stream_dispatch_preserves_rejected_slot_between_valid_scripts(client):
 
 @pytest.mark.parametrize("fault", ["call_id", "withheld", "cancel"])
 def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault):
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
     ran = []
 
-    def intercept(self, action):
-        receipt = apply(self, action)
-        if action["op"] == "tool" and fault != "cancel":
+    def intercept(self, name, action):
+        receipt = service(self, name, action)
+        if name == "workspace" and action["number"] and fault != "cancel":
             return {**receipt, fault: None}
-        if action["op"] == "result" and fault == "cancel":
+        if name == "save_result" and fault == "cancel":
             client.cancel()
         return receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", intercept)
+    monkeypatch.setattr(stream.StreamTurn, "service", intercept)
     client.execute_script = lambda args, k, *a, **kw: ran.append(k) or "ok"
     calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
     client.script = [{"status": "completed", "output": calls}, "unexpected"]
     with pytest.raises(agent.Cancelled if fault == "cancel" else stream.HistoryError):
         client.run_turn()
     assert ran == [1] and len(client.sends) == 1
-    saved = ["result"] if fault == "cancel" else []
-    assert [a["op"] for a, _ in client.actions] == ["stream", "accept", "tool"] + saved
+    saved = ["save_result"] if fault == "cancel" else []
+    assert [a["op"] for a, _ in client.actions] == ["stream", "open_batch", "workspace", "workspace"] + saved
 
 
 def tool_output(provider, rows):
@@ -1252,7 +1253,7 @@ def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provid
     client.script = [{"status": "completed", "output": [call]}, "done"]
     assert fresh.run_turn() == ("replied", "done")
     assert "replaced private result" not in str(client.sends)
-    results = [a["item"]["output"] for a, _ in client.actions if a["op"] == "result"]
+    results = [a["item"]["output"] for a, _ in client.actions if a["op"] == "save_result"]
     assert results == ["[withheld: secret]"] * 2
 
 

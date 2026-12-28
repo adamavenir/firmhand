@@ -1407,15 +1407,15 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
 
     monkeypatch.setattr(agent.Agent, "run_turn", no_legacy)
     actions = []
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def record(self, action):
-        actions.append(action["op"])
-        if action["op"] == "commit":
+    def record(self, name, action):
+        actions.append(name)
+        if name == "commit":
             checkpoints.append(action)
-        return apply(self, action)
+        return service(self, name, action)
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", record)
+    monkeypatch.setattr(stream.StreamTurn, "service", record)
     srv = FakeResponses([[call("mlld", 1, source="show 42", timeout_s=90000),
                           call("mlld", 2, source="show 24", timeout_s=0)]])
     try:
@@ -1427,12 +1427,13 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         project.events(sid, seen)
         assert project.request(f"/api/sessions/{sid}/message", {"text": "run"})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="native stream turn limit")
-        assert actions == ["stream", "accept", "tool", "result", "tool", "result", "commit"]
+        assert actions == ["request", "open_batch", "workspace", "workspace", "save_result",
+                           "workspace", "save_result", "turn_facts", "commit"]
         assert not probes
         (request_id, bindings), = executions
         assert posts == [("openai-responses", False)]
         assert bindings == {"@firmhand/driver": stream.HOSTED.functions}
-        assert not preflight and not receipts and len(results) == len(actions) + 2
+        assert not preflight and not receipts and len(results) == len(actions)
         assert len({call_id for _, call_id, _ in results}) == len(results)
         assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "stopped_max_turns"
@@ -1665,19 +1666,19 @@ def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
 def test_bad_stream_checkpoint_stops_before_next_request(project, monkeypatch, fault):
     from firmhand.host import stream
 
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
     commits = []
 
-    def corrupt(self, action):
-        if action["op"] != "commit":
-            return apply(self, action)
+    def corrupt(self, name, action):
+        if name != "commit":
+            return service(self, name, action)
         commits.append(action)
         if fault == "ack":
-            return {**apply(self, action), "turn": -1}
+            return {**service(self, name, action), "turn": -1}
         invalid = action["line"] + "\n" if fault == "line" else -1
-        return apply(self, {**action, fault: invalid})
+        return service(self, name, {**action, fault: invalid})
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     srv = FakeResponses([[call("mlld", 1, source="show 1", timeout_s=0)], [say("Unexpected")]])
     try:
         session.save_setting("api_base", srv.url)

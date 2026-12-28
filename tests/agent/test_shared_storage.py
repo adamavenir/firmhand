@@ -240,18 +240,18 @@ def test_live_loop_selects_deltas_and_mid_turn_replacements(shared_session, monk
     server, folder = shared_session
     server.script.extend([[fakes.say("first")], [fakes.call("mlld", 1, source="show 1")], [fakes.say("after edit")]])
     plans = []
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def watch(self, action):
-        if action["op"] in ("accept", "commit"):
+    def watch(self, name, action):
+        if name in ("open_batch", "commit"):
             plans.append(action["checkpoint"])
-        return apply(self, action)
+        return service(self, name, action)
 
     def edit(*args, **kwargs):
         (folder / "transcript.json").write_text(json.dumps([{"role": "user", "content": "shorter"}]))
         return "one result"
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", watch)
+    monkeypatch.setattr(stream.StreamTurn, "service", watch)
     with contextlib.closing(stream.StreamingClient(folder)) as web:
         web.start()
         web.execute_script = edit
@@ -267,14 +267,14 @@ def test_live_loop_selects_deltas_and_mid_turn_replacements(shared_session, monk
 def test_missing_opening_plan_stops_before_dispatch(shared_session, monkeypatch, bad):
     server, folder = shared_session
     server.script.extend([[fakes.call("mlld", 1, source="show 1")], [fakes.say("unexpected")]])
-    apply = stream.StreamTurn.apply
+    service = stream.StreamTurn.service
 
-    def corrupt(self, action):
-        if action["op"] == "accept":
+    def corrupt(self, name, action):
+        if name == "open_batch":
             action = dict(action, checkpoint=bad)
-        return apply(self, action)
+        return service(self, name, action)
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.StreamTurn, "service", corrupt)
     with contextlib.closing(stream.StreamingClient(folder)) as web:
         web.start()
         web.execute_script = lambda *a, **kw: pytest.fail("uncommitted tool ran")

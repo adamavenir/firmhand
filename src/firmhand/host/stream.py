@@ -867,11 +867,11 @@ class StreamTurn(WorkspaceTools):
     def execute_tool(self, args, number):
         return self.run_script(self.planner, self.calls[number - 1]["call_id"], args, number, self.seconds)
 
-    def tool_exchange(self, action):
+    def tool_exchange(self, name, action):
         host = self.host
         call = self.calls[action["number"] - 1]
         key = call["call_id"]
-        if action["op"] == "result":
+        if name == "save_result":
             item = action.get("item")
             output = result_text(host.provider.name, item, key, self.planner.withheld)
             if self.recorder:
@@ -898,9 +898,9 @@ class StreamTurn(WorkspaceTools):
                                  abort_on=(Stop, HistoryError))
         return self.planner.tool_facts(key, self.tool_status, output, self.tool_security)
 
-    def checkpoint(self, action):
+    def checkpoint(self, action, *, opening=False):
         mode = action.get("checkpoint")
-        if action["op"] in ("accept", "empty"):
+        if opening and self.disposition != "refused":
             allowed = ("batch_append", "batch_replace") if self.calls else ("defer",)
         else:
             allowed = ("append", "replace")
@@ -912,30 +912,62 @@ class StreamTurn(WorkspaceTools):
             if mode in ("append", "replace"):
                 return lambda: self.recorder.save(mode)
 
+    def open_batch(self, action):
+        host = self.host
+        if self.phase != "received" or action.get("disposition") != self.disposition:
+            raise HistoryError("Unexpected stream disposition")
+        if action["calls"] != [call["call_id"] for call in self.calls]:
+            raise HistoryError("Unexpected response calls")
+        if self.disposition == "empty":
+            count = action.get("count")
+            if (type(count) is not int or count < 1 or type(action.get("retry")) is not bool):
+                raise HistoryError("Invalid empty stream acknowledgement")
+            self.empty = count, action["retry"]
+        record = self.checkpoint(action, opening=True)
+        self.charge(action)
+        if self.recorder:
+            self.recorder.begin(self, action)
+        host.prompt_tail.clear()
+        host.cache_plan = action.get("cache")
+        if self.disposition == "refused":
+            self.failure = "stopped_refusal", host.handle_refusal(self.response)
+            host.save_stream_checkpoint(record)
+            self.phase = "stopped"
+        elif self.disposition == "empty":
+            host.items.extend(self.items)
+        else:
+            self.results_at = len(host.items) + len(self.items)
+            self.start = host.accept_stream(self.response, self.items, self.text, self.progress, self.notices)
+        return {"opened": host.meta["turn"]}
+
+    def commit(self, plan):
+        host = self.host
+        turn, line = host.meta["turn"], plan.get("line")
+        if type(plan.get("turn")) not in (int, float) or plan["turn"] != turn:
+            raise HistoryError("Invalid stream checkpoint")
+        record = self.checkpoint(plan)
+        if self.disposition == "empty":
+            error = host.empty_stream(*self.empty, record)
+            if error:
+                self.failure = "error", error
+        else:
+            if (not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
+                    or line.splitlines() != [line]):
+                raise HistoryError("Invalid stream checkpoint")
+            host.commit_stream(self.calls, line, record)
+        if self.steers:
+            host.steered(self.steers)
+            self.steers = []
+        self.phase = "stream"
+        return {"turn": turn, "cost": host.meta["cost_usd"]}
+
     def service(self, name, packet):
         host = self.host
         host._check_cancel()
-        if name == "pause" and self.phase == "stream" and type(packet) in (float, int) and 0 <= packet < 3600:
-            host._sleep(packet)
-            return True
-        if name in ("request", "retry", "repair"):
-            allowed = {"request": ("stream", "resume"), "retry": ("retry",), "repair": ("recover",)}
-            if not isinstance(packet, dict) or packet.get("op") not in allowed[name]:
-                raise HistoryError("Unexpected provider request")
-            return self.apply(packet)
         if name == "open_batch":
-            if (self.phase != "received" or packet.get("disposition") != self.disposition
-                    or packet["calls"] != [call["call_id"] for call in self.calls]
-                    or packet.get("op") not in ("empty", "refused", "accept")):
-                raise HistoryError("Unexpected response opening")
-            ack = self.apply(packet)
-            if ack.get("ok") is not True:
-                raise HistoryError("Missing response acknowledgement")
-            return {"opened": ack.get("turn")}
+            return self.open_batch(packet)
         if name in ("workspace", "save_result"):
-            if not packet["number"]:
-                return {}
-            return self.apply(dict(packet, op="tool" if name == "workspace" else "result"))
+            return self.tool_exchange(name, packet) if packet["number"] else {}
         if name == "turn_facts":
             self.results_at = None
             if self.disposition != "empty":
@@ -943,59 +975,13 @@ class StreamTurn(WorkspaceTools):
             return dict(status=status_facts(host), state=dict(edited=host.edited_pending),
                         notices=[], interrupted=False)
         if name == "commit":
-            ack = self.apply(dict(packet, op="commit"))
-            if ack.get("ok") is not True:
-                raise HistoryError("Missing checkpoint acknowledgement")
-            return ack
-        raise HistoryError("Unexpected host capability")
-
-    def apply(self, action):
-        host = self.host
-        host._check_cancel()
-        if not isinstance(action, dict) or not isinstance(action.get("op"), str):
-            raise HistoryError("Invalid streaming action")
-        op = action["op"]
-        if self.phase == "received" and op in ("accept", "empty", "refused"):
-            expected = "accept" if self.disposition in ("commentary", "continue", "final") else self.disposition
-            if op != expected:
-                raise HistoryError("Unexpected stream disposition")
-            record = self.checkpoint(action)
-            self.charge(action)
-            if self.recorder:
-                self.recorder.begin(self, action)
-            host.prompt_tail.clear()
-            host.cache_plan = action.get("cache")
-            if op == "refused":
-                self.failure = "stopped_refusal", host.handle_refusal(self.response)
-                host.save_stream_checkpoint(record)
-                self.phase = "stopped"
-                return {"ok": True, "turn": host.meta["turn"]}
-            if op == "empty":
-                count = action.get("count")
-                if (type(count) not in (int, float) or count < 1 or count % 1 != 0
-                        or type(action.get("retry")) is not bool):
-                    raise HistoryError("Invalid empty stream acknowledgement")
-                host.items.extend(self.items)
-                self.empty = int(count), action["retry"]
-                self.phase = "accepted"
-                return {"ok": True, "turn": host.meta["turn"]}
-            self.results_at = len(host.items) + len(self.items)
-            self.start = host.accept_stream(self.response, self.items, self.text, self.progress, self.notices)
-            self.phase = "accepted"
-            return {"ok": True, "turn": host.meta["turn"]}
-        if (self.phase == "failed" and op in ("retry", "recover")) or self.phase == op == "resume":
-            if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
-                raise HistoryError("Unexpected streaming attempt")
-            if op == "resume":
-                if self.reuse is None:
-                    host.flush_notes()
-                return self.attempt(reuse=bool(self.reuse))
-            return self.retry(action) if op == "retry" else self.recover(action)
-        if self.phase == "accepted" and op in ("tool", "result"):
-            return self.tool_exchange(action)
-        if (op != self.phase and (self.phase, op) != ("accepted", "commit")) or self.failure:
-            raise HistoryError("Unexpected stream operation")
-        if op == "stream":
+            return self.commit(packet)
+        if name == "pause" and self.phase == "stream" and type(packet) in (float, int) and 0 <= packet < 3600:
+            host._sleep(packet)
+            return True
+        if self.failure or not isinstance(packet, dict):
+            raise HistoryError("Unexpected provider request")
+        if name == "request" and self.phase == "stream" and packet == {"op": "stream"}:
             if self.chain is None:
                 host.stage_stream()
             # Recovery can save metadata before the provider accepts the request. Only traces need the next ID.
@@ -1004,26 +990,18 @@ class StreamTurn(WorkspaceTools):
             host._retry_waited = 0.0
             self.refreshed = self.force_refresh = False
             return self.attempt()
-        if op == "commit":
-            turn, line = host.meta["turn"], action.get("line")
-            if type(action.get("turn")) not in (int, float) or action["turn"] != turn:
-                raise HistoryError("Invalid stream checkpoint")
-            record = self.checkpoint(action)
-            if self.disposition == "empty":
-                error = host.empty_stream(*self.empty, record)
-                if error:
-                    self.failure = "error", error
-            else:
-                if (not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
-                        or line.splitlines() != [line]):
-                    raise HistoryError("Invalid stream checkpoint")
-                host.commit_stream(self.calls, line, record)
-            if self.steers:
-                host.steered(self.steers)
-                self.steers = []
-            self.phase = "stream"
-            return {"ok": True, "turn": turn, "cost": host.meta["cost_usd"]}
-        raise HistoryError("Invalid stream receipt")
+        if type(packet.get("serial")) not in (int, float) or packet["serial"] != self.serial:
+            raise HistoryError("Unexpected streaming attempt")
+        if name == "request" and self.phase == "resume" and packet.get("op") == "resume":
+            if self.reuse is None:
+                host.flush_notes()
+            return self.attempt(reuse=bool(self.reuse))
+        if self.phase == "failed":
+            if name == "retry":
+                return self.retry(packet)
+            if name == "repair" and packet.get("op") == "recover":
+                return self.recover(packet)
+        raise HistoryError("Unexpected host capability")
 
     def run(self):
         host = self.host
