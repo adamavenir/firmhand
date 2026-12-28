@@ -217,7 +217,7 @@ exe @extendBlock(state, delta, live) = [
   let @block = @state.block
   if @delta.type == "signature_delta" [
     if @block.type != "thinking" || !@delta.signature.isString() [ => null ]
-    if @live == "display" [ @display("activity") ]
+    if @live [ @progress(@live, "thinking", 0) ]
     let @signature = `${@block.signature ?? ""}${@delta.signature}`
     => { ...@state, block: { ...@block, signature: @signature } }
   ]
@@ -231,20 +231,18 @@ exe @extendBlock(state, delta, live) = [
   if !@field [ => @block.type == "tool_use" ? null : @state ]
   let @piece = @delta[@field]
   if !@piece.isString() [ => null ]
-  let @phase = @field == "thinking" ? "thinking" : "writing"
-  let @meter = @live == "progress" ? @progress(@phase, @piece.length, @state.meter) : null
   if @field == "partial_json" [
     if @block.type != "tool_use" [ => @state ]
-    if @live == "display" [ @display("activity") ]
-    => { ...@state, raw: `${@state.raw}${@piece}`, meter: @meter }
+    if @live [ @progress(@live, "writing", @piece.length) ]
+    => { ...@state, raw: `${@state.raw}${@piece}` }
   ]
   if @block.type != @field [ => null ]
-  if @live == "display" [
+  if @live [
     let @eventName = @field == "thinking" ? "response.reasoning_summary_text.delta" : "response.output_text.delta"
-    @display(@eventName, @piece)
+    @display(@live, @eventName, @piece)
   ]
   let @value = `${@block[@field] ?? ""}${@piece}`
-  => { ...@state, block: { ...@block, [@field]: @value }, meter: @meter }
+  => { ...@state, block: { ...@block, [@field]: @value } }
 ]
 
 exe @finishBlock(block, raw) = [
@@ -281,8 +279,9 @@ exe @advance(state, frame, live) = [
   if @kind == "content_block_delta" [ => @extendBlock(@state, @frame.delta, @live) ]
   let @itemBlock = @finishBlock(@state.block, @state.raw)
   if !@itemBlock [ => null ]
-  if @live == "display" [
-    @display(@itemBlock.type == "thinking" ? "response.reasoning_summary_part.done" : "response.output_item.done")
+  if @live [
+    let @end = @itemBlock.type == "thinking" ? "response.reasoning_summary_part.done" : "response.output_item.done"
+    @display(@live, @end)
   ]
   => { ...@state, block: null, raw: "", content: [...@state.content, @itemBlock] }
 ]
@@ -292,10 +291,8 @@ exe @finishStream(state, diagnostic, live) = [
   if @partialUse(@state.content, @state.stop) [ => { status: "interrupted" } ]
   let @data = { model: @state.model, content: @state.content, usage: @state.usage,
                 stop_reason: @state.stop, stop_details: @state.details, input_transformations: @state.transformations }
-  if @live == "display" [
-    @display("response.completed")
-    => { status: "completed", message: @data }
-  ]
+  if @live [ @display(@live, "response.completed") ]
+  if @live.wire [ => { status: "completed", message: @data } ]
   let @reply = @message(@data)
   if !@diagnostic [ => @reply ]
   let @counts = { completed: @reply.status == "completed" ? 1 : 0,
@@ -305,7 +302,7 @@ exe @finishStream(state, diagnostic, live) = [
 
 exe @readAnthropic(stream, blocks, diagnostic, live) = [
   let @reply = loop(endless) [
-    let @prior = @input ?? { index: 0, count: 0, content: [], meter: { chars: 0, sent: 0 } }
+    let @prior = @input ?? { index: 0, count: 0, content: [] }
     let @block = @stream == null ? @blocks[@prior.index] : @readBlock(@stream)
     if @block == null => done { status: "interrupted" }
     let @frame = @event(@block, @prior.index, { type: "invalid" })

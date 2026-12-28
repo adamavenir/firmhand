@@ -1,6 +1,7 @@
 """Real HTTP streams, local fake providers only."""
 import json
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -50,7 +51,7 @@ def headers(handler):
 
 
 @pytest.mark.parametrize("keyed", [False, True])
-def test_progress_precedes_completion(launch, tmp_path, monkeypatch, capsys, keyed):
+def test_answer_precedes_completion(launch, tmp_path, monkeypatch, capsys, keyed):
     server, _ = launch
     if keyed:
         configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
@@ -59,8 +60,8 @@ def test_progress_precedes_completion(launch, tmp_path, monkeypatch, capsys, key
     early = []
 
     def display(kind, data):
-        if kind == "response_progress":
-            observed.append(data)
+        if kind == "stream" and data["event"] == "response.output_text.delta":
+            observed.append(data["data"]["delta"])
             progress.set()
 
     def send(handler, events):
@@ -78,12 +79,66 @@ def test_progress_precedes_completion(launch, tmp_path, monkeypatch, capsys, key
     monkeypatch.setattr(fakes, "send_sse", send)
     server.script = [[fakes.say("Accepted.")]]
     assert run.main() == 0
-    assert early == [True] and observed[0] == {"phase": "writing", "chars": 10}
+    assert early == [True] and observed[0] == "private 🍏"
     assert capsys.readouterr().out.strip() == "Accepted."
-    assert "private" not in json.dumps(observed)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert "private 🍏" not in json.dumps(fakes.transcript(directory), ensure_ascii=False)
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_tui_previews_before_completion_without_committing_deltas(launch, monkeypatch, refused):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from repl_driver import wait_until
+    from firmhand.host import terminal
+
+    server, _ = launch
+    server.script = [[fakes.say("**Accepted answer**")]]
+    for stream in (sys.stdin, sys.stdout):
+        monkeypatch.setattr(stream, "isatty", lambda: True)
+    early = []
+    screens = []
+
+    class Screen(terminal.Terminal):
+        def prompt(self, answer=None):
+            if self.busy or screens:
+                self.messages.put(None)
+            else:
+                screens.append(self)
+            return super().prompt(answer)
+
+    def send(handler, events):
+        headers(handler)
+        handler.wfile.write(b'data: {"type":"response.output_text.delta","delta":"Live preview"}\n\n')
+        handler.wfile.flush()
+        client, = screens
+
+        def visible():
+            screen = client.app.renderer.last_rendered_screen
+            return screen and any("Live preview" in "".join(row[x].char for x in range(80))
+                                  for row in screen.data_buffer.values())
+
+        wait_until(visible, timeout=3, what="provisional answer")
+        early.append(not client.replies)
+        frames = list(events)
+        if refused:
+            frames[-1]["response"]["refusal"] = {"category": "blocked"}
+        for frame in frames:
+            handler.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    monkeypatch.setattr(terminal, "Terminal", Screen)
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        run.main(["--tui", "Hello"])
+    client, = screens
+    assert early == [True] and not client.provisional
+    assert client.replies == ([] if refused else ["**Accepted answer**"])
+    rendered = "".join(client.log.plain(n) for n in range(client.log.mark()))
+    assert "Live preview" not in rendered and "**Accepted" not in rendered
+    assert rendered.count("Accepted answer") == int(not refused)
+    assert ("declined" in rendered) == refused
 
 
 def test_cancel_closes_idle_stream_before_dispatch(launch, monkeypatch, tmp_path):
@@ -91,7 +146,7 @@ def test_cancel_closes_idle_stream_before_dispatch(launch, monkeypatch, tmp_path
     cancelled, closed = threading.Event(), threading.Event()
 
     def display(kind, data):
-        if kind == "response_progress" and data["phase"] == "writing":
+        if kind == "stream" and data["data"].get("phase") == "writing":
             cancelled.set()
 
     def send(handler, events):
@@ -110,6 +165,13 @@ def test_cancel_closes_idle_stream_before_dispatch(launch, monkeypatch, tmp_path
     assert not Path("bad.txt").exists() and len(server.requests) == 1
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["turn"] == 0
+
+
+def assert_only_provisional(marker, observed, out, err):
+    assert marker not in out + err
+    for kind, data in observed:
+        if marker in str(data):
+            assert kind == "stream" and data == {"event": "response.output_text.delta", "data": {"delta": marker}}
 
 
 @pytest.mark.parametrize("ending", ["truncated", "partial_call", "idle", "refused"])
@@ -151,7 +213,7 @@ def test_unaccepted_stream_never_commits_tools(launch, tmp_path, monkeypatch, ca
     assert not Path("bad.txt").exists() and len(server.requests) == 1
     out, err = capsys.readouterr()
     assert ("declined" if ending == "refused" else "stream ended") in err
-    assert marker not in out + err + str(observed)
+    assert_only_provisional(marker, observed, out, err)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert all(marker.encode() not in f.read_bytes() for f in directory.rglob("*") if f.is_file())
 
@@ -190,7 +252,7 @@ def test_retry_after_progress_discards_unaccepted_output(launch, monkeypatch, tm
         return original(handler, events)
 
     def display(kind, data):
-        if kind in ("response_progress", "retry", "usage"):
+        if kind in ("stream", "retry", "usage"):
             progress.append(kind)
 
     observe(monkeypatch, display)
@@ -199,7 +261,7 @@ def test_retry_after_progress_discards_unaccepted_output(launch, monkeypatch, tm
                      [fakes.say("Accepted.")]]
     assert run.main() == 0
     assert capsys.readouterr().out.strip() == "Accepted."
-    assert progress[0] == "response_progress" and progress.count("retry") == progress.count("usage") == 1
+    assert progress[0] == "stream" and progress.count("retry") == progress.count("usage") == 1
     first, second = server.requests
     assert first == second and not Path("bad.txt").exists()
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
@@ -216,15 +278,24 @@ def chat_api(launch, tmp_path, monkeypatch):
         api.close()
 
 
+def track_display(phases, observed):
+    def display(kind, data):
+        if kind != "stream":
+            return
+        part = data["data"]
+        if part.get("phase") == "thinking" and part["chars"]:
+            observed.append(part)
+            phases["thinking"].set()
+        elif data["event"] == "response.output_text.delta":
+            observed.append(part)
+            phases["writing"].set()
+    return display
+
+
 def test_chat_progress_before_finish_and_trailing_usage(chat_api, monkeypatch, tmp_path, capsys):
     phases = {name: threading.Event() for name in ("thinking", "writing")}
     observed = []
     early = []
-
-    def display(kind, data):
-        if kind == "response_progress":
-            observed.append(data)
-            phases[data["phase"]].set()
 
     def send(handler, events):
         headers(handler)
@@ -238,12 +309,12 @@ def test_chat_progress_before_finish_and_trailing_usage(chat_api, monkeypatch, t
             payload = frame if isinstance(frame, str) else json.dumps(frame)
             handler.wfile.write(f"data: {payload}\n\n".encode())
 
-    observe(monkeypatch, display)
+    observe(monkeypatch, track_display(phases, observed))
     monkeypatch.setattr(fake, "_sse", send)
     chat_api.script = [{"content": "ted."}]
     assert run.main() == 0
     assert early == [True, True]
-    assert observed == [{"phase": "thinking", "chars": 7}, {"phase": "writing", "chars": 12}]
+    assert observed == [{"phase": "thinking", "chars": 7}, {"delta": "Accep"}, {"delta": "ted."}]
     assert capsys.readouterr().out.strip() == "Accepted."
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["cached_tokens"] == 800
@@ -253,7 +324,7 @@ def test_chat_cancel_during_arguments(chat_api, monkeypatch):
     cancelled, closed = threading.Event(), threading.Event()
 
     def display(kind, data):
-        if kind == "response_progress" and data["phase"] == "writing":
+        if kind == "stream" and data["data"].get("phase") == "writing":
             cancelled.set()
 
     def send(handler, events):
@@ -302,7 +373,7 @@ def test_chat_unaccepted_tools(chat_api, monkeypatch, tmp_path, capsys, ending):
     assert run.main() == (0 if ending == "retry" else 1)
     out, err = capsys.readouterr()
     assert not Path("bad.txt").exists()
-    assert marker not in out + err + str(observed)
+    assert_only_provisional(marker, observed, out, err)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert all(marker.encode() not in f.read_bytes() for f in directory.rglob("*") if f.is_file())
     if ending == "retry":
@@ -329,11 +400,6 @@ def test_anthropic_progress_before_message_stop(messages_api, monkeypatch, capsy
     observed = []
     early = []
 
-    def display(kind, data):
-        if kind == "response_progress":
-            observed.append(data)
-            phases[data["phase"]].set()
-
     def send(handler, events):
         headers(handler)
         for name, frame in events:
@@ -344,12 +410,12 @@ def test_anthropic_progress_before_message_stop(messages_api, monkeypatch, capsy
                 phase = "thinking" if kind == "thinking_delta" else "writing"
                 early.append(phases[phase].wait(3))
 
-    observe(monkeypatch, display)
+    observe(monkeypatch, track_display(phases, observed))
     monkeypatch.setattr(fake, "_sse", send)
     messages_api.script = [[fake.thinking("private", "opaque-signature"), fake.text("Accepted.")]]
     assert run.main() == 0
     assert early == [True, True]
-    assert observed == [{"phase": "thinking", "chars": 7}, {"phase": "writing", "chars": 16}]
+    assert observed == [{"phase": "thinking", "chars": 7}, {"delta": "Accepted."}]
     assert capsys.readouterr().out.strip() == "Accepted."
 
 
@@ -357,7 +423,7 @@ def test_anthropic_cancel_during_tool_input(messages_api, monkeypatch):
     cancelled, closed = threading.Event(), threading.Event()
 
     def display(kind, data):
-        if kind == "response_progress" and data["phase"] == "writing":
+        if kind == "stream" and data["data"].get("phase") == "writing":
             cancelled.set()
 
     def send(handler, events):
@@ -407,7 +473,7 @@ def test_anthropic_discard_unaccepted_blocks(messages_api, monkeypatch, tmp_path
     assert run.main() == (0 if ending == "overloaded" else 1)
     out, err = capsys.readouterr()
     assert not Path("bad.txt").exists()
-    assert marker not in out + err + str(observed)
+    assert_only_provisional(marker, observed, out, err)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert all(marker.encode() not in f.read_bytes() for f in directory.rglob("*") if f.is_file())
     if ending == "overloaded":

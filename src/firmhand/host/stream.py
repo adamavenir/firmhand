@@ -14,7 +14,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .driver import Driver, host_call, native_context, status_facts, supports_host_modules, tool_timeout
+from .driver import Driver, display_event, host_call, native_context, status_facts, supports_host_modules, tool_timeout
 from .history import History, HistoryError, redact_results
 from .transfer import Destination
 
@@ -492,14 +492,11 @@ class StreamTurn:
             nonlocal last
             if frame["type"] != "state:write":
                 return
-            write = frame["write"]
-            event = write["value"]
-            if write["path"] != "display" or not isinstance(event, dict):
-                raise HistoryError("Unexpected provider display event")
+            _, event, data = display_event(frame["write"])
             last = time.monotonic()
             host._response_started = True
-            if event["event"] != "activity":
-                host._on_stream(event["event"], {"delta": event["delta"]} if "delta" in event else {})
+            if event != "activity":
+                host._on_stream(event, data)
 
         with provider_project(project(), *target) as root:
             with contextlib.closing(mlldlive.LiveMlld(self.planner.live.argv, str(root), env, os.devnull)) as live:

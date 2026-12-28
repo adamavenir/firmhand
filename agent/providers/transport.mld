@@ -117,7 +117,7 @@ exe @refresh(cfg, prefix) = [
 
 >> Streaming GUI clients keep provider-shaped history. Never return response headers, request options or secrets.
 exe @displayPost(request) = [
-  let @cfg = { provider: @request.provider, keyed: @request.keyed, display: true,
+  let @cfg = { provider: @request.provider, keyed: @request.keyed, display: { wire: true, summaries: true },
                stream_idle_timeout_ms: @request.idle }
   if @request.cache && @cfg.provider == "anthropic" [
     let @cache = @request.cache

@@ -50,6 +50,25 @@ def host_call(frame, request_id, *, module=HOST_MODULE, functions=HOST_FUNCTIONS
     return call_id, name, args[functions[name][0]]
 
 
+def display_event(write):
+    value = write.get("value")
+    if write.get("path") != "display" or not isinstance(value, dict):
+        raise HistoryError("Unexpected provider display event")
+    turn, event = value.get("turn"), value.get("event")
+    data = {k: v for k, v in value.items() if k not in ("turn", "event")}
+    if event == "activity":
+        valid = (set(data) == {"phase", "chars"} and data["phase"] in ("starting", "thinking", "writing")
+                 and type(data["chars"]) is int and data["chars"] >= 0)
+    elif event in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
+        valid = set(data) == {"delta"} and isinstance(data["delta"], str)
+    else:
+        valid = not data and event in ("response.output_item.done", "response.completed",
+                                       "response.reasoning_summary_part.done")
+    if not valid:
+        raise HistoryError("Invalid provider display event")
+    return turn, event, data
+
+
 def tool_timeout(seconds):
     # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
     if type(seconds) in (int, float) and 1 <= seconds <= 86400 and int(seconds) == seconds:
@@ -771,6 +790,14 @@ class Driver:
             if frame["type"] != "state:write":
                 return
             path, value = frame["write"]["path"], frame["write"]["value"]
+            if path == "display" and self.auxiliary is None and not self.diagnostic:
+                turn, event, data = display_event(frame["write"])
+                # State writes may trail synchronous open_batch and commit callbacks.
+                if type(turn) is not int or turn > self.host.meta["turn"] + 1:
+                    raise Stop("Unexpected display turn from agent.mld")
+                if turn > self.host.meta["turn"] and active is None and not waiting:
+                    self.host.observe("stream", event=event, data=data)
+                return
             if waiting:
                 raise Stop("Unexpected state write from agent.mld")
             if not native and path in LEGACY_RECEIPTS:
@@ -778,15 +805,6 @@ class Driver:
                 return
             if self.auxiliary is not None:
                 raise Stop("Unexpected state write in one-shot request")
-            if path == "progress":
-                if (not isinstance(value, dict) or set(value) != {"phase", "chars"}
-                        or value["phase"] not in ("thinking", "writing")
-                        or type(value["chars"]) is not int or value["chars"] < 0):
-                    raise Stop("Unexpected response progress from agent.mld")
-                # A final progress update can arrive after open_batch. No longer display it during a tool.
-                if active is None:
-                    self.host.observe("response_progress", **value)
-                return
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)
                 if not self.host.observer:

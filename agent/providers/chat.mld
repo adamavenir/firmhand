@@ -254,22 +254,8 @@ exe @mergeDetail(list, part) = [
   => [...@list.slice(0, @i), { ...@prev, ...@part, ...@joined }, ...@list.slice(@i + 1)]
 ]
 
-exe @chatProgress(delta, thinking, previous) = [
-  let @calls = @delta.tool_calls ?? []
-  let @text = @delta.content ?? ""
-  let @writing = @text.length || @calls.length
-  if !@writing && !@thinking && !@delta.reasoning_details [ => @previous ]
-  let @parts = [@text, @thinking, ...@calls.map(@item.function.arguments)]
-  let @size = @parts.filter(@item.isString()).reduce(@acc + @item.length, 0)
-  => @progress(@writing ? "writing" : "thinking", @size, @previous)
-]
-
 >> The GUI transcript keeps Chat messages as-is, including vendor fields on tool calls and reasoning.
-exe @displayChat(state, calls, reply) = [
-  if @reply.status == "interrupted" [ => @reply ]
-  if @state.reason [ @display("response.reasoning_summary_part.done") ]
-  @display("response.output_item.done")
-  @display("response.completed")
+exe @wireChat(state, calls, reply) = [
   let @tools = for @call in @calls [
     let @keys = @call.mx.keys.filter(@item != "index")
     let @fields = @pick(@call, @keys)
@@ -292,7 +278,13 @@ exe @finishChat(state, done, diagnostic, live) = [
     "reasoning_content"?: @state.reason, "reasoning_details"?: @state.details.length ? @state.details : null
   }
   let @reply = @chatReply(@msg, @state.finish, @state.model, @state.usage)
-  if @live == "display" [ => @displayChat(@state, @calls, @reply) ]
+  if @reply.status == "interrupted" [ => @reply ]
+  if @live [
+    if @state.reason [ @display(@live, "response.reasoning_summary_part.done") ]
+    @display(@live, "response.output_item.done")
+    @display(@live, "response.completed")
+  ]
+  if @live.wire [ => @wireChat(@state, @calls, @reply) ]
   if !@diagnostic [ => @reply ]
   let @counts = { completed: @reply.status == "completed" ? 1 : 0,
                   items: @reply.output.length, count: @state.count + (@done ? 1 : 0) }
@@ -303,7 +295,7 @@ exe @finishChat(state, done, diagnostic, live) = [
 exe @readChat(stream, blocks, diagnostic, live) = [
   let @reply = loop(endless) [
     let @prior = @input ?? { index: 0, count: 0, text: "", reason: "", details: [], slots: {},
-                             refused: false, meter: { chars: 0, sent: 0 } }
+                             refused: false }
     let @block = @stream == null ? @blocks[@prior.index] : @readBlock(@stream)
     if @block == null => done @finishChat(@prior, false, @diagnostic, @live)
     >> Dropping a malformed delta could turn two unrelated fragments into a valid tool argument.
@@ -319,14 +311,16 @@ exe @readChat(stream, blocks, diagnostic, live) = [
     if @choice.finish_reason == "error" => done { status: "interrupted" }
     let @details = @delta.reasoning_details ?? []
     let @thinking = @delta.reasoning_content ?? @delta.reasoning ?? ""
-    if @live == "display" [
-      if @pieces.length || @details.length [ @display("activity") ]
-      @display("response.reasoning_summary_text.delta", @thinking)
-      @display("response.output_text.delta", @delta.content)
+    if @live [
+      if @pieces.length || @details.length [
+        let @parts = @pieces.map(@item.function.arguments).filter(@item.isString())
+        @progress(@live, @pieces.length ? "writing" : "thinking", @parts.reduce(@acc + @item.length, 0))
+      ]
+      @display(@live, "response.reasoning_summary_text.delta", @thinking)
+      @display(@live, "response.output_text.delta", @delta.content)
     ]
-    let @meter = @live == "progress" ? @chatProgress(@delta, @thinking, @prior.meter) : null
     continue {
-      index: @prior.index + 1, count: @prior.count + 1, meter: @meter,
+      index: @prior.index + 1, count: @prior.count + 1,
       text: `${@prior.text}${@delta.content ?? ""}`, reason: `${@prior.reason}${@thinking}`,
       details: @details.reduce(@mergeDetail(@acc, @item), @prior.details),
       slots: @pieces.reduce(@mergeCall(@acc, @item), @prior.slots),

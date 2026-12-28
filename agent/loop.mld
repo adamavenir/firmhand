@@ -83,12 +83,13 @@ exe @nativeRequest(start, cfg, harness, services, prior, balance) = [
     if @clock.seconds >= @start.refresh_at [ => { stop: @renew(@prior) } ]
   ]
   let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
-  let @options = { ...@cfg, no_options: @prior.no_options }
+  let @display = @cfg.interactive ? { turn: @turn } : null
+  let @options = { ...@cfg, no_options: @prior.no_options, display: @display }
   let @reply = match [
     @cfg.provider == "copilot" => @copilot(@cfg, @items, @services)
     @harness != null => @apiComplete(@options, @images(@items, @start.image, true, null))
     @cfg.provider => @apiComplete(@options, @items)
-    * => @complete(@cfg, @items)
+    * => @complete(@options, @items)
   ]
   if @cfg.auxiliary [ => { stop: @auxiliary(@reply) } ]
   if @reply.status == "unsupported_options" && !@prior.no_options [

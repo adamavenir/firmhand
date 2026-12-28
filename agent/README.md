@@ -252,14 +252,15 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `providers/sse.mld` handles incremental events for ChatGPT subscriptions, Responses, Chat Completions and
   Anthropic Messages with `@http.stream` (tested on mlld `bc9aea9901`). Chat reads through `[DONE]` or clean EOF
   for trailing usage. Messages assembles signed thinking, text and tool input one block at a time. It requires
-  a stop reason and `message_stop` before dispatch. The TUI shows live activity and an approximate token count.
-  Only phases and character counts cross the bridge before acceptance: the terminal never prints provisional
-  text or arguments, because a late refusal discards the whole reply. `stream_idle_timeout_ms` defaults to
+  a stop reason and `message_stop` before dispatch. All interactive hosts receive `display` events. Answer
+  deltas appear immediately, before a possible late refusal. Tool arguments and signatures never appear in
+  these events. The TUI keeps its live preview separate from scrollback and replaces it with the accepted
+  Markdown. Retry, cancellation and refusal clear the preview. `stream_idle_timeout_ms` defaults to
   300000. The 5 MiB response cap still applies. Older interpreters without `@http.stream` and connections
   configured with `stream: false` use buffered HTTP.
 - `response.mld` plans the batch for every provider, including empty retries, commentary, final replies and journal
   entries. A refusal stops the turn before dispatch. Only accounting, checkpoint metadata and a discarded block count
-  reach the host, never the refused output, summaries or raw refusal details. Duplicate tool call IDs within one
+  enter the refusal checkpoint, never provisional text or raw refusal details. Duplicate tool call IDs within one
   response reject the entire batch before dispatch and produce a correction note instead of unpaired calls.
   Identical scripts with distinct IDs and repeated batches (including their IDs) in later responses are valid.
 - `retry.mld` parses `Retry-After` (seconds or HTTP date) and calculates the next delay and retry counters.

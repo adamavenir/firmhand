@@ -12,28 +12,24 @@ exe @event(block, index, invalid = null) = [
   => { ...@parsed.value, slot: @parsed.value.index, index: @index, type: @kind }
 ]
 
->> Terminal progress never carries provisional text. Only the separate display entry opts in to live deltas.
-state external .untrusted @activity = { progress: object?, display: object? }
+>> The live driver spans multiple requests. Tag every event so a late write cannot start the next preview.
+state external .untrusted @activity = { display: object? }
 
-exe @display(kind, delta = null) = [
-  let @text = ["response.output_text.delta", "response.reasoning_summary_text.delta"]
-  let @ends = ["response.output_item.done", "response.completed", "response.reasoning_summary_part.done"]
-  if @text.includes(@kind) && @delta.isString() && @delta.length [
-    @activity.set({ display: { event: @kind, delta: @delta } })
-  ]
-  if @ends.includes(@kind) [ @activity.set({ display: { event: @kind } }) ]
-  if @kind == "activity" [ @activity.set({ display: { event: "activity" } }) ]
+exe @progress(live, phase, chars) = [
+  @activity.set({ display: { turn: @live.turn, event: "activity", phase: @phase, chars: @chars } })
   => null
 ]
 
-exe @progress(phase, size, previous) = [
-  let @chars = @previous.chars + @size
-  >> Report the first event of each phase immediately, then coalesce small deltas.
-  if @previous.phase != @phase || @chars - @previous.sent >= 64 [
-    @activity.set({ progress: { phase: @phase, chars: @chars } })
-    => { phase: @phase, chars: @chars, sent: @chars }
+>> Only public text deltas cross this boundary. Arguments, signatures and unrequested summaries are counts only.
+exe @display(live, kind, delta = null) = [
+  let @summary = @kind == "response.reasoning_summary_text.delta"
+  let @ends = ["response.output_item.done", "response.completed", "response.reasoning_summary_part.done"]
+  if (@kind == "response.output_text.delta" || @summary) && @delta.isString() && @delta.length [
+    if @summary && !@live.summaries [ => @progress(@live, "thinking", @delta.length) ]
+    @activity.set({ display: { turn: @live.turn, event: @kind, delta: @delta } })
   ]
-  => { ...@previous, chars: @chars }
+  if @ends.includes(@kind) [ @activity.set({ display: { turn: @live.turn, event: @kind } }) ]
+  => null
 ]
 
 >> Line mode handles CRLF and split UTF-8. At EOF a final event need not have a trailing blank line.
@@ -63,9 +59,8 @@ exe @streamResult(opened, cfg, reader) = [
     => { ok: @stream.ok, status: @stream.status, headers: @stream.headers,
          body: @parsed.ok ? @parsed.value : @raw.value }
   ]
-  let @mode = @cfg.display ? "display" : (@cfg.report_progress ? "progress" : null)
-  if @cfg.display [ @display("activity") ]
-  let @events = try @reader(@stream, null, @cfg.diagnostic, @mode)
+  if @cfg.display [ @progress(@cfg.display, "starting", 0) ]
+  let @events = try @reader(@stream, null, @cfg.diagnostic, @cfg.display)
   >> A terminal event is not proof of a complete framed body. Check the remaining framing without
   >> accepting any more events. A close-delimited provider may keep the connection open indefinitely.
   if @events.ok && (@stream.headers["content-length"] || @stream.headers["transfer-encoding"]) [

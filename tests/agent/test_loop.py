@@ -144,7 +144,8 @@ def test_native_opening_precedes_dispatch(launch, monkeypatch, fault):
             if fault == "duplicate":
                 event(frame)
             if fault == "late_progress":
-                event(dict(type="state:write", write=dict(path="progress", value=dict(phase="writing", chars=42))))
+                late = dict(turn=batch["turn"], event="response.output_text.delta", delta="stale")
+                event(dict(type="state:write", write=dict(path="display", value=late)))
 
         return wait(self, timeout_s, receive, on_wait)
 

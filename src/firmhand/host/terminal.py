@@ -293,7 +293,19 @@ class Composer(tui.InputArea):
         picker = Window(FormattedTextControl(self.host._picker))
         current = DynamicContainer(lambda: picker if self.host.picker else preview if self.host.viewing else chat)
         progress = Window(FormattedTextControl(self._shell_progress), dont_extend_height=True, wrap_lines=False)
-        return HSplit([current, ConditionalContainer(progress, filter=Condition(lambda: bool(self.host.shell)))])
+        answer = Window(FormattedTextControl(self._answer), dont_extend_height=True, wrap_lines=False)
+        live = Condition(lambda: bool(self.host.provisional and not (
+            self.host.viewing or self.host.picker or self.host.log.offset)))
+        return HSplit([current, ConditionalContainer(answer, filter=live),
+                       ConditionalContainer(progress, filter=Condition(lambda: bool(self.host.shell)))])
+
+    def _answer(self):
+        # Preview outside scrollback: only accepted text is rendered as Markdown, copied or replayed.
+        width = max(1, self._width() - 4)
+        rows = max(1, self.app.output.get_size().rows // 2)
+        tail = self.host.provisional[-width * rows:]
+        lines = Text(tail.expandtabs(4)).wrap(self.host.console, width)
+        return [("", "\n".join("│  " + line.plain for line in lines[-rows:]))]
 
     def _shell_progress(self):
         job = self.host.shell
@@ -592,6 +604,7 @@ class Terminal(ui.PasteBuffer):
         self.scrollback = tui.LogConsole(self.console, self.log)
         self.tools = []
         self.replies = []
+        self.provisional = ""
         self.stats = dict.fromkeys(("input_tokens", "cached_tokens", "output_tokens", "model_calls", "tool_calls",
                                     "last_context_tokens", "transcript_edits", "cost_usd"), 0)
         self.renderer = ui.Renderer(self.console, thinking=settings.get("show_thinking"), live=True, theme=theme)
@@ -1226,7 +1239,7 @@ class Terminal(ui.PasteBuffer):
 
     def prompt(self, answer=None):
         self._wait_stage(cut=not answer)
-        self.renderer.stream_chars = 0
+        self._clear_preview()
         if answer:
             self._message(answer)
         if self.busy:
@@ -1294,7 +1307,7 @@ class Terminal(ui.PasteBuffer):
 
     def interrupted(self):
         self._wait_stage(cut=True)
-        self.renderer.stream_chars = 0
+        self._clear_preview()
         self.viewing = False
         with self.scrollback.lock:
             if self.tools and self.tools[-1].status == "running":
@@ -1346,6 +1359,10 @@ class Terminal(ui.PasteBuffer):
                 return
             self._render_event(kind, data)
 
+    def _clear_preview(self):
+        self.provisional = ""
+        self.renderer.stream_chars = 0
+
     def _render_event(self, kind, data):
         if kind == "working":
             self.working = data
@@ -1353,17 +1370,27 @@ class Terminal(ui.PasteBuffer):
         elif kind == "session":
             self.configure(data["model"], data.get("effort"), data.get("window"))
             self.banner.changed()
-        elif kind == "response_progress":
+        elif kind == "stream":
+            event, part = data["event"], data["data"]
             self.renderer.retrying, self.renderer.heard = None, True
-            self.renderer.phase = data["phase"]
-            self.renderer.stream_chars = data["chars"]
+            if event == "response.output_text.delta":
+                delta = part["delta"]
+                self.provisional = (self.provisional + clean(delta))[-16384:]
+                self.renderer.phase = "writing"
+                self.renderer.stream_chars += len(delta)
+            elif event == "activity":
+                if part["phase"] == "starting":
+                    self._clear_preview()
+                    self.renderer.phase = "thinking"
+                else:
+                    self.renderer.phase = part["phase"]
+                    self.renderer.stream_chars += part["chars"]
         elif kind == "retry":
-            # Progress is provisional. Only accepted batches have text in scrollback.
-            self.renderer.stream_chars = 0
+            self._clear_preview()
             self.renderer.call_state = None
             self.renderer.retry(data)
         elif kind == "usage":
-            self.renderer.stream_chars = 0
+            self._clear_preview()
             self.stats.update(data)
             self.renderer.retrying = None
             self.renderer.phase, self.renderer.heard = "thinking", True

@@ -75,7 +75,17 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         keys.send_text("Explore.\r")
         wait_until(lambda: not client.messages.empty(), timeout=3)
         assert client.prompt() == run.Message("Explore.")
+        def stream(delta):
+            client.event("stream", {"event": "response.output_text.delta", "data": {"delta": delta}})
+
+        stream("Check")
+        stream("ing work")
+        assert "Checking work" in "".join(frame("Checking work"))
+        assert not client.replies
+        client.event("usage", {"turn": 1})
+        client.event("commentary", {"text": "Checking work"})
         client.event("script", {"id": "one", "title": "Check files", "source": "show 123"})
+        assert "".join(frame("Check files")).count("Checking work") == 1
         keys.send_text("draft in progress\r")
         wait_until(lambda: client.queued == ["draft in progress"], timeout=3)
         keys.send_text("\x1b[A")
@@ -106,6 +116,8 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         assert client.renderer.retrying is None and client.renderer.doing() == "Thinking"
         assert "Check files" not in "".join(text for _, text in client.activity())
 
+        stream("**All done.**")
+        frame("All done.")
         client.messages.put(None)
         client.prompt("**All done.**")
         out.columns = 100
@@ -113,6 +125,7 @@ def test_tui_rendered_rows_and_cursor_survive_busy_resize(launch):
         rows = frame("Worked for")
         assert rows[-3] == "› draft in progress" and "Running" not in "\n".join(rows)
         assert any("├─ All done." in row for row in rows)
+        assert "".join(rows).count("All done.") == 1 and client.replies == ["Checking work", "**All done.**"]
         assert sum("Check files" in row for row in rows) == 1
 
 
@@ -124,15 +137,20 @@ def test_response_progress_is_provisional(launch):
 
     with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
         client = Terminal(list, provider="ChatGPT")
-        client.event("response_progress", {"phase": "writing", "chars": 120})
+        client.event("stream", {"event": "response.output_text.delta", "data": {"delta": "word" * 30}})
+        assert client.provisional == "word" * 30 and not client.replies
         assert client.renderer.doing() == "Writing"
         assert "↓ 30 tokens" in "".join(text for _, text in client.activity())
         client.event("retry", {"wait_s": 5, "attempt": 1, "max_retries": 2, "layer": "stream"})
-        assert client.renderer.stream_chars == 0
-        client.event("response_progress", {"phase": "thinking", "chars": 40})
+        assert not client.provisional and client.renderer.stream_chars == 0
+        client.event("stream", {"event": "activity", "data": {"phase": "thinking", "chars": 40}})
         assert client.renderer.doing() == "Thinking" and client.renderer.stream_chars == 40
+        client.event("stream", {"event": "response.output_text.delta", "data": {"delta": "second"}})
         client.event("usage", {"turn": 1})
-        assert client.renderer.stream_chars == 0
+        assert not client.provisional and client.renderer.stream_chars == 0
+        client.event("stream", {"event": "response.output_text.delta", "data": {"delta": "third"}})
+        client.interrupted()
+        assert not client.provisional and not client.replies
 
 
 def test_tui_footer_keeps_usage_details_out_of_the_status_bar(launch):
@@ -271,7 +289,7 @@ def test_tui_chat_editing_and_rendering(launch, screen):
     send(b"Delete this\x03First line\x1b\rsecond line\r")
     output = expect(b"answer.")
     assert b"start: model=" not in output
-    assert b"**First**" not in output and b"First" in output
+    assert b"First" in output  # The provisional text can precede the Markdown render.
     assert b"bogus" not in output + expect(b"Worked for")
     assert "First line\nsecond line" in server.requests[0]["input"][-1]["content"][0]["text"]
     assert "Delete this" not in json.dumps(server.requests[0])
@@ -558,6 +576,7 @@ def test_tui_context_preview_never_sent(launch, screen, tmp_path):
     server.script = [[fakes.say("Initial reply.")], [fakes.say("Resumed.")]]
     send(b"First.\r")
     expect(b"Initial reply.")
+    expect(b"Worked for")
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     edited = [{"type": "message", "role": "user", "content": "Replacement."}]
     (directory / "transcript.json").write_text(json.dumps({"items": edited}))
@@ -666,11 +685,11 @@ def test_tui_summary_display_live_and_resumed(launch, tmp_path):
     server.script = [[step, fakes.say("First answer.")], [step, fakes.say("Another answer.")]]
     with terminal_client() as (send, expect):
         send(b"First.\r")
-        assert b"Public summary" not in expect(b"First answer.")
+        assert b"Public summary" not in expect(b"Worked for")
         send(b"/thinking full\r")
         expect(b"Reasoning summaries: full")
         send(b"Second.\r")
-        visible = expect(b"Another answer.")
+        visible = expect(b"Worked for")
         assert b"Public summary" in visible and b"opaqueExample" not in visible and b"unrelatedPayload" not in visible
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     (directory / "transcript.json").unlink()

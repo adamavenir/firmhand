@@ -11,8 +11,8 @@ sessions from mlld tapes. The [Python host](src/firmhand/host/) supplies the ter
 workspace execution. The project is bundled in the Python wheel. An experimental
 [standalone launcher](agent/README.md#standalone-workspace-execution) runs without Python using OpenAI or
 Anthropic API keys or an unkeyed endpoint.
-Web, desktop and ACP use the mlld streaming loop with the Python provider stream reader and their
-existing editable session format. The standalone benchmark runtime still uses the Python agent.
+Terminal, standalone, web, desktop and ACP share one mlld turn loop and native HTTP stream readers.
+Web, desktop and ACP retain their existing editable session format. The benchmark runtime still uses the Python agent.
 
 ## Running
 
