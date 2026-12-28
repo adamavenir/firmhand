@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import signal
 import sys
 import threading
@@ -35,6 +36,42 @@ from .toolview import ScriptViewer
 
 def clean(value):
     return "".join(c for c in ui.clean(value) if not 128 <= ord(c) <= 159)
+
+
+class LinePreview:
+    """Keep stdout checkpoint-only and leave the current input line free for steering."""
+
+    def __init__(self):
+        self.tail = ""
+
+    def clear(self):
+        if self.tail:
+            self.tail = ""
+            self._draw()
+
+    def _draw(self):
+        # Save the input cursor, update the reserved row above it, and restore the cursor.
+        print("\0337\033[1A\r\033[2K" + self.tail + "\0338", file=sys.stderr, end="", flush=True)
+
+    def __call__(self, kind, payload):
+        if kind in ("usage", "retry", "log"):
+            self.clear()
+        if kind != "stream":
+            return
+        event, data = payload["event"], payload["data"]
+        if event == "activity" and data["phase"] == "starting":
+            self.clear()
+        if event != "response.output_text.delta":
+            return
+        width = max(1, shutil.get_terminal_size().columns - 1)
+        text = (self.tail + clean(data["delta"]).replace("\n", " ").expandtabs(4))[-width:]
+        if not text:
+            return
+        if not self.tail:
+            print(file=sys.stderr)
+        end = tui.get_cwidth(text)
+        self.tail = tui.cells(text, max(0, end - width), end + 1)
+        self._draw()
 
 
 def context_items(snapshot):

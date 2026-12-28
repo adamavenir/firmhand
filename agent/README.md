@@ -131,7 +131,9 @@ steers a batch or sends a message. In `--chat` and `-p` the same text remains an
 
 `--chat` reads one prompt per line until EOF (Ctrl-D) or Ctrl-C at the prompt. Blank lines are ignored. It also
 accepts `--resume SESSION` and `--allow-account-change`. The launcher prints each answer to stdout immediately
-after its checkpoint. `loop.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
+after its checkpoint. With all three streams on a POSIX terminal, it also previews the answer on stderr.
+Pipes and redirected output never receive provisional text.
+`loop.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
 limit). With host modules this is the only question. Older builds also use fixed receipt questions. The
 launcher never answers guard or policy reviews. Ordinary follow-ups send only the new text and context delta.
 Edits replace context; restarting uses the tape. A provider error

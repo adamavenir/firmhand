@@ -1,5 +1,7 @@
 """Real HTTP streams, local fake providers only."""
+import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -139,6 +141,38 @@ def test_tui_previews_before_completion_without_committing_deltas(launch, monkey
     assert "Live preview" not in rendered and "**Accepted" not in rendered
     assert rendered.count("Accepted answer") == int(not refused)
     assert ("declined" in rendered) == refused
+
+
+@pytest.mark.skipif(os.name != "posix", reason="line previews require a POSIX terminal")
+@pytest.mark.parametrize("redirected", [None, "stdin", "stdout", "stderr"])
+def test_line_chat_preview_never_enters_pipes(launch, monkeypatch, redirected):
+    server, _ = launch
+    server.script = [[fakes.say("Committed")]]
+    monkeypatch.setenv("TERM", "xterm")
+    for name in ("stdin", "stdout", "stderr"):
+        stream = io.StringIO("One question\n" if name == "stdin" else "")
+        stream.isatty = lambda name=name: name != redirected
+        monkeypatch.setattr(sys, name, stream)
+
+    def preview(handler, events):
+        headers(handler)
+        first = {"type": "response.output_text.delta", "delta": "Preview\x1b]52;c;bogus\x07"}
+        handler.wfile.write(f"data: {json.dumps(first)}\n\n".encode())
+        handler.wfile.flush()
+        if not redirected:
+            from repl_driver import wait_until
+            wait_until(lambda: "Preview" in sys.stderr.getvalue(), timeout=3)
+        for frame in events:
+            if frame["type"] != "response.output_text.delta":
+                handler.wfile.write(f"data: {json.dumps(frame)}\n\n".encode())
+
+    monkeypatch.setattr(fakes, "send_sse", preview)
+    assert run.main(["--chat"]) == 0
+    assert sys.stdout.getvalue() == "Committed\n"
+    status = sys.stderr.getvalue()
+    assert ("Preview" in status) == (redirected is None)
+    assert "bogus" not in status and "Committed" not in status
+    assert "summary" not in server.requests[0].get("reasoning", {})
 
 
 def test_cancel_closes_idle_stream_before_dispatch(launch, monkeypatch, tmp_path):

@@ -156,6 +156,7 @@ class Driver:
         self.allow_account_change = allow_account_change
         self.bound_tag = None
         self.next_prompt = None
+        self.line_preview = None
         self.resume_prompt = None
         self.resume_screen = None
         self.steering = read_steering
@@ -434,13 +435,17 @@ class Driver:
         keys = ("tool_calls", "transcript_edits", "cost_usd", "cost_known", "auth")
         return {key: meta[key] for key in keys if key in meta}
 
+    @property
+    def tui(self):
+        return bool(self.host.observer) and self.line_preview is None
+
     def show_context(self, items, meta, tail=0):
-        if self.host.observer:
+        if self.tui:
             self.host.observe("working", items=items[:], path=self.host.h / "transcript.json",
                               saved=meta.get("transcript_sha", ""), tail=tail, stats=self.display_stats(meta))
 
     def notice(self, text):
-        if self.host.observer:
+        if self.tui:
             self.host.observe("notice", text=text)
         else:
             print(text, file=sys.stderr)
@@ -474,7 +479,7 @@ class Driver:
         if "args" in call:
             args = call["args"]
             event = call["display"]
-            if self.host.observer:
+            if self.tui:
                 self.host.observe(**event)
             else:
                 print(event["title"], file=sys.stderr)
@@ -603,7 +608,7 @@ class Driver:
             "prices": {"cached": cached},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user,
                      "prompt": self.host.prompt_facts or self.host.prompt,
-                     "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
+                     "chat": self.next_prompt is not None, "tui": self.tui, "display": bool(self.host.observer),
                      "timeout": self.host.cfg.get("bash_timeout_s"), "diagnostic": self.diagnostic,
                      "auxiliary": self.auxiliary is not None,
                      "connection": self.link.inputs() if self.link else {}},
@@ -807,7 +812,7 @@ class Driver:
                 raise Stop("Unexpected state write in one-shot request")
             if path == "retry" and active is None:
                 self.host.observe("retry", **value)
-                if not self.host.observer:
+                if not self.tui:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
                 return
             if native or path != "batch":
@@ -831,8 +836,12 @@ class Driver:
             prompts["hostModules"] = {HOST_MODULE: HOST_FUNCTIONS}
         req = live.request("execute", filepath=str(Path(live.cwd) / entry), payload=payload,
                            state={"ack": {"turn": 0}}, tape=False, **prompts)
-        with stack:
-            frame = req.wait(float("inf"), receive, check_timeout)
+        try:
+            with stack:
+                frame = req.wait(float("inf"), receive, check_timeout)
+        finally:
+            if self.line_preview:
+                self.line_preview.clear()
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
@@ -1405,6 +1414,10 @@ def run_session(args, link, binary, screen):
             worker.host.log_to_stderr = False
             worker.host.observer = screen.event
             worker.steering = screen.steering
+        elif (args.chat and os.name == "posix" and os.environ.get("TERM") != "dumb"
+              and all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))):
+            from .terminal import LinePreview
+            worker.host.observer = worker.line_preview = LinePreview()
         try:
             rc = worker.run()
             if not screen or not rc:
