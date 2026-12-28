@@ -1284,6 +1284,12 @@ def sessions_command(argv):
 
 def console():
     args = sys.argv[1:]
+    if args and args[0] == "wave":
+        from . import wave
+        return wave.command(args[1:])
+    if args and args[0] in ("send", "inbox", "reply"):
+        from . import mail
+        return mail.command(args)
     if args and args[0] in ("login", "logout", "status"):
         from .accounts import command
         return command(args)

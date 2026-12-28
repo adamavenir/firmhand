@@ -61,7 +61,7 @@ sys.argv = ['firmhand', '--chat']
 
 
 @contextlib.contextmanager
-def terminal_client(*args, setup="", ready=None, exits=False):
+def terminal_client(*args, setup="", ready=None, exits=False, expect_timeout=12):
     if os.name != "posix":
         pytest.skip("POSIX terminal")
     import fcntl
@@ -80,7 +80,7 @@ def terminal_client(*args, setup="", ready=None, exits=False):
             pending = bytearray()
 
             def expect(text):
-                deadline = time.monotonic() + 12
+                deadline = time.monotonic() + expect_timeout
                 while text not in pending and time.monotonic() < deadline:
                     if select.select([master], [], [], 0.1)[0]:
                         pending.extend(tty.read(65536))

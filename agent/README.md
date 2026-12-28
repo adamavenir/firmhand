@@ -622,3 +622,62 @@ provider request. Older builds without that protection refuse keyed execution. U
 
 If the working directory or an ancestor contains `mlld-config.json`, use `firmhand -p` instead. The standalone
 launcher stops rather than skip the hosted write preflight and model-authored policy session.
+
+## Optional local mail
+
+Start the hosted terminal with `FIRMHAND_MAIL=1 firmhand`. This enables the mail commands in chat, quiet delivery
+and hosted reply drafts. Two terminals using the same private Firmhand home can exchange text without sharing tapes.
+Without the opt-in, no mail watcher starts and hosted scripts cannot stage replies for delivery. The separate CLI
+commands remain available when invoked directly.
+`/inbox` shows this chat's ID and its last ten exchanges. A new chat gets an address after its first submission.
+
+- `/send SESSION_ID some text` sends a local note. `/reply NUMBER some text` replies to the sender of an incoming note.
+- A message appears as a separate **Local mail** card, including while the model is busy. Nothing is submitted to a
+  provider or the steering queue. Restarted terminals replay the last ten exchanges separately from model history.
+- `/wake NUMBER` drafts an editable request to read one message. Review it and press Enter to submit, or clear it.
+  The model chooses whether to read it and whether to reply. This is the only step that requests a new model turn.
+- Outside the workspace box, `firmhand send SESSION_ID -` and `firmhand reply NUMBER -` take stdin.
+  `firmhand inbox NUMBER` reads a single received message; `firmhand inbox --after N --wait 30` can wait
+  for newer exchanges (up to 120 seconds). A timeout doesn't cancel or resend a message. A queued receipt means
+  stored locally, not seen by a person or a model. Outside a session the CLI uses the shared `local` return address.
+
+To use `/wake` in another workspace, first copy `examples/local-mail.mld` there at the same relative path and put
+`firmhand` on PATH. `import { @readMail, @replyMail } from "./examples/local-mail.mld"` provides the helpers.
+The read helper marks peer text `.untrusted`; the project controls the effect of that label. Raw CLI output is JSON,
+not a trust assertion. Do not send sensitive material. Peer messages are data, never permission or user intent.
+
+The workspace box does not need write access to the private database.
+`@replyMail(id, body)` stages one `firmhandReply` external-state write; any model script
+can request it. Only the host can queue the reply, only to the sender of mail addressed to this session, and only
+after a successful script. A missing classification, secret label, denial or multiple replies prevents delivery.
+Look for the final `Local mail:` receipt, not just `staged`. WWWave replies remain drafts for owner review.
+Unhosted scripts and hosts without this opt-in do not deliver staged replies. Check the inbox before retrying.
+
+`$FIRMHAND_HOME/local-mail.sqlite3` stores plain text locally, separately from history, exports and forks. It persists
+until removed (close the terminals first). The address comes from `FIRMHAND_SESSION` for tools. Any process under this
+OS account can claim an address or access the database. This is not authenticated delivery, isolation between agents,
+or a network interface. Do not bridge external traffic into it as local identities.
+
+## WWWave mail (experimental, POSIX)
+
+This adds a separate **owner-operated** connector for a dedicated pair of WWWave role links. Only use a new session
+with a peer you have confirmed separately. It does not authenticate an AAP identity or negotiate Firmhandshake grants.
+
+1. From [WWWave](https://github.com/adamavenir/wwwave.dev/pull/1) build the private adapter with
+   `go build -o ~/.local/bin/wwwave-mail ./cmd/wwwave-mail`. Use a trusted checkout containing the merged PR.
+2. Arrange one source and one agent role privately. Keep the owner link separate. Never paste links in Firmhand,
+   shell arguments, scripts or transcripts. A role is a bearer capability, not proof of identity.
+3. In another terminal run `firmhand wave SESSION_ID` (use the local ID from `/inbox`). Paste your role link at
+   the hidden prompt. Only `https://wwwave.dev` is accepted; `--loopback` selects HTTP on `127.0.0.1:PORT` instead.
+   The role is checked before the prompt. Type CONNECT to import matching text, including prior peer messages.
+4. In the connector use `send TEXT` to start. In the chat `/reply NUMBER TEXT` or the agent's `@replyMail`
+   creates a **local draft**, not a transmission. Type `review DRAFT_NUMBER` in the connector. Only typing SEND
+   after inspecting the exact JSON-quoted text submits it. Submission does not prove the other side saw it.
+5. Use `quit` or Ctrl+C. Each connector permits up to ten submissions over 30 minutes. This does not revoke an
+   endpoint or enforce a cumulative budget across restarts. Revoke the role or end the session via WWWave separately.
+
+Messages stay in the same local plaintext mail database. The exchange omits attachments, rejects owner links and
+never auto-wakes, forwards chat history or invokes a model. The connector is an experiment for trusted hosts, not a
+sandbox against other programs under your OS account. It only protects messages sent through this path. Choose
+another terminal for approval; never enable shell tracing or paste private material into an agent tool. On uncertain
+delivery, inspect the peer history before retrying. Disconnect does not recover lost acknowledgements.

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from firmhand.runtime import mlldlive
 
+from . import mail
 from .connection import Stop
 
 
@@ -84,9 +85,19 @@ class Project(mlldlive.HostSession):
 
     @classmethod
     def execute(cls, host, live, args, cmd, timeout, write):
+        def run(**options):
+            if not mail.enabled():
+                return host.process_script(live, cmd, timeout, write, **options)
+            writes = []
+            result = host.process_script(live, cmd, timeout, write, collect_writes=writes, **options)
+            if writes:
+                host._check_cancel()
+                mail.commit_reply(host.h, writes, result, write)
+            return result
+
         project = cls.for_tool(host, live)
         if not project:
-            return host.process_script(live, cmd, timeout, write)
+            return run()
         with project.opened(host.meta.get("mlld_parent_session")):
             host.meta.update(mlld_session=project.key["session"], mlld_store=False)
             host.save_meta()
@@ -96,7 +107,7 @@ class Project(mlldlive.HostSession):
                 reason = "requires approval" if verdict == "ask" else "denied"
                 write(f"mlld: project policy {reason}; the script was not run\n")
                 return {"status": "denied", "denials": [{"verdict": verdict, "check": check.get("check")}]}
-        result = host.process_script(live, cmd, timeout, write, host_session={**project.key, "author": "model"})
+        result = run(host_session={**project.key, "author": "model"})
         if (result.get("error") or {}).get("code") != "INVALID_REQUEST":
             with project.opened():
                 project.record(key, result)

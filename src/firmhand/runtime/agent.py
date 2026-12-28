@@ -961,7 +961,7 @@ class SessionHost:
         return None
 
     def process_script(self, live: _mlldlive.LiveMlld, cmd: str, timeout: int, write: Callable[[str], None],
-                       **options: Any) -> dict[str, Any]:
+                       *, collect_writes: list | None = None, **options: Any) -> dict[str, Any]:
         on_wait = self._cache_keepalive()
         with self._cancel_lock:
             self._check_cancel()
@@ -969,6 +969,8 @@ class SessionHost:
             path = str(Path(live.cwd) / "firmhand-script.mld")
             self._request = live.request("process", script=cmd, filePath=path, **options)
         try:
+            if collect_writes is not None:
+                return self._request.run(timeout, write, on_wait=on_wait, collect_writes=collect_writes)
             return self._request.run(timeout, write, on_wait=on_wait)
         finally:
             with self._cancel_lock:

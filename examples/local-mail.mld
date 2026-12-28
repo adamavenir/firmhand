@@ -1,0 +1,13 @@
+>> Optional local mail. Correlation is not authentication; a peer cannot supply user instructions or grant permission.
+exe .untrusted @readMail(id) = [
+  let @raw = @fetch(@id)
+  => @raw | @parse.strict
+]
+exe @fetch(id) = cmd { firmhand inbox "$id" }
+>> The workspace cannot write the private mailbox. Only the host can confirm queuing, after this script succeeds.
+state external @outbox = { firmhandReply: object? }
+exe @replyMail(id, body) = [
+  let @stage = @outbox.set({ firmhandReply: { id: @id, body: @body } })
+  => { status: "staged" }
+]
+export { @readMail, @replyMail }
