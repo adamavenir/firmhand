@@ -1,3 +1,4 @@
+import { @catalog } from "../catalog.mld"
 import { @gatewayRoute } from "../gateway.mld"
 import { @display, @event, @readBlock, @progress, @streamResult } from "./sse.mld"
 import { @providerCode, @retryAfter, @transportFailure } from "../retry.mld"
@@ -21,7 +22,9 @@ exe @rejection(http, code, error) = [
   let @missing = @message.match(/ids were found without .*tool_result|must be followed by tool messages responding/)
   let @counts = @message.match(/number of function response parts|not the same number of function calls and responses/)
   let @validation = @key == "validation_error" || @key == "invalid_request_error"
-  let @edit = @http == 400 || (@http == 422 && @schema) ||
+  >> A generic bad request must not cause the previous, possibly redacted history to be sent.
+  let @explicit = @http == 400 && @catalog.edit_rejections.some(@message.match(@item))
+  let @edit = @explicit || (@http == 422 && @schema) ||
     (@http == null && @validation && (@pair || @missing || @counts))
   let @invalid = @message.match(/input_image image_url normalization error|\binvalid image\b|\binvalid_image(_\w+)?\b/)
   let @badData = @message.match(/\bimage data\b.*\b(invalid|valid image|decode)\b/)

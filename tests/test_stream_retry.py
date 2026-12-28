@@ -464,7 +464,7 @@ def test_repaired_request_only_charges_a_received_response(client, outcome):
     pending_edit(client)
     client.meta.update(turn=4, model_calls=4)
     retry = {"success": "done", "error": providers.HTTPStatusError(403, "denied"), "cancel": agent.Cancelled()}
-    client.script = [providers.HTTPStatusError(400, "validation"), retry[outcome]]
+    client.script = [providers.HTTPStatusError(400, "invalid transcript"), retry[outcome]]
     if outcome == "cancel":
         with pytest.raises(agent.Cancelled):
             client.run_turn()
@@ -485,14 +485,46 @@ def test_repair_cannot_reset_request_retry_budget(client):
     pending_edit(client)
     client.cfg.update(request_max_retries=1)
     busy = providers.HTTPStatusError(503, "busy")
-    client.script = [busy, providers.HTTPStatusError(400, "validation"), busy, "unexpected"]
+    client.script = [busy, providers.HTTPStatusError(400, "invalid transcript"), busy, "unexpected"]
     assert client.run_turn()[0] == "error"
     assert len(client.waits) == 1 and len(client.sends) == 3 and client.meta["turn"] == 0
 
 
+@pytest.mark.parametrize("body", [
+    "validation", "Bad Request", "tools[0]: missing field name", "unsupported service tier",
+    json.dumps({"error": {"code": "unsupported_parameter", "message": "Unsupported service tier"}}),
+    json.dumps({"error": {"code": "invalid_request_error", "request": {"input": "invalid transcript"}}}),
+])
+def test_ambiguous_400_never_replays_pending_edit_fallback(client, monkeypatch, body):
+    client.before_submit()
+    client.items = [{"role": "user", "content": "original"}]
+    client.save_transcript()
+    client.save_meta()
+    agent.write_json(client.h / "transcript.json", [{"role": "user", "content": "rejected edit"}])
+    client.script = [providers.HTTPStatusError(400, body), "unexpected"]
+    assert client.submit("first try")[0] == "error"
+    assert len(client.sends) == 1 and recovery(client)[0]["repairs"] == []
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.edited_pending and "original" in str(fresh.rollback)
+    client.script = ["done"]
+    assert fresh.submit("try again") == ("replied", "done")
+    assert "rejected edit" in str(client.sends[1]) and "original" not in str(client.sends)
+
+
+def test_image_rejection_does_not_restore_removed_text(client):
+    pending_edit(client)
+    image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
+    client.items.append({"role": "user", "content": [image]})
+    client.script = [providers.HTTPStatusError(400, "invalid image"), "done"]
+    assert client.run_turn() == ("replied", "done")
+    assert "original" not in str(client.sends) and "rejected edit" in str(client.sends[1])
+    assert providers.IMAGE_REMOVED in str(client.sends[1])
+
+
 def test_edit_is_reverted_before_stripping_or_retrying(client):
     pending_edit(client)
-    client.script = [providers.HTTPStatusError(400, "invalid image and reasoning signature"), "done"]
+    message = "invalid transcript: invalid image and reasoning signature"
+    client.script = [providers.HTTPStatusError(400, message), "done"]
     assert client.run_turn() == ("replied", "done")
     assert len(client.sends) == 2 and not client.waits and not client.edited_pending
     assert "original" in str(client.sends[1]) and "last accepted transcript" in str(client.sends[1])
@@ -551,7 +583,7 @@ def test_mismatched_recovery_acknowledgement_stops_before_retry(client, monkeypa
 
     monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
     pending_edit(client)
-    client.script = [providers.HTTPStatusError(400, "validation"), "unexpected"]
+    client.script = [providers.HTTPStatusError(400, "invalid transcript"), "unexpected"]
     with pytest.raises(stream.HistoryError):
         client.run_turn()
     assert len(client.sends) == 1 and not client.waits

@@ -6,7 +6,7 @@ import { @editTransition } from "./edits.mld"
 import { @repairEdit } from "./session-edits.mld"
 import { @persist, @batchMeta, @beginBatch, @endBatch } from "./session.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
-import { @complete, @digest } from "./providers/openai.mld"
+import { @complete, @digest, @failure } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/transport.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan } from "./retry.mld"
@@ -31,7 +31,7 @@ exe @prompt() = match ask "Next message" [
 exe @copilot(cfg, items, services) = [
   let @request = @sdkBody(@cfg, @items)
   >> Invalid edited history follows the same repair path as a rejected SDK import, without opening a session.
-  if @request == null [ => @sdkReply({ http: 400 }) ]
+  if @request == null [ => @failure("Invalid Copilot transcript", 400, null) ]
 
   let @startTime = @now.parseTime()
   let @received = @services.sdk_request(@request)

@@ -442,6 +442,37 @@ def test_standalone_resume_edit(standalone, tmp_path):
     assert "could not be loaded" in path.read_text()
 
 
+@pytest.mark.parametrize("hosted", [False, True])
+def test_standalone_unrelated_400_keeps_pending_edit(standalone, monkeypatch, tmp_path, hosted):
+    server, invoke = standalone
+    sid = invoke([fakes.say("Removed answer")])["session"]
+    home = tmp_path / ".firmhand"
+    path = home / "sessions" / sid / "transcript.json"
+    path.write_text(json.dumps([{"role": "user", "content": "Visible replacement"}]))
+    original = fakes.send_sse
+
+    def reject(handler, events):
+        if len(server.requests) <= (3 if hosted else 2):
+            error = {"code": "unsupported_parameter", "message": "Unsupported service tier"}
+            return fakes.send_json(handler, 400, {"error": error})
+        return original(handler, events)
+
+    monkeypatch.setattr(fakes, "send_sse", reject)
+    assert invoke([], resume=sid)["http"] == 400
+    assert len(server.requests) == 2
+    if hosted:
+        cfg = dict(provider="openai-responses", auth="none", api_base=server.url, model="local")
+        (home / "config.json").write_text(json.dumps(cfg))
+        server.script.append([])
+        assert run.main(["--resume", sid, "-p", "Failed question"]) == 1
+        assert len(server.requests) == 3
+    assert invoke([fakes.say("Done")], resume=sid)["answer"] == "Done"
+    assert "Failed question" not in str(server.requests[-1]["input"])
+    assert str(server.requests[-1]["input"]).count("Test native input") == 1
+    for request in server.requests[1:]:
+        assert "Visible replacement" in str(request["input"]) and "Removed answer" not in str(request["input"])
+
+
 @pytest.mark.parametrize("transfer", [True, False])
 def test_standalone_edit_rollback_after_stop(standalone, monkeypatch, tmp_path, transfer):
     server, invoke = standalone

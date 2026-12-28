@@ -416,8 +416,11 @@ Each submission, merge, repair and accepted reply carries its own edit transitio
 the rollback buffer, but does not consume a replacement still due on tape. Hosted merge and repair run in the
 uncredentialed history interpreter. Only the repaired context, not the fallback buffer, goes to the live loop.
 
-When a provider rejects a pending transcript edit, mlld can retry with the unedited context, keeping completed
-calls, results and subsequent user input. A checkpoint containing an unconfirmed edit also saves its redacted
+Only an explicit history rejection, indexed message schema error or mismatched tool history can trigger a
+rollback. A generic HTTP 400 leaves the edit pending. On restart, the terminal and standalone launchers use
+the saved draft boundary and transcript hash to recover the edit without resending the failed submission.
+When an edit is rejected, mlld can retry with the unedited context, keeping completed calls, results and new input.
+A checkpoint containing an unconfirmed edit also saves its redacted
 fallback for same-account recovery. Transferring a session never sends that hidden fallback to a different account.
 Image validation failures can replace image parts with rejection markers in working context. Original snapshot
 references remain on tape. Repairs retry only a changed request and keep raw

@@ -11,14 +11,17 @@ exe @redact(items, hidden) = [
   => @clean
 ]
 
-exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback) = [
+exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback, draft = null) = [
   let @original = [...@before, ...@tail]
   let @prior = { items: @original, rollback: @fallback, notices: [], changed: false }
-  let @wire = @read()
+  let @wire = @read(@draft)
   let @change = @wire | @parse.strict
   if !@change.changed [ => @prior ]
   let @data = @change.data
-  let @items = @data.isArray() ? @data : @data.items
+  let @rows = @data.isArray() ? @data : @data.items
+  if @draft != null && (!@rows.isArray() || !@rows.every(@item.isObject())) [ bail "Invalid pending transcript" ]
+  if @change.draft && (@draft < 0 || @draft > @rows.length) [ bail "Invalid pending transcript boundary" ]
+  let @items = @change.draft ? @rows.slice(0, @draft) : @rows
   if !@items.isArray() || !@items.every(@item.isObject()) [
     let @warning = { kind: "invalid", detail: 'expected {"items": [ {...}, ... ]}' }
     => { ...@prior, notices: [@warning] }
@@ -27,6 +30,7 @@ exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback) =
   let @state = { pending: false, fallback: @fallback != null }
   let @merged = @mergeEdit(@before, @clean, @tail, @tokens, @between, @state, @transfer)
   let @rollback = match @merged.edit.rollback [ "capture" => @original; "clear" => null; * => @fallback ]
+  if @change.draft [ => { items: @merged.items, rollback: @rollback, notices: [], draft: true } ]
   let @notice = { kind: "edit", before: @before.length, after: @items.length, tail: @tail.length }
   => { items: @merged.items, rollback: @rollback, notices: [@notice], changed: true }
 ]

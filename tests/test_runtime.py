@@ -519,7 +519,7 @@ def test_view_image_is_no_longer_a_tool(tmp_path):
 
 
 def test_image_rejected_by_the_api_is_dropped_instead_of_killing_the_run(tmp_path):
-    """An image the model added to its transcript that the API rejects: the edit is reverted and the run goes on."""
+    """An image the model added to its transcript that the API rejects: keep the edit but remove the image."""
     state = {"rejected": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -553,8 +553,8 @@ def test_image_rejected_by_the_api_is_dropped_instead_of_killing_the_run(tmp_pat
     items = transcript(h)
     assert not [c for i in items if isinstance(i.get("content"), list) for c in i["content"]
                 if c.get("type") == "input_image"]
-    assert any("rejected your edited transcript" in c.get("text", "")
-               for i in items if isinstance(i.get("content"), list) for c in i["content"])
+    assert "rejected your edited transcript" not in str(items)
+    assert "rejected an attached image" in str(items)
     assert meta(h)["status"] == "done"
 
 

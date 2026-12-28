@@ -193,10 +193,8 @@ def test_rejected_image_retry_preserves_text_and_tape(launch, tmp_path, monkeypa
     first, bad, fixed = [request["input"] for request in server.requests]
     assert "input_image" in json.dumps(bad) and "image_url" not in json.dumps(fixed)
     assert fixed[0]["content"][0] == first[0]["content"][0]
-    if status == 400:
-        assert "last accepted transcript was restored" in json.dumps(fixed)
-    else:
-        assert fixed[0]["content"][1]["text"] == run.providers.IMAGE_REMOVED
+    assert "last accepted transcript was restored" not in json.dumps(fixed)
+    assert fixed[0]["content"][1]["text"] == run.providers.IMAGE_REMOVED
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert replay_screen(directory)["items"] == fakes.transcript(directory)
     assert "input_image" not in json.dumps(fakes.transcript(directory))
@@ -283,7 +281,9 @@ def test_clipboard_rejection_does_not_poison_live_followups(launch, tmp_path, mo
 @pytest.mark.parametrize("status, message, attempts", [
     (422, "tools[0]: missing field name", 1), (422, "messages[1].content: too long", 1),
     (400, "Unsupported reasoning_effort", 1), (422, "input.2: invalid type", 2),
-    (400, "invalid transcript", 2), ("error", "Unsupported service tier", 1),
+    (400, "unsupported service tier", 1), (400, "validation", 1), (400, "tools[0]: missing field name", 1),
+    (400, "messages[0].content: invalid type", 2), (400, "invalid transcript", 2),
+    ("error", "Unsupported service tier", 1),
 ])
 def test_edit_repair_is_bounded_and_specific(launch, tmp_path, monkeypatch, status, message, attempts):
     server, _ = launch
@@ -304,6 +304,22 @@ def test_edit_repair_is_bounded_and_specific(launch, tmp_path, monkeypatch, stat
     assert len(server.requests) == 1 + attempts
     assert ("Original." in json.dumps(server.requests[-1])) == (attempts == 2)
     assert fakes.meta(directory)["model_calls"] == 1
+
+
+def test_unrelated_400_keeps_offline_edit_on_resume(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    server.script = [[fakes.say("Removed answer")], [], [fakes.say("Done")]]
+    assert run.main() == 0
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    (directory / "transcript.json").write_text('[{"role":"user","content":"Visible replacement"}]')
+    reject_request(server, monkeypatch, 2, 400, {"code": "unsupported_parameter", "message": "Unsupported tier"})
+    assert run.main(["--resume", directory.name, "-p", "Failed question"]) == 1
+    assert len(server.requests) == 2
+    assert run.main(["--resume", directory.name, "-p", "Follow-up"]) == 0
+    for request in server.requests[1:]:
+        assert "Visible replacement" in str(request["input"]) and "Removed answer" not in str(request["input"])
+    assert "Failed question" not in str(server.requests[-1]["input"])
+    assert fakes.meta(directory)["transcript_edits"] == 1
 
 
 def test_edit_repair_between_prompts_survives_refresh(launch, tmp_path, monkeypatch):

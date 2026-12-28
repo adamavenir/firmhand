@@ -38,11 +38,14 @@ if @event.function == "read" [
   let @meta = <@metaPath>
   let @sha = @input.env.MLLD_FIRMHAND_CURRENT
   let @path = `${@input.env.MLLD_FIRMHAND_SESSION}/transcript.json`
+  let @draft = @event.args.draft
+  let @resume = @draft != null && @sha == @meta.transcript_sha
+  if @draft != null && !@sha [ bail "Missing pending transcript" ]
   let @change = match [
-    !@sha || @sha == @meta.transcript_sha => null
+    !@resume && (!@sha || @sha == @meta.transcript_sha) => null
     * => try <@path>
   ]
-  let @value = { changed: @change != null, data: @change.value } | @pretty
+  let @value = { changed: @change != null, draft: @resume, data: @change.value } | @pretty
   show "read"
   => { method: "host:result", id: 2, params: { ...@receipt, value: @value } }
 ]

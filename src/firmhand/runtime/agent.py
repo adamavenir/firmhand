@@ -466,7 +466,9 @@ class ModelError(Exception):
 
     def rejects_transcript_edit(self) -> bool:
         if self.status == 400:
-            return True
+            # The same diagnostic patterns as the native adapter, without forwarding provider text to the loop.
+            message = error_detail(self.body).lower()
+            return any(re.search(pattern, message) for pattern in CATALOG["edit_rejections"])
         if self.status == 422:
             # Only content-schema diagnostics identify the edited history, not tool definitions or model settings.
             message = error_detail(self.body)

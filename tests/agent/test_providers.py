@@ -502,7 +502,7 @@ def test_copilot_host_protocol(launch, tmp_path, monkeypatch, agent_mlld, legacy
             if not run.supports_host_modules(live):
                 pytest.skip("Native host callbacks need mlld-lang/mlld#719")
 
-    # A transient error triggers the timer. A subsequent bad request asks for a context repair.
+    # A transient failure triggers the timer, but a bare SDK 400 must not request history rollback.
     bridge = setup_sdk(tmp_path, monkeypatch)
     failures = iter([503, 400])
 
@@ -535,9 +535,9 @@ def test_copilot_host_protocol(launch, tmp_path, monkeypatch, agent_mlld, legacy
     assert len(executions) == 1
     if legacy:
         assert not results
-        assert receipts == ["sdk_reply", "answer", "answer", "sdk_reply", "answer", "repaired", "answer"]
+        assert receipts == ["sdk_reply", "answer", "answer", "sdk_reply", "answer"]
     else:
-        assert len(results) == len(set(results)) == 4
+        assert len(results) == len(set(results)) == 3
         assert not receipts
 
 

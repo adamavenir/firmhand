@@ -30,8 +30,11 @@ exe @openSession(start, input, save, read, image) = [
   let @fallback = @input.plan.edit.rollback == "restore" ? @redact(@saved.rollback, @hidden) : null
   let @prefix = @saved ? @saved.items.slice(0, @saved.saved_len) : []
   let @tail = @saved ? @saved.items.slice(@saved.saved_len) : []
+  >> A failed request has no new tape checkpoint. Only the edited prefix survives, not the unanswered prompt.
+  let @draft = @saved.replace_pending && @meta.draft_turn == @prior.turn ? @meta.draft_prefix : null
   let @edit = match [
-    @saved => @loadEdit(@read, @prefix, @tail, @hidden, @meta.last_context_tokens, true, @input.transfer, @fallback)
+    @saved => @loadEdit(@read, @prefix, @tail, @hidden, @meta.last_context_tokens, true, @input.transfer, @fallback,
+                        @draft)
     * => { items: [], notices: [] }
   ]
   let @frozen = @edit.changed ? @images(@edit.items, @image, false, @start.options.image_max_bytes) : @edit.items
@@ -48,12 +51,16 @@ exe @openSession(start, input, save, read, image) = [
   let @config = { workdir: @input.workspace, model: @start.options.model, provider: @input.provider,
                   project_instructions: @input.facts.trusted == true }
   let @files = @saved ? {} : { info: @info, config: @config, task: @first.task }
-  let @opened = { ...@meta, transcript_edits: (@meta.transcript_edits ?? 0) + (@edit.changed ? 1 : 0) }
+  let @edited = @edit.changed || @edit.draft || @fallback != null
+  let @opened = {
+    ...@meta, transcript_edits: (@meta.transcript_edits ?? 0) + (@edit.changed ? 1 : 0),
+    draft_prefix: @edited ? @old.length : null, draft_turn: @prior.turn
+  }
   @persist(@save, { ...@files, items: @items, records: @first.records, meta: @opened })
   let @balance = { cost_usd: @meta.cost_usd, cost_known: @meta.cost_known, model_latency_s: @meta.model_latency_s }
   let @prompt = { ...@start.host.prompt, path: `${@input.directory}/transcript.json` }
   let @previous = {
-    ...@prior, meta: @opened, withheld: @hidden, pending: @input.plan.edit.pending || @edit.changed,
+    ...@prior, meta: @opened, withheld: @hidden, pending: @input.plan.edit.pending || @edited,
     rollback: @rollback == null ? null : [...@rollback, ...@first.items], notices: @edit.notices
   }
   => {
@@ -64,7 +71,7 @@ exe @openSession(start, input, save, read, image) = [
 
 exe @batchMeta(prior, batch) = [
   let @meta = @prior.meta
-  => { ...@meta, ...@batch.usage.totals, ...@batch.balance, turn: @batch.turn,
+  => { ...@meta, ...@batch.usage.totals, ...@batch.balance, turn: @batch.turn, draft_prefix: null,
        tool_calls: @meta.tool_calls + @batch.calls.length }
 ]
 

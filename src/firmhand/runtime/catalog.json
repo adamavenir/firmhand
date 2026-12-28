@@ -533,6 +533,14 @@
       "google-vertex-anthropic"
     ]
   ],
+  "edit_rejections": [
+    "^\\s*(invalid|malformed|bad) (copilot |conversation |chat )?(transcript|history)\\b",
+    "^\\s*(conversation |chat )?(transcript|history) (is |was )?(invalid|malformed|rejected)\\b",
+    "\\b(messages|input)(\\[\\d+\\]|\\.\\d+)(\\.content)?: *(missing field|invalid type|unknown (variant|field))\\b",
+    "no tool call found for function call output|no tool output found for function call",
+    "ids were found without .*tool_result|must be followed by tool messages responding",
+    "number of function response parts|not the same number of function calls and responses"
+  ],
   "provider_codes": {
     "permanent": [
       "subscription_sharing_usage_limit_exceeded", "subscription_sharing_user_not_eligible",

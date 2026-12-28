@@ -279,12 +279,36 @@ class Driver:
             self.host.transcript_sha = meta.get("transcript_sha", "")
             self.host.saved_len = restored["saved_len"]
             self.apply_edit(edit, (), saved, transfer=transfer)
+            if restored["replace_pending"] and meta.get("draft_turn") == restored["turn"]:
+                self.restore_draft(meta.get("draft_prefix"), transfer)
             self.load_transcript_if_edited(when="between turns", transfer=transfer)
             if plan["convert"]:
                 context = self.history.pure("resume.mld", "convertContext", items=self.host.items,
                                             fallback=self.rollback)
                 self.host.items, self.rollback = context["items"], context["fallback"]
         return True
+
+    def restore_draft(self, length, transfer):
+        # An unanswered submission is not on the committed tape. Keep only its pending edited prefix.
+        if length is None:
+            return
+        try:
+            raw = (self.host.h / "transcript.json").read_bytes()
+            data = json.loads(raw)
+            rows = data.get("items") if isinstance(data, dict) else data
+        except (OSError, ValueError):
+            raise Stop("Cannot load pending transcript.") from None
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise Stop("Invalid pending transcript.")
+        if agent.sha(raw) != self.host.transcript_sha:
+            return  # A newer edit goes through the normal loader.
+        if type(length) is not int or not 0 <= length <= len(rows):
+            raise Stop("Invalid pending transcript boundary.")
+        _, plan = self.history.merge_edit(self.host.items, rows[:length], [], None, "between turns",
+                                          state=self.edit_state(), transfer=transfer)
+        self.apply_edit(plan["edit"], (), transfer=transfer)
+        self.host.items = plan["items"]
+        self.host.saved_len = length
 
     def edit_state(self):
         return {"edited": self.host.edited_pending, "pending": self.replace_pending,
@@ -845,6 +869,8 @@ class Driver:
             (self.host.h / "task.md").write_text(plan["task"] + suffix, encoding="utf-8")
         if "title" in plan:
             session.set_title(self.host.h, plan["title"])
+        self.host.meta["draft_turn"] = self.host.meta["turn"]
+        self.host.meta["draft_prefix"] = len(self.host.items) if plan["edit"]["edited"] else None
         self.host.items.extend(plan["items"])
         self.apply_edit(plan["edit"], plan["items"])
         for event in plan["journal"]:
