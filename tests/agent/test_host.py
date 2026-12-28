@@ -131,19 +131,24 @@ def test_check_rejects_older_live_protocol(monkeypatch):
     with pytest.raises(run.Stop, match="host_session.author"):
         run.check_mlld("mlld")
     assert request.call_args.kwargs["host_session"]["author"] == "model"
+    assert request.call_args.kwargs["hostModules"] == {}
 
 
-def test_host_modules_only_fall_back_for_unknown_parameter():
-    live = Mock()
+@pytest.mark.parametrize("api", [CONSOLE, STREAM])
+def test_unknown_host_modules_requires_upgrade_without_replaying(api):
+    live = Mock(cwd=".")
     error = {"code": "INVALID_REQUEST", "message": "unknown process/execute param 'hostModules'"}
     live.request.return_value.wait.return_value = {"error": error}
-    assert not run.supports_host_modules(live)
-    error["code"] = "DENIED"
-    with pytest.raises(run.Stop, match="host module support"):
-        run.supports_host_modules(live)
+    service = Mock()
+    with pytest.raises(run.Stop, match="hostModules.*#719"):
+        Exchange(live, api, service, Mock(), run.Stop).execute({})
+    live.request.assert_called_once()
+    assert live.request.call_args.args == ("execute",)
+    assert live.request.call_args.kwargs["hostModules"] == {api.module: api.functions}
+    service.assert_not_called()
 
 
-def exchange_events(api, service, frames, *, native=True):
+def exchange_events(api, service, frames):
     live = Mock(cwd=".")
     request = Mock(id=7)
 
@@ -156,7 +161,7 @@ def exchange_events(api, service, frames, *, native=True):
     response = Mock()
     response.wait.return_value = {"result": {}}
     live.request.side_effect = [request, response, response]
-    Exchange(live, api, native, service, Mock(), run.Stop).execute({})
+    Exchange(live, api, service, Mock(), run.Stop).execute({})
     return live.request.call_args_list[1:]
 
 
@@ -180,13 +185,13 @@ def test_host_call_is_bound_to_request_and_declared_signature(api, name, arg):
 
 
 @pytest.mark.parametrize("api, slot", [(CONSOLE, "workspace"), (STREAM, "action")])
-def test_legacy_receipt_needs_one_write_and_the_matching_question(api, slot):
+def test_state_writes_and_questions_cannot_invoke_host_services(api, slot):
     service = Mock()
     write = dict(type="state:write", write=dict(path=slot, value={}))
     wrong = dict(type="guard_ask", guard_ask=dict(askId="other", source="person", menu="developer"))
-    for frames in ([write], [write, write], [write, wrong], [wrong]):
+    for frames in ([write], [wrong]):
         with pytest.raises(run.Stop):
-            exchange_events(api, service, frames, native=False)
+            exchange_events(api, service, frames)
     service.assert_not_called()
 
 

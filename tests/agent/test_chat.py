@@ -9,11 +9,8 @@ from firmhand.host import driver as run
 from .support import chat, history_events
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeypatch, capsys, legacy):
+def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeypatch, capsys):
     server, store = launch
-    if legacy:
-        monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
     executions = []
     callbacks = []
     openings = []
@@ -28,13 +25,12 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         req = request(self, method, **params)
         if method == "execute" and params.get("filepath", "").endswith("agent.mld"):
             executions.append(req.proc)
-            if "hostModules" in params:
-                assert params["hostModules"]["@firmhand/driver"]["open_batch"] == ["wire"]
-                assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
-                assert params["hostModules"]["@firmhand/driver"]["save_result"] == ["packet"]
-                assert params["hostModules"]["@firmhand/driver"]["turn_facts"] == ["turn"]
-                assert params["hostModules"]["@firmhand/driver"]["commit"] == ["plan"]
-                callbacks.append(req.id)
+            assert params["hostModules"]["@firmhand/driver"]["open_batch"] == ["wire"]
+            assert params["hostModules"]["@firmhand/driver"]["workspace"] == ["intent"]
+            assert params["hostModules"]["@firmhand/driver"]["save_result"] == ["packet"]
+            assert params["hostModules"]["@firmhand/driver"]["turn_facts"] == ["turn"]
+            assert params["hostModules"]["@firmhand/driver"]["commit"] == ["plan"]
+            callbacks.append(req.id)
         if method == "host:result":
             assert params["requestId"] == callbacks[-1] and params["labels"] == [".untrusted"]
             value = params["value"]
@@ -50,13 +46,6 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
                 closing.append(value["status"]["turn"])
             else:
                 commits.append(value["turn"])
-        if method == "state:update" and params["path"] == "receipt":
-            assert not callbacks
-            value = params["value"]
-            if "call_id" in value:
-                facts.append(value)
-            else:
-                receipts.append(value)
         if method == "ask:answer":
             answers.append(params.get("text", params.get("chosen")))
         return req
@@ -73,12 +62,8 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
     store.access_token.assert_called_once()
     assert len(server.requests) == 5
     assert [u["turn"] for u in updates] == [1, 2, 3, 4]
-    if callbacks:
-        assert not legacy
-        assert openings == commits == closing == [1, 2, 3, 4, 5]
-        assert answers == ["Second?", "Third?", "1"]
-    else:
-        assert answers == ["1"] * 7 + ["Second?"] + ["1"] * 7 + ["Third?", "1", "1", "1"]
+    assert openings == commits == closing == [1, 2, 3, 4, 5]
+    assert answers == ["Second?", "Third?", "1"]
     assert [(r["turn"], r["number"]) for r in receipts] == [(1, 0), (1, 1), (3, 0), (3, 1)]
     assert [f["output"]["text"] for f in facts] == ["one\n", "two\n"]
     assert all("item" not in receipt for receipt in receipts)

@@ -14,7 +14,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .exchange import DISPLAY, STREAM, Exchange, display_event, supports_host_modules, tool_timeout
+from .exchange import DISPLAY, STREAM, Exchange, display_event, tool_timeout
 from .history import History, HistoryError, redact_results
 from .sessions import conversation, has_history, native_context, status_facts
 from .stream_history import Recorder, restore
@@ -347,7 +347,7 @@ class StreamingClient(agent.StreamHost):
         return options, items
 
     def provider_request(self, kind):
-        # SDKs, WebSocket steering and older interpreters still need a body for their own transport.
+        # SDKs and WebSocket steering still need a body for their own transport.
         options, items = self.request_inputs(kind)
         module, function = {
             providers.RESPONSES: ("providers/openai.mld", "body"),
@@ -602,7 +602,7 @@ class StreamTurn:
             if last is not None and time.monotonic() - last > limit:
                 raise providers.StreamStalled(f"only keep-alives and no reply data for {limit:g} s")
 
-        def receive(write, _):
+        def receive(write):
             nonlocal last
             _, event, data = display_event(write)
             last = time.monotonic()
@@ -618,7 +618,7 @@ class StreamTurn:
                     req = live.request("execute", filepath=str(entry), payload=payload, tape=False)
                     frame = req.wait(float("inf"), on_wait=check)
                 else:
-                    exchange = Exchange(live, DISPLAY, True, sending, check, HistoryError)
+                    exchange = Exchange(live, DISPLAY, sending, check, HistoryError)
                     frame = exchange.execute(payload, state={}, write=receive)
         host._check_cancel()
         if "error" in frame:
@@ -809,7 +809,7 @@ class StreamTurn:
         incomplete = self.response.get("status") == "incomplete"
         plan = self.native_plan
         if plan is None:
-            # SDK, WebSocket and older interpreter replies arrive without a native HTTP envelope.
+            # SDK and WebSocket replies arrive without a native HTTP envelope.
             with host.private_planner() as planner:
                 planner.on_wait = lambda *_: host._check_cancel()
                 plan = planner.pure("response.mld", "streamDigest", provider=host.provider.name,
@@ -1025,11 +1025,10 @@ class StreamTurn:
                        stream_max_retries=host._retry_limit("stream_max_retries"),
                        retry_budget_s=cfg.get("retry_budget_s"),
                        reconnect=cfg.get("unbounded_connection_retries", True))
-        native = supports_host_modules(self.planner.live)
-        exchange = Exchange(self.planner.live, STREAM, native, lambda _, action: self.apply(action),
+        exchange = Exchange(self.planner.live, STREAM, lambda _, action: self.apply(action),
                             lambda *_: host._check_cancel(), HistoryError)
         host.ws_reader = self.read_ws
-        host.native_http = self.native_http if native and cfg.get("auth") != "google" else None
+        host.native_http = self.native_http if cfg.get("auth") != "google" else None
         try:
             frame = exchange.execute(payload)
         except (agent.Cancelled, KeyboardInterrupt):

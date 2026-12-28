@@ -22,7 +22,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
-from .exchange import CONSOLE, Exchange, display_event, expected_ask, supports_host_modules, tool_timeout
+from .exchange import CONSOLE, INCOMPATIBLE, Exchange, display_event, expected_ask, tool_timeout
 from .history import History, HistoryError
 from .sessions import SESSION_ID, conversation, has_history, native_context, pending_prefix, resume, status_facts
 from .transfer import base_tag
@@ -671,8 +671,8 @@ class Driver:
             deadline = time.monotonic() + 3600
             return result
 
-        def write(change, awaiting_receipt):
-            waiting = pending is not None or awaiting_receipt
+        def write(change):
+            waiting = pending is not None
             path, value = change["path"], change["value"]
             if path == "display" and self.auxiliary is None and not self.diagnostic:
                 turn, event, data = display_event(change)
@@ -691,9 +691,7 @@ class Driver:
                 if not self.tui:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
                 return
-            if native or path != "batch":
-                raise Stop("Unexpected state write from agent.mld")
-            open_batch(value)
+            raise Stop("Unexpected state write from agent.mld")
 
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
         balance = {key: self.host.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
@@ -704,9 +702,7 @@ class Driver:
         if self.auxiliary is not None:
             payload["text"] = self.auxiliary
         check_timeout(None, None)
-        native = supports_host_modules(live)
-        check_timeout(None, None)
-        exchange = Exchange(live, CONSOLE, native, service, check_timeout, Stop)
+        exchange = Exchange(live, CONSOLE, service, check_timeout, Stop)
         try:
             with stack:
                 frame = exchange.execute(payload, state={"ack": {"turn": 0}}, prompt=prompt, write=write)
@@ -1011,7 +1007,7 @@ def read_prompt(answer=None):
 
 
 def check_mlld(binary):
-    # Different 2.2 builds report the same version. Exercise the exact workspace RPC in isolation.
+    # Different 2.2 builds report the same version. Exercise the required live protocol in isolation.
     with tempfile.TemporaryDirectory() as root:
         path = Path(root)
         (path / "mlld-config.json").write_text("{}", encoding="utf-8")
@@ -1019,13 +1015,13 @@ def check_mlld(binary):
         argv = [str(Path(binary).absolute()), "serve", "live", "--stdio"]
         with contextlib.closing(mlldlive.LiveMlld(argv, root, env, os.devnull)) as live:
             try:
-                frame = live.request("process", script="=> 42", filePath=str(path / "probe.mld"),
+                frame = live.request("process", script="=> 42", hostModules={}, filePath=str(path / "probe.mld"),
                                      host_session={"host": "firmhand", "name": "firmhand", "session": "probe",
                                                    "author": "model"}).wait(10)
             except OSError:
                 raise Stop("Cannot start or reach mlld serve live --stdio.") from None
             if str((frame.get("result") or {}).get("output")).strip() != "42":
-                raise Stop("Incompatible mlld: install a build with host_session.author support.")
+                raise Stop(INCOMPATIBLE)
 
 
 def project_ready(cwd, tui, store):

@@ -1370,13 +1370,10 @@ def test_identical_followups_deliver_with_their_own_ids_and_empty_the_queue(proj
     assert not c.queued and not c.deferred
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, monkeypatch, legacy):
+def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, monkeypatch):
     from firmhand.runtime import agent, mlldlive
     from firmhand.host import stream
 
-    if legacy:
-        monkeypatch.setattr(stream, "supports_host_modules", lambda live: False)
     probes, executions, results, receipts, posts = [], [], [], [], []
     status_requests, checkpoints, preflight = [], [], []
     request = mlldlive.LiveMlld.request
@@ -1431,16 +1428,13 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         assert project.request(f"/api/sessions/{sid}/message", {"text": "run"})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="native stream turn limit")
         assert actions == ["stream", "accept", "tool", "result", "tool", "result", "commit"]
-        assert len(probes) == (0 if legacy else 1)
+        assert not probes
         (request_id, bindings), = executions
-        if bindings is not None:
-            assert posts == [("openai-responses", False)]
-            assert not legacy and bindings == {"@firmhand/stream": {"exchange": ["action"]}}
-            assert not preflight and not receipts and len(results) == len(actions)
-            assert len({call_id for _, call_id, _ in results}) == len(actions)
-            assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
-        else:
-            assert not posts and not results and receipts == ["receipt", "answer"] * len(actions)
+        assert posts == [("openai-responses", False)]
+        assert bindings == {"@firmhand/stream": {"exchange": ["action"]}}
+        assert not preflight and not receipts and len(results) == len(actions)
+        assert len({call_id for _, call_id, _ in results}) == len(actions)
+        assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "stopped_max_turns"
         assert len(srv.requests) == 1
         transcript = (session.sessions_dir() / sid / "transcript.json").read_text()
@@ -1458,7 +1452,6 @@ def test_stream_display_preserves_provider_history_without_exposing_tool_deltas(
     import uuid
     import fakes
     from fake_providers import FakeAnthropic, text, thinking, tool_use
-    from firmhand.host import stream
     from firmhand.runtime import mlldlive
 
     source = 'show "tool-private"'
@@ -1482,12 +1475,8 @@ def test_stream_display_preserves_provider_history_without_exposing_tool_deltas(
                              [text("Ready")]])
     marker = uuid.uuid4().hex
     monkeypatch.setenv("DISPLAY_TEST", marker)
-    native, posts, leaks = [], [], []
-    probe, request = stream.supports_host_modules, mlldlive.LiveMlld.request
-
-    def check(live):
-        native.append(probe(live))
-        return native[-1]
+    posts, leaks = [], []
+    request = mlldlive.LiveMlld.request
 
     def observe(self, method, **params):
         if marker in str(params):
@@ -1496,7 +1485,6 @@ def test_stream_display_preserves_provider_history_without_exposing_tool_deltas(
             posts.append(params["payload"]["provider"])
         return request(self, method, **params)
 
-    monkeypatch.setattr(stream, "supports_host_modules", check)
     monkeypatch.setattr(mlldlive.LiveMlld, "request", observe)
     try:
         session.save_setting("provider", provider)
@@ -1510,7 +1498,7 @@ def test_stream_display_preserves_provider_history_without_exposing_tool_deltas(
     finally:
         srv.close()
     assert next(e for e in seen if e["type"] == "turn_end")["status"] == "replied"
-    assert native and posts == ([provider, provider] if native[0] else [])
+    assert posts == [provider, provider]
     assert len(srv.requests) == 2 and not leaks
     assert all(marker in str(headers) for headers in srv.headers)
     assert "".join(e["delta"] for e in seen if e["type"] == "reasoning") == "Reviewing"

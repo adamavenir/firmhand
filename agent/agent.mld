@@ -1,57 +1,6 @@
-import { @bootstrap } from "./bootstrap.mld"
+import { @direct } from "./bootstrap.mld"
 import { @drive } from "./loop.mld"
 
->> Older interpreters need a state slot and a wake-up question for each synchronous host call.
-state external .untrusted @legacy = {
-  sdk_request: object?, sdk_reply: object?, repair: object?, repaired: object?, pause: number?,
-  batch: object?, workspace: object?, save_result: object?, receipt: object?,
-  turn_facts: number?, facts: object?, commit: object?, saved: object?
-}
-
-exe @sdk_request(body) = [
-  @legacy.set({ sdk_request: @body })
-  => match ask "Copilot response" [ "Ready" => @legacy.sdk_reply ]
-]
-
-exe @repair(reason) = [
-  @legacy.set({ repair: @reason })
-  => match ask "Context repair" [ "Ready" => @legacy.repaired ]
-]
-
-exe @pause(seconds) = [
-  @legacy.set({ pause: @seconds })
-  => match ask "Delay elapsed" [ "Ready" => true ]
-]
-
-exe @open_batch(batch) = [
-  @legacy.set({ batch: @batch })
-  => { opened: @batch.turn }
-]
-
-exe @workspace(intent) = [
-  @legacy.set({ workspace: @intent })
-  => match ask "Workspace receipt" [ "Ready" => @legacy.receipt ]
-]
-
-exe @save_result(packet) = [
-  @legacy.set({ save_result: @packet })
-  => match ask "Result receipt" [ "Ready" => @legacy.receipt ]
-]
-
-exe @turn_facts(turn) = [
-  @legacy.set({ turn_facts: @turn })
-  => match ask "Turn facts" [ "Ready" => @legacy.facts ]
-]
-
-exe @commit(plan) = [
-  @legacy.set({ commit: @plan })
-  => match ask "Turn receipt" [ "Ready" => @legacy.saved ]
-]
-
-const @start = @bootstrap(@input.sdk, @input.cli)
-const @services = @start.standalone ? null : {
-  pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace,
-  open_batch: @open_batch, save_result: @save_result, turn_facts: @turn_facts, commit: @commit
-}
-const @result = @drive(@start, null, @services)
+const @start = @direct(@input.cli, null, null, null)
+const @result = @drive(@start, null, null)
 => @result

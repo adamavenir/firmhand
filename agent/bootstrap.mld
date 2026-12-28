@@ -75,9 +75,4 @@ exe @direct(args, workspace, prompts, context) = [
   }
 ]
 
-exe @bootstrap(sdk, cli) = [
-  if @sdk.host [ => @sdk ]
-  => @direct(@cli, null, null, null)
-]
-
-export { @bootstrap, @direct, @directConfig, @keyName }
+export { @direct, @directConfig, @keyName }

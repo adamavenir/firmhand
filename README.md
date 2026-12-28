@@ -19,9 +19,10 @@ Web, desktop and ACP retain their existing editable session format. The benchmar
 **Install [mlld](https://github.com/mlld-lang/mlld) separately.** The terminal, headless CLI, browser, desktop
 and ACP clients all require it. Firmhand does not bundle, install or update mlld.
 
-Use a build with live stdio, `howto` and `host_session.author` support (tested at `35dfd416`; older 2.2 builds
-lack it). Put `mlld` on `PATH` or set `FIRMHAND_MLLD_BIN` to its absolute path in the environment that starts
-Firmhand.
+Minimum: [mlld #719](https://github.com/mlld-lang/mlld/pull/719) as merged (`a7713618cf`) or later.
+Some earlier builds also report 2.2.0 but lack request-scoped host modules and HTTP streaming. Put `mlld`
+on `PATH` or set `FIRMHAND_MLLD_BIN` to its absolute path. `firmhand --check` checks the configured provider
+and live protocol without making a model request.
 
 To run from a trusted checkout, use Python 3.10+ and [uv](https://docs.astral.sh/uv/):
 

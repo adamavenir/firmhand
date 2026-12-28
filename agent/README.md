@@ -1,7 +1,9 @@
 # Firmhand agent
 
-From the repository root, with Python 3.10+ and mlld on PATH (or set `FIRMHAND_MLLD_BIN`). Use a build
-with `host_session.author` support, tested with mlld `35dfd416` (older 2.2 builds lack it):
+Use Python 3.10+ and [mlld #719](https://github.com/mlld-lang/mlld/pull/719) as merged (`a7713618cf`)
+or later. The 2.2.0 version string alone is insufficient: Firmhand requires live stdio, `howto`,
+`host_session.author`, `hostModules` and `@http.stream`. Put mlld on PATH or set `FIRMHAND_MLLD_BIN`.
+From the repository root:
 
 ```sh
 uv run firmhand --check
@@ -14,9 +16,9 @@ uv run firmhand --resume SESSION -p "Explain the installation steps."
 `firmhand "message"` submits a literal first prompt to the TUI. `firmhand check` runs the native agent against
 the configured provider in a disposable workspace. It is a live diagnostic, unlike `--check`.
 
-`--check` verifies provider configuration and runs a constant expression through mlld's model-authored live
-protocol in an isolated temporary directory, without calling a provider. `-p`, `--chat` and `--tui` use the
-configured provider and run scripts in the current directory.
+`--check` verifies provider configuration and runs a constant expression through mlld's live protocol
+with model authorship and host modules in an isolated temporary directory, without calling a provider.
+`-p`, `--chat` and `--tui` use the configured provider and run scripts in the current directory.
 Run the launcher from a trusted installation. To work in another folder, invoke it by absolute path from there.
 
 The launcher composes a `SessionHost` for locks, local files, hooks and script execution. Neither live runs nor
@@ -134,7 +136,7 @@ accepts `--resume SESSION` and `--allow-account-change`. The launcher prints eac
 after its checkpoint. With all three streams on a POSIX terminal, it also previews the answer on stderr.
 Pipes and redirected output never receive provisional text.
 `loop.mld` waits for follow-ups using native `match ask` over live stdio (24-hour idle
-limit). With host modules this is the only question. Older builds also use fixed receipt questions. The
+limit). This is the only question. The
 launcher never answers guard or policy reviews. Ordinary follow-ups send only the new text and context delta.
 Edits replace context; restarting uses the tape. A provider error
 ends the run. Only credential refresh or changing model settings restarts the driver between prompts.
@@ -227,14 +229,13 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `hosted-agent.mld`, `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
-- With mlld #719 the terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
+- The terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
   request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `open_batch(wire)`, `workspace(intent)`,
   `save_result(packet)`, `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result` with untrusted
   results. The host accepts SDK calls only on a Copilot connection.
   One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
-  An empty, tape-free request checks support before execution. Older builds use the `agent.mld` state and
-  fixed-question adapter; a failed agent execution is never replayed to switch protocols.
+  An interpreter rejecting `hostModules` stops the execution. The host never replays it to switch protocols.
 - `settings.mld` restores model choices and reconciles reasoning effort on startup, switches and resume. Explicit
   levels must be supported; saved or configured levels use the nearest offered level, preferring higher on ties.
   It builds driver settings from model options, pricing and host session facts. The host supplies catalog levels
@@ -348,9 +349,8 @@ The policy history, unlike the conversation, is **not** rolled back. The origina
 **TODO:** Revisit workspace snapshots and file restoration in a future release. For now, rewind is conversation-only.
 It leaves workspace files untouched, even when they differ from what the earlier conversation describes.
 
-Each hosted turn opens a batch containing usage, model output and ordered call IDs. Native drivers acknowledge
-`open_batch` with the turn number before dispatch or checkpointing. An asynchronous state event can arrive after
-those callbacks, so only the older state-and-question transport uses a `batch` write. For tools,
+Each hosted turn opens a batch containing usage, model output and ordered call IDs. Drivers acknowledge
+`open_batch` with the turn number before dispatch or checkpointing. For tools,
 `loop.mld` includes the assistant and pending checkpoint together. The host verifies them against the batch,
 fills in the local account tag and any redacted snapshot, and records both before the first dispatch. A refusal
 has only a context checkpoint, with no assistant record. `dispatch.mld` calls `workspace` with slot zero to check for
@@ -472,8 +472,8 @@ checked again under the session lock. Only the current transcript transfers, nev
 Journal-based titles and suggestions cannot follow a transfer, since the journal can contain removed text.
 Switching models on the same account or refreshing a subscription token needs no confirmation.
 
-With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
-are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
+`hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
+are untrusted.
 `loop.mld` runs the same request, open, dispatch and commit sequence for all clients. Only a committed response
 advances the turn count. A retry carries the current request budget, never the previous turn’s action.
 `stream-adapter.mld` maps each workspace slot to a `tool` operation and each save to a `result` operation.
@@ -484,14 +484,14 @@ without tools) returns status facts after the host checks for transcript edits. 
 and waits for a matching turn acknowledgement before making another request. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
 partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
-On interpreters with host modules, `hosted-display.mld` runs the same `@apiComplete` as the console for
+`hosted-display.mld` runs the same `@apiComplete` as the console for
 Responses, Chat Completions and Anthropic Messages, including buffered HTTP. The host supplies visible items and
 wire settings to a tape-free interpreter with a secret scoped to the validated endpoint. Before sending, mlld
 waits for `@firmhand/provider.sending(wire)` to validate the deployment and record the uncredentialed request.
 A Chat gateway rejecting `stream_options` gets one rebuilt request with its own acknowledgement.
 The same invocation runs `response.mld`'s `@streamDigest` and returns the replay and dispatch plan alongside
-(not inside) the raw reply. A provider extension cannot substitute for a missing plan. WebSocket, SDK and older
-interpreter replies use the same digest in a separate private planner.
+(not inside) the raw reply. A provider extension cannot substitute for a missing plan. WebSocket and SDK
+replies use the same digest in a separate private planner.
 
 Both planners use the same canonical assistant items to extract calls, decide acceptance and write tape events.
 For Chat, Copilot and Anthropic the private planner also returns the accepted editing view. A grouped row can
@@ -501,7 +501,7 @@ Append offsets count editing rows, not canonical items. Neither representation c
 Only text, provider summaries and block boundaries go to the UI;
 private tool fragments count as activity but are not displayed. Stopping a reply keeps the text already shown.
 A late refusal cannot retract displayed deltas, but discards the response before tool dispatch. The native 5 MiB
-response cap applies. Older interpreters, WebSocket steering and Vertex keep their previous transports.
+response cap applies. WebSocket steering and Vertex keep their previous transports.
 Copilot emits progress only until the SDK's final managed-policy check succeeds. The host
 delivers the joined answer once after mlld validates the message chunks; no provisional text enters the UI.
 `retry.mld` classifies provider codes for the native and callback transports.

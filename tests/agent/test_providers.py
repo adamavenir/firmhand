@@ -490,17 +490,8 @@ def setup_sdk(tmp_path, monkeypatch, **options):
     return bridge
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_copilot_host_protocol(launch, tmp_path, monkeypatch, agent_mlld, legacy):
+def test_copilot_host_protocol(launch, tmp_path, monkeypatch):
     from firmhand.runtime import copilot
-
-    if legacy:
-        monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
-    else:
-        argv = [agent_mlld, "serve", "live", "--stdio"]
-        with contextlib.closing(run.mlldlive.LiveMlld(argv, str(run.AGENT_DIR), {}, os.devnull)) as live:
-            if not run.supports_host_modules(live):
-                pytest.skip("Native host callbacks need mlld-lang/mlld#719")
 
     # A transient failure triggers the timer, but a bare SDK 400 must not request history rollback.
     bridge = setup_sdk(tmp_path, monkeypatch)
@@ -518,7 +509,7 @@ def test_copilot_host_protocol(launch, tmp_path, monkeypatch, agent_mlld, legacy
     def record(self, method, **params):
         req = request(self, method, **params)
         if method == "execute" and params["filepath"].endswith("agent.mld"):
-            assert ("hostModules" in params) != legacy
+            assert "@firmhand/driver" in params["hostModules"]
             executions.append(req.id)
         if method == "host:result":
             assert params["labels"] == [".untrusted"]
@@ -533,12 +524,8 @@ def test_copilot_host_protocol(launch, tmp_path, monkeypatch, agent_mlld, legacy
     directory, = (tmp_path / ".firmhand/sessions").iterdir()
     assert "HTTP 400" in fakes.meta(directory)["finish_summary"]
     assert len(executions) == 1
-    if legacy:
-        assert not results
-        assert receipts == ["sdk_reply", "answer", "answer", "sdk_reply", "answer"]
-    else:
-        assert len(results) == len(set(results)) == 3
-        assert not receipts
+    assert len(results) == len(set(results)) == 3
+    assert not receipts
 
 
 def test_copilot_native_history_matches_sdk_import(provider_call):

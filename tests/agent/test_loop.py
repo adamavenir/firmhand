@@ -153,8 +153,6 @@ def test_native_opening_precedes_dispatch(launch, monkeypatch, fault):
     request = run.mlldlive.LiveMlld.request
 
     def send(self, method, **params):
-        if method == "execute" and params.get("filepath", "").endswith("agent.mld") and "hostModules" not in params:
-            pytest.skip("Native host callbacks need mlld-lang/mlld#719")
         if method == "host:result" and fault == "wrong_ack" and params["value"] == {"opened": 1}:
             params["value"] = {"opened": 2}
         return request(self, method, **params)

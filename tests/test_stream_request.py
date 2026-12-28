@@ -77,12 +77,6 @@ def test_native_http_never_round_trips_through_python_wire_adapters(tmp_path, mo
                             stream=provider != providers.RESPONSES)
         client = StreamingClient(root)
         client.start()
-        probe = adapter.supports_host_modules
-
-        def guard(live):
-            if not probe(live):
-                pytest.skip("needs request-scoped provider callbacks")
-            return True
 
         def legacy(*args, **kwargs):
             pytest.fail("HTTP provider left the native request lifecycle")
@@ -95,7 +89,6 @@ def test_native_http_never_round_trips_through_python_wire_adapters(tmp_path, mo
             return pure(self, module, function, **args)
 
         monkeypatch.setattr(History, "pure", no_digest_rpc)
-        monkeypatch.setattr(adapter, "supports_host_modules", guard)
         monkeypatch.setattr(client, "provider_request", legacy)
         monkeypatch.setattr(providers, "_post", legacy)
         monkeypatch.setattr(providers.Chat, "from_json", legacy)
@@ -159,8 +152,6 @@ def test_missing_http_plan_stops_before_dispatch(tmp_path, monkeypatch):
     execute = adapter.Exchange.execute
 
     def drop_plan(exchange, *args, **kwargs):
-        if exchange.interface == adapter.STREAM and not exchange.native:
-            pytest.skip("needs request-scoped provider callbacks")
         frame = execute(exchange, *args, **kwargs)
         if exchange.interface == adapter.DISPLAY:
             result = json.loads(frame["result"]["output"])
