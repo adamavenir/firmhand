@@ -22,36 +22,11 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
-from .exchange import CONSOLE, Exchange, expected_ask, supports_host_modules
+from .exchange import CONSOLE, Exchange, display_event, expected_ask, supports_host_modules, tool_timeout
 from .history import History, HistoryError
+from .sessions import SESSION_ID, conversation, has_history, native_context, pending_prefix, resume, status_facts
 from .transfer import base_tag
 from .workspace import Project
-
-
-def display_event(write):
-    value = write.get("value")
-    if write.get("path") != "display" or not isinstance(value, dict):
-        raise HistoryError("Unexpected provider display event")
-    turn, event = value.get("turn"), value.get("event")
-    data = {k: v for k, v in value.items() if k not in ("turn", "event")}
-    if event == "activity":
-        valid = (set(data) == {"phase", "chars"} and data["phase"] in ("starting", "thinking", "writing")
-                 and type(data["chars"]) is int and data["chars"] >= 0)
-    elif event in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
-        valid = set(data) == {"delta"} and isinstance(data["delta"], str)
-    else:
-        valid = not data and event in ("response.output_item.done", "response.completed",
-                                       "response.reasoning_summary_part.done")
-    if not valid:
-        raise HistoryError("Invalid provider display event")
-    return turn, event, data
-
-
-def tool_timeout(seconds):
-    # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
-    if type(seconds) in (int, float) and 1 <= seconds <= 86400 and int(seconds) == seconds:
-        return int(seconds)
-    raise Stop("Unexpected workspace timeout from agent.mld")
 
 
 def workspace_slot(batch, number, packet):
@@ -94,17 +69,6 @@ def attach_images(ack, messages):
     # Never send the data URLs through the free-text answer channel or persist them in a tape event.
     if any(message.images for message in messages):
         ack["images"] = [[agent.image_part(data) for data in message.images] for message in messages]
-
-
-def status_facts(host, copilot=None):
-    if copilot is None:
-        copilot = host.cfg.get("provider") == providers.COPILOT
-    m = host.meta
-    window, estimate = host.cfg.get("context_window"), host.context_est
-    return dict(turn=m["turn"], used=m["last_context_tokens"], input=m["input_tokens"],
-                cached=m["cached_tokens"], output=m["output_tokens"], cost=m["cost_usd"],
-                known=m.get("cost_known", True), window=int(window) if window else None,
-                copilot=copilot, estimate=estimate, minutes=(agent.now() - m["t0"]) / 60)
 
 
 class Driver:
@@ -200,7 +164,6 @@ class Driver:
         if not meta or not re.fullmatch("[0-9a-f]{32}", str(meta.get("session_id"))):
             raise Stop("Missing or invalid session metadata.")
         with conversation(self.pins["mlld_bin"], self.host.h) as self.history:
-            script = (project() / "history.mld").read_text(encoding="utf-8")
             progress = self.resume_screen
             if progress:
                 def check_cancelled(done, deadline):
@@ -209,12 +172,10 @@ class Driver:
 
                 self.history.on_wait = check_cancelled
                 progress.verifying(meta.get("turn"))
-            restored = self.history.replay(script, None, recover=True, timeline=bool(self.resume_prompt),
-                                           on_verified=progress.verified if progress else None)
+            restored = resume(self.history, meta, error=Stop, timeline=bool(self.resume_prompt),
+                              on_verified=progress.verified if progress else None)
             if progress:
                 progress.reconstructed()
-            if restored["turn"] != meta.get("turn"):
-                raise Stop("Session metadata and the last completed turn disagree. Inspect the session with --history.")
             cfg = self.host.cfg
             saved = restored.get("rollback")
             plan = self.history.pure(
@@ -239,7 +200,6 @@ class Driver:
                 if self.target.route != plan["route"]:
                     raise Stop("Gateway account changed during resume.")
                 self.apply_model()
-            self.history.withheld.update(restored["withheld"])
             recovery = restored.get("recovery")
             if self.resume_prompt:
                 # Hold the session lock while browsing. Do not open a new tape or repair a batch until submission.
@@ -263,8 +223,7 @@ class Driver:
             self.host.transcript_sha = meta.get("transcript_sha", "")
             self.host.saved_len = restored["saved_len"]
             self.apply_edit(edit, (), saved, transfer=transfer)
-            if restored["replace_pending"] and meta.get("draft_turn") == restored["turn"]:
-                self.restore_draft(meta.get("draft_prefix"), transfer)
+            self.restore_draft(restored, meta, transfer)
             self.load_transcript_if_edited(when="between turns", transfer=transfer,
                                            view=meta.get("transcript_view"))
             if transfer:
@@ -277,27 +236,15 @@ class Driver:
                 self.host.items, self.rollback = context["items"], context["fallback"]
         return True
 
-    def restore_draft(self, length, transfer):
-        # An unanswered submission is not on the committed tape. Keep only its pending edited prefix.
-        if length is None:
+    def restore_draft(self, restored, meta, transfer):
+        rows = pending_prefix(restored, meta, (self.host.h / "transcript.json").read_bytes)
+        if rows is None:
             return
-        try:
-            raw = (self.host.h / "transcript.json").read_bytes()
-            data = json.loads(raw)
-            rows = data.get("items") if isinstance(data, dict) else data
-        except (OSError, ValueError):
-            raise Stop("Cannot load pending transcript.") from None
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise Stop("Invalid pending transcript.")
-        if agent.sha(raw) != self.host.transcript_sha:
-            return  # A newer edit goes through the normal loader.
-        if type(length) is not int or not 0 <= length <= len(rows):
-            raise Stop("Invalid pending transcript boundary.")
-        _, plan = self.history.merge_edit(self.host.items, rows[:length], [], None, "between turns",
+        _, plan = self.history.merge_edit(self.host.items, rows, [], None, "between turns",
                                           state=self.edit_state(), transfer=transfer)
         self.apply_edit(plan["edit"], (), transfer=transfer)
         self.host.items = plan["items"]
-        self.host.saved_len = length
+        self.host.saved_len = len(rows)
 
     def edit_state(self):
         return {"edited": self.host.edited_pending, "pending": self.replace_pending,
@@ -925,14 +872,6 @@ class Driver:
             return "error", str(exc)
 
 
-SESSION_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{6}")
-
-
-def has_history(directory):
-    # The legacy clients use the same session IDs but have no mlld conversation tape.
-    return (directory / ".llm" / "tapes" / "history").is_dir()
-
-
 def session_directory(name):
     if not SESSION_ID.fullmatch(name):
         raise Stop("Unknown session ID")
@@ -943,14 +882,6 @@ def session_directory(name):
         raise Stop("This session has no mlld history.")
     return directory
 
-
-def conversation(binary, directory):
-    # Native forks copy the prefix byte-for-byte, including its original host session key.
-    info = agent.read_json(directory / "session.json", {})
-    key = info.get("history_session", directory.name)
-    if not isinstance(key, str) or not SESSION_ID.fullmatch(key):
-        raise Stop("Invalid history session key")
-    return contextlib.closing(History(binary, directory, session=key))
 
 
 def copy_images(source, target, urls):
@@ -970,12 +901,11 @@ def fork_session(binary, source, turn):
         raise Stop("Fork from the original working directory.")
     name = "branch-" + uuid.uuid4().hex
     temporary = source / ".llm" / "tapes" / name
-    script = (project() / "history.mld").read_text(encoding="utf-8")
     parent = agent.SessionHost(source)
     with contextlib.closing(parent), parent._session_lock(), conversation(binary, source) as tape:
         try:
             title = agent.read_json(source / "session.json", {}).get("title")
-            data = tape.replay(script, turn, branch=name, title=title)
+            data = tape.replay(turn, branch=name, title=title)
             return save_branch(source, temporary, data)
         finally:
             shutil.rmtree(temporary, ignore_errors=True)
@@ -1168,8 +1098,7 @@ def run_command(args, binary):
     if args.history is not None:
         directory = session_directory(args.history)
         with conversation(binary, directory) as history:
-            script = (project() / "history.mld").read_text(encoding="utf-8")
-            data = history.replay(script, args.turn)
+            data = history.replay(args.turn)
             print(json.dumps({"turn": data["turn"], "items": data["items"]}, ensure_ascii=False, indent=2))
         return 0
     store = auth.Store()
@@ -1219,21 +1148,6 @@ def run_command(args, binary):
         except KeyboardInterrupt:
             return 130
     return run_session(args, link, binary, None)
-
-
-def discover_context(planner, cwd, *, project, mcp_names=None):
-    cwd = cwd.resolve()
-    repo = session.git_root(cwd)
-    home = auth.home().resolve()
-    plan = planner.pure("discovery.mld", "sources", cwd=str(cwd), home=str(home), repo=str(repo or ""),
-                        trusted=project, system=session.system_facts(), mcp=session.mcp_facts(mcp_names))
-    excerpts = list(session.context_excerpts(plan["sources"], repo or cwd, home))
-    return planner.pure("discovery.mld", "firstContext", facts=plan["facts"], excerpts=excerpts)
-
-
-def native_context(binary, cwd, **options):
-    with contextlib.closing(History(binary, project())) as planner:
-        return discover_context(planner, cwd, **options)
 
 
 def run_session(args, link, binary, screen):
@@ -1396,8 +1310,7 @@ def export_rows(binary, directory):
     # Interrupts can close the live writer before the next prompt. Use a separate read-only replay.
     try:
         with conversation(binary, directory) as reader:
-            script = (project() / "history.mld").read_text(encoding="utf-8")
-            return reader.replay(script, None, recover=True, timeline=True)["timeline"]
+            return reader.replay(recover=True, timeline=True)["timeline"]
     except (HistoryError, Stop) as exc:
         raise ValueError("Cannot read session history") from exc
 

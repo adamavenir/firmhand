@@ -8,7 +8,7 @@ import pytest
 import fake_providers as api
 import fakes
 from firmhand import session
-from firmhand.host import driver, stream
+from firmhand.host import driver, sessions, stream
 
 from .support import configure_api, replay_screen
 
@@ -247,3 +247,18 @@ def test_missing_opening_plan_stops_before_dispatch(shared_session, monkeypatch,
             web.submit("hello")
         assert web.meta["turn"] == 0
     assert len(server.requests) == 1
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_draft_prefix_is_scoped_to_its_turn_and_file(wrapped):
+    saved = dict(replace_pending=True, turn=3)
+    rows = [{"role": "user", "content": "edit"}, {"role": "user", "content": "unanswered"}]
+    raw = json.dumps({"items": rows} if wrapped else rows).encode()
+    meta = dict(draft_turn=3, draft_prefix=1, transcript_sha=stream.agent.sha(raw))
+    assert sessions.pending_prefix(saved, meta, lambda: raw) == rows[:1]
+    assert sessions.pending_prefix(saved, meta, lambda: b"new offline edit") is None
+    stale = dict(meta, draft_turn=2)
+    assert sessions.pending_prefix(saved, stale, lambda: pytest.fail("read a stale draft")) is None
+    for length in (-1, True, 3):
+        with pytest.raises(stream.HistoryError, match="boundary"):
+            sessions.pending_prefix(saved, dict(meta, draft_prefix=length), lambda: raw)

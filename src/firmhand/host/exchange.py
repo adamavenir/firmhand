@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .connection import Stop
+from .history import HistoryError
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,32 @@ def expected_ask(ask, question, label, *, free_text=True):
             and bool(ask.get("freeText")) == free_text
             and ask.get("question") == [{"text": question, "agentWritten": False}]
             and ask.get("options") == [{"id": "1", "label": label, "agentWritten": False}])
+
+
+def display_event(write):
+    value = write.get("value")
+    if write.get("path") != "display" or not isinstance(value, dict):
+        raise HistoryError("Unexpected provider display event")
+    turn, event = value.get("turn"), value.get("event")
+    data = {k: v for k, v in value.items() if k not in ("turn", "event")}
+    if event == "activity":
+        valid = (set(data) == {"phase", "chars"} and data["phase"] in ("starting", "thinking", "writing")
+                 and type(data["chars"]) is int and data["chars"] >= 0)
+    elif event in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
+        valid = set(data) == {"delta"} and isinstance(data["delta"], str)
+    else:
+        valid = not data and event in ("response.output_item.done", "response.completed",
+                                       "response.reasoning_summary_part.done")
+    if not valid:
+        raise HistoryError("Invalid provider display event")
+    return turn, event, data
+
+
+def tool_timeout(seconds):
+    # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
+    if type(seconds) in (int, float) and 1 <= seconds <= 86400 and int(seconds) == seconds:
+        return int(seconds)
+    raise Stop("Unexpected workspace timeout from agent.mld")
 
 
 class Exchange:

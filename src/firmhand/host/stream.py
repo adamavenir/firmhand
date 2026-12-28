@@ -14,9 +14,9 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .driver import conversation, display_event, has_history, native_context, status_facts, tool_timeout
-from .exchange import STREAM, Exchange, supports_host_modules
+from .exchange import STREAM, Exchange, display_event, supports_host_modules, tool_timeout
 from .history import History, HistoryError, redact_results
+from .sessions import conversation, has_history, native_context, status_facts
 from .stream_history import Recorder, restore
 from .transfer import Destination
 

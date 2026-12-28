@@ -142,6 +142,5 @@ def test_tui_image_steering_survives_replay(launch, tmp_path):
     assert "Not started" in json.dumps(items)
     assert [it["content"][1:] for it in items[-3:]] == [[], [run.agent.image_part(data)], []]
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
-    script = (run.AGENT_DIR / "history.mld").read_text()
     with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
-        assert history.replay(script, None)["items"] == fakes.transcript(directory)
+        assert history.replay()["items"] == fakes.transcript(directory)

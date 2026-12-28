@@ -57,7 +57,7 @@ def test_cli_switch_preserves_context_and_accounting(launch, tmp_path, monkeypat
         assert "Finished." in json.dumps(items) and "private-signature" not in json.dumps(items)
         assert all(i.get("content") for i in items if i.get("role") == "assistant")
     with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
-        original = history.replay((run.AGENT_DIR / "history.mld").read_text(), 2)
+        original = history.replay(2)
     assert "private-signature" in json.dumps(original["items"])
     after = fakes.meta(directory)
     assert after["session_id"] == before["session_id"] and after["tool_calls"] == 1

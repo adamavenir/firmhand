@@ -30,7 +30,7 @@ def history_events(directory, conversation=False):
 
 def replay_screen(directory):
     with run.conversation(os.environ["FIRMHAND_MLLD_BIN"], directory) as history:
-        return history.replay((run.AGENT_DIR / "history.mld").read_text(), None, recover=True, timeline=True)
+        return history.replay(recover=True, timeline=True)
 
 
 def chat(monkeypatch, lines, *args):

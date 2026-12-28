@@ -20,7 +20,7 @@ def test_history_replay_allows_long_reads_but_keeps_routine_timeout(tmp_path):
     call.wait.return_value = {"result": {}}
     history.live.request = Mock(side_effect=[verify, replay, call])
 
-    assert history.replay("", None, recover=True, timeline=True) == {"turn": 307}
+    assert history.replay(recover=True, timeline=True) == {"turn": 307}
     history.request("call")
     verify.wait.assert_called_once_with(300, on_wait=None)
     replay.wait.assert_called_once_with(300, on_wait=None)

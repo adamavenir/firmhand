@@ -5,21 +5,17 @@ import json
 
 from firmhand.runtime import agent
 
-from . import project
-from .driver import conversation
 from .history import HistoryError
+from .sessions import conversation, pending_prefix, resume
 
 
 def restore(host, binary, raw):
     # A native turn can leave a different editable view, an unanswered submission, or an open batch.
     # Never promote the working file to accepted history just because it exists.
     with conversation(binary, host.h) as history:
-        script = (project() / "history.mld").read_text(encoding="utf-8")
-        saved = history.replay(script, None, recover=True)
         meta = host.meta
-        if saved["turn"] != meta["turn"]:
-            raise HistoryError("Session metadata and the last completed turn disagree")
-        host.withheld.update(saved["withheld"])
+        saved = resume(history, meta)
+        host.withheld.update(history.withheld)
         host.last_account = saved.get("account_tag")
         host.recovery = saved.get("recovery")
         provider = host.cfg.get("provider") or "openai-responses"
@@ -39,16 +35,11 @@ def restore(host, binary, raw):
         if fallback is not None:
             fallback = host.redact(fallback)
         changed = raw is not None and agent.sha(raw) != meta.get("transcript_sha")
-        pending = saved["replace_pending"] and meta.get("draft_turn") == meta["turn"]
-        draft = meta.get("draft_prefix") if pending else None
-        if draft is not None and not changed:
-            data = json.loads(raw) if raw else None
-            rows = data.get("items") if isinstance(data, dict) else data
-            if not isinstance(rows, list) or type(draft) is not int or not 0 <= draft <= len(rows):
-                raise HistoryError("Missing pending transcript")
+        draft = pending_prefix(saved, meta, lambda: raw)
+        if draft is not None:
             if fallback is None:
                 fallback = items
-            items = host.redact(rows[:draft])
+            items = host.redact(draft)
         view = history.pure("session-view.mld", "projectContext", provider=provider, items=items, rollback=fallback)
         host.items = view["items"]
         host.rollback = view.get("rollback")

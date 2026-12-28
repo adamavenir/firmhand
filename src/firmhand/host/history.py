@@ -288,7 +288,7 @@ class History:
         self.write("checkpoint", batch=batch, model=None, notes=[], replacement=self.redact(items),
                    account=account_tag, pending=False, rollback=None)
 
-    def replay(self, script, turn, *, branch=None, title=None, recover=False, timeline=False, on_verified=None):
+    def replay(self, turn=None, *, branch=None, title=None, recover=False, timeline=False, on_verified=None):
         checked = self.request("tape:verify", timeout_s=REPLAY_TIMEOUT_S, name="history", host="firmhand",
                                session=self.session, basePath=str(self.directory))
         if not checked.get("verified") or not checked.get("files"):
@@ -297,6 +297,7 @@ class History:
             on_verified()
         # Only the packaged script is executable. The virtual path resolves the tape within this session.
         # Pin imports to the installation, not a namesake file beside the tape.
+        script = (project() / "history.mld").read_text(encoding="utf-8")
         for module in ("transcript.mld", "titles.mld", "usage.mld", "events.mld"):
             script = script.replace(f'"./{module}"', json.dumps(str(project() / module)))
         result = self.request("process", timeout_s=REPLAY_TIMEOUT_S, script=script,
