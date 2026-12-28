@@ -86,7 +86,8 @@ exe @viewCheckpoint(provider, batch, mode, window, account, rollback, hidden, di
   if @prefix.length != @window.tail.length => bail "Invalid prompt window"
   let @submitted = for @prompt in @window.tail if @prompt => @prefix[@mx.for.index]
   let @users = @closing ? [] : @canonical(@provider, @submitted).map(@promptRecord(@item)).flat()
-  let @output = @closing ? [] : @canonical(@provider, @window.output)
+  >> The accepted output is already canonical. Only the editing window counts provider rows.
+  let @output = @closing ? [] : @window.output
   let @reply = { output: @output, status: @window.status }
   let @turn = @output.length ? { ...@batch, reply: @reply } : @batch
   >> Replacements can contain a mid-turn edit anywhere before the new results. Never apply the old

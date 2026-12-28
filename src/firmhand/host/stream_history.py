@@ -62,6 +62,7 @@ class Recorder:
 
     def revise(self):
         self.output = self.calls = self.prompts = self.tail = []
+        self.view_size = 0
         self.status = None
         self.start = len(self.host.items)
         self.usage = dict(tokens={}, cost=0)
@@ -72,7 +73,8 @@ class Recorder:
     def begin(self, turn, action):
         host = self.host
         refused = turn.disposition == "refused"
-        self.output = [] if refused else turn.items
+        self.output = [] if refused else turn.output
+        self.view_size = 0 if refused else len(turn.items)
         self.calls = [] if refused else [call["call_id"] for call in turn.calls]
         self.usage = dict(tokens=turn.tokens, cost=action["cost"])
         self.counters = list(action["totals"])
@@ -94,7 +96,7 @@ class Recorder:
         batch = dict(turn=meta["turn"], usage=dict(self.usage, totals=totals), calls=self.calls, selection=selection)
         # Keep append traffic proportional to the new rows. No previous history or fallback enters the live loop.
         rows = host.items if mode in ("replace", "batch_replace") else host.items[self.start:]
-        window = dict(rows=host.redact(rows), status=self.status, outputSize=len(self.output),
+        window = dict(rows=host.redact(rows), status=self.status, outputSize=self.view_size,
                       output=[] if closing else self.output,
                       prompts=[] if closing else self.prompts, tail=[] if closing else self.tail)
         fallback = host.rollback if host.edited_pending else None

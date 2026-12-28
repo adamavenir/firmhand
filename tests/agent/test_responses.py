@@ -315,3 +315,31 @@ def test_native_tool_needs_complete_envelope_and_item(provider_call):
     assert provider_call("assemble", body=response) == response
     event = {"type": "response.incomplete", "response": response}
     assert provider_call("assemble", body=f"data: {json.dumps(event)}\n\n") == {"status": "interrupted"}
+
+
+@pytest.mark.parametrize("provider", ["openai-chat", "anthropic", "copilot"])
+def test_private_reply_advances_canonical_items_and_keeps_exact_editing_view(provider_call, provider):
+    if provider == "anthropic":
+        output = [{"type": "text", "text": "Checking."},
+                  {"type": "tool_use", "id": "slot", "name": "mlld", "input": {"source": "show 1"}}]
+        view = [{"role": "assistant", "content": output}]
+    else:
+        tool = {"id": "slot", "type": "function", "extra_content": {"signature": "kept"},
+                "function": {"name": "mlld", "arguments": json.dumps({"source": "show 1"})}}
+        output = {"role": "assistant", "content": [{"type": "text", "text": "Checking."}], "tool_calls": [tool]}
+        view = [output]
+    private = provider_call("streamDigest", module="./response.mld", provider=provider, output=output,
+                            stop="tool_use", keep=True, incomplete=False, steers=[])
+    assert private["view"] == view
+    message, call = private["items"]
+    assert message["type"] == "message" and call["type"] == "function_call"
+    assert call["call_id"] == "slot" and json.loads(call["arguments"]) == {"source": "show 1"}
+    if provider != "anthropic":
+        assert call["vendor"]["extra_content"] == {"signature": "kept"}
+    console = provider_call("responsePlan", module="./response.mld",
+                            reply={"status": "completed", "output": private["items"]}, cfg={"model": "test"},
+                            totals={}, request=None, previousBlanks=0,
+                            balance={"cost_usd": 0, "cost_known": True, "model_latency_s": 0})
+    assert console["batch"]["reply"]["output"] == private["items"]
+    assert console["calls"] == private["calls"]
+    assert console["batch"]["disposition"] == private["disposition"] == "commentary"

@@ -451,6 +451,8 @@ conversation tape as the console and standalone launcher. `session-view.mld` con
 items and provider-shaped editing views. An unchanged `transcript.json` can be reused when its digest matches
 the checkpoint; a missing file is reconstructed from the tape. Rewinds and shared shell context update the
 current checkpoint without spending a turn. Earlier events remain on the private tape, not in the next request.
+A browser branch seeds a new tape with the selected prefix and its matching rollback boundary. Even when the
+whole transcript is selected, it needs its own checkpoint. Account tags use the same tape key as the parent.
 The human journal and file snapshots are separate from model context. Older streaming sessions without a tape
 are adopted on their next completed response; adoption does not invent events for earlier turns.
 
@@ -490,6 +492,12 @@ A Chat gateway rejecting `stream_options` gets one rebuilt request with its own 
 The same invocation runs `response.mld`'s `@streamDigest` and returns the replay and dispatch plan alongside
 (not inside) the raw reply. A provider extension cannot substitute for a missing plan. WebSocket, SDK and older
 interpreter replies use the same digest in a separate private planner.
+
+Both planners use the same canonical assistant items to extract calls, decide acceptance and write tape events.
+For Chat, Copilot and Anthropic the private planner also returns the accepted editing view. A grouped row can
+hold multiple calls and signed extensions that a round trip through the tape format would otherwise change.
+Append offsets count editing rows, not canonical items. Neither representation crosses the live exchange.
+
 Only text, provider summaries and block boundaries go to the UI;
 private tool fragments count as activity but are not displayed. Stopping a reply keeps the text already shown.
 A late refusal cannot retract displayed deltas, but discards the response before tool dispatch. The native 5 MiB

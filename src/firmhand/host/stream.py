@@ -818,7 +818,8 @@ class StreamTurn:
                                     steers=self.steers)
         if plan["disposition"] == "refused":
             raise HistoryError("Unexpected refusal during replay planning")
-        self.items, self.calls, self.text = plan["items"], plan["calls"], plan["answer"]
+        self.output = plan["items"]
+        self.items, self.calls, self.text = plan.get("view", self.output), plan["calls"], plan["answer"]
         self.notices, self.disposition = plan["notes"], plan["disposition"]
         if plan.get("cut_prefix"):
             self.notices.append(plan["cut_prefix"] + json.dumps(self.response.get("incomplete_details")))
