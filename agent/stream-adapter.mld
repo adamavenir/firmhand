@@ -1,6 +1,6 @@
 import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
 import { @batchPlan } from "./response.mld"
-import { @checkpointMode, @statusLine, @resultItem } from "./transcript.mld"
+import { @checkpointMode, @closePlan, @resultItem } from "./transcript.mld"
 
 >> Stream callbacks use zero-based positions and provider IDs, not one-based tape slots.
 exe @toolExchange(exchange, slot, id, action) = [
@@ -58,29 +58,27 @@ exe @streamOpen(cfg, batch, blanks, exchange) = [
     turn: @batch.turn, totals: @batch.usage.totals, balance: @batch.balance,
     cost: @batch.journal.cost_usd, latency: @batch.journal.latency_s
   }
-  if @batch.disposition == "refused" [
-    @exchange({ op: "refused", ...@charge })
-    => { stop: { status: "failed" } }
+  let @action = match @batch.disposition [
+    "refused" => { op: "refused" }
+    "empty" => { op: "empty", count: @blanks, retry: @batch.more }
+    * => { op: "accept" }
   ]
-  if @batch.disposition == "empty" [
-    let @ack = @exchange({ op: "empty", ...@charge, count: @blanks, retry: @batch.more })
-    if !@ack.ok || !@batch.more [ => { stop: { status: "failed" } } ]
-    => @ack
-  ]
-  let @accepted = @exchange({ op: "accept", ...@charge })
-  if !@accepted.ok => bail "Missing stream acknowledgement"
-  => @accepted
+  let @ack = @exchange({ ...@action, ...@charge })
+  if @ack.ok != true => bail "Missing stream acknowledgement"
+  => { opened: @ack.turn, status: @ack.status }
 ]
 
 >> The last result (or accept for a text-only reply) returns post-edit status facts, not the transcript.
 exe @streamCommit(batch, opened, results, exchange) = [
-  if @batch.disposition == "empty" [ => {} ]
+  >> Empty replies already saved their checkpoint and waited during opening.
+  let @empty = @batch.disposition == "empty"
   let @status = @batch.pending ? @results.receipt.status : @opened.status
-  if !@status.turn || @status.turn != @batch.turn => bail "Missing stream checkpoint facts"
-  let @mode = @checkpointMode(@batch.dirty, @status.edited)
-  let @saved = @exchange({ op: "commit", turn: @status.turn, line: @statusLine(@status), checkpoint: @mode })
-  if !@saved.ok || @saved.turn != @status.turn => bail "Unexpected stream checkpoint acknowledgement"
-  => { cost: @saved.cost }
+  if !@empty && @status.turn != @batch.turn => bail "Missing stream checkpoint facts"
+  let @plan = @closePlan(@batch.dirty, @status.edited, @status, @empty, @batch.more, false, false)
+  if @empty [ => { turn: @opened.opened, route: @plan.route, paced: true } ]
+  let @saved = @exchange({ op: "commit", turn: @status.turn, line: @plan.line, checkpoint: @plan.mode })
+  if @saved.ok != true => bail "Missing stream checkpoint acknowledgement"
+  => { turn: @saved.turn, cost: @saved.cost, route: @plan.route }
 ]
 
 export { @streamWorkspace, @streamSave, @received, @streamOpen, @streamCommit }

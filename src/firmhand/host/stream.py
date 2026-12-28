@@ -935,7 +935,7 @@ class StreamTurn:
                 self.failure = "stopped_refusal", host.handle_refusal(self.response)
                 host.save_stream_checkpoint(record)
                 self.phase = "stopped"
-                return {"ok": True}
+                return {"ok": True, "turn": host.meta["turn"]}
             if op == "empty":
                 count = action.get("count")
                 if (type(count) not in (int, float) or count < 1 or count % 1 != 0
@@ -946,11 +946,11 @@ class StreamTurn:
                 if error:
                     self.failure = "error", error
                 self.phase = "stream"
-                return {"ok": not error}
+                return {"ok": True, "turn": host.meta["turn"]}
             self.results_at = len(host.items) + len(self.items)
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress, self.notices)
             self.index = 0
-            return self.after_result()
+            return dict(self.after_result(), turn=host.meta["turn"])
         if (self.phase == "failed" and op in ("retry", "recover")) or self.phase == op == "resume":
             if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
                 raise HistoryError("Unexpected streaming attempt")

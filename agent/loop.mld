@@ -13,7 +13,7 @@ import { @settings } from "./settings.mld"
 import { @retryPlan, @providerCode } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
 import { @commitPlan } from "./turn.mld"
-import { @advance, @userItem, @turnRoute, @recoveryNotes } from "./transcript.mld"
+import { @advance, @userItem, @recoveryNotes } from "./transcript.mld"
 import { @checkpoint } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
@@ -205,10 +205,26 @@ exe @hostOpen(batch, cfg, services) = [
     * => null
   ]
   let @accepted = @editTransition("accepted", {}, {})
-  let @opened = @services.open_batch({ ...@batch, accepted: @accepted, "opening"?: @opening })
-  if @opened.opened != @batch.turn => bail "Unexpected batch acknowledgement"
-  if @batch.disposition == "refused" [ => { stop: { status: "refused" } } ]
-  => @opened
+  => @services.open_batch({ ...@batch, accepted: @accepted, "opening"?: @opening })
+]
+
+>> An opening may have durably charged a response. Never retry or dispatch on an ambiguous receipt.
+exe @openBatch(start, cfg, prior, response, durable, services) = [
+  let @batch = @response.batch
+  let @ack = match [
+    @services.exchange != null => @streamOpen(@cfg, @batch, @response.blanks, @services.exchange)
+    @start.standalone => [
+      if @durable && @batch.pending [
+        @beginBatch(@start, @batch, @response.items, @batchMeta(@prior, @batch), @prior.pending)
+      ]
+      => { opened: @batch.turn }
+    ]
+    * => @hostOpen(@batch, @cfg, @services)
+  ]
+  if @ack.opened != @batch.turn => bail "Unexpected batch acknowledgement"
+  >> Standalone persists its refusal in endBatch. Both hosts have already saved it.
+  if !@start.standalone && @batch.disposition == "refused" [ => { stop: { status: "refused" } } ]
+  => @ack
 ]
 
 exe @hostCommit(batch, cfg, items, results, services) = [
@@ -222,15 +238,15 @@ exe @hostCommit(batch, cfg, items, results, services) = [
   if @saved.turn != @turn => bail "Unexpected checkpoint acknowledgement"
   let @more = @batch.more
   let @route = @checkpointPlan.route
-  if @route == "stop" [ => { route: "stop" } ]
+  if @route == "stop" [ => { turn: @saved.turn, route: "stop" } ]
   let @message = @route == "prompt" ? @prompt() : null
-  if !@more && @message == null [ => { route: "stop" } ]
+  if !@more && @message == null [ => { turn: @saved.turn, route: "stop" } ]
   let @ack = @more ? @saved : @bridge.ack
   if @ack.turn != @turn => bail "Unexpected follow-up context"
   >> Steering arrives at a tool boundary, after every requested call has an outcome.
   let @messages = @more ? (@ack.steer ?? []) : [@message]
   let @context = @advance(@items, @batch.reply.output, @results.items, @ack, @messages)
-  => { state: { items: @context }, newPrompt: @messages.length > 0, route: @route }
+  => { turn: @saved.turn, state: { items: @context }, newPrompt: @messages.length > 0, route: @route }
 ]
 
 exe @directCommit(start, prior, batch, response, tools, durable) = [
@@ -250,7 +266,7 @@ exe @directCommit(start, prior, batch, response, tools, durable) = [
   ]
   if (@batch.more && (@durable || @blank)) || (@final && @next != null) [
     let @working = { ...@history, withheld: @protected, answers: @accepted }
-    => { state: @working, newPrompt: @final, route: "continue" }
+    => { turn: @history.meta.turn ?? @batch.turn, state: @working, newPrompt: @final, route: "continue" }
   ]
   let @status = match [
     @final => "done"
@@ -264,14 +280,23 @@ exe @directCommit(start, prior, batch, response, tools, durable) = [
     let @action = @prepareTool(@tool, @start.options.bash_timeout_s)
     => @action.error ? { valid: false } : { valid: true, timeout_s: @action.timeout }
   ]
-  => { stop: {
+  => { turn: @history.meta.turn ?? @batch.turn, stop: {
     status: @status, answer: @batch.entry.text, usage: @batch.usage, balance: @batch.balance,
     "answers"?: @start.series ? @accepted : null, "tools"?: @batch.pending ? @checks : null
   } }
 ]
 
->> The live loop never imports the streaming client's transcript. Only its adapter knows the wire format.
-exe @turns(start, cfg, harness, services, streaming) = [
+exe @commitBatch(start, cfg, prior, batch, response, opened, results, durable, services) = [
+  let @saved = match [
+    @services.exchange != null => @streamCommit(@batch, @opened, @results, @services.exchange)
+    @start.standalone => @directCommit(@start, @prior, @batch, @response, @results, @durable)
+    * => @hostCommit(@batch, @cfg, @response.items, @results, @services)
+  ]
+  if @saved.turn != @batch.turn => bail "Unexpected checkpoint acknowledgement"
+  => @saved
+]
+
+exe @turns(start, cfg, harness, services) = [
   let @timeout = @start.standalone ? @start.options.bash_timeout_s : @start.host.timeout
   let @result = loop(endless) [
     >> Turn and usage are session-wide. The turn limit and login retry belong to one user prompt.
@@ -286,16 +311,7 @@ exe @turns(start, cfg, harness, services, streaming) = [
     let @batch = @response.batch
     let @turn = @batch.turn
     let @empty = @batch.disposition == "empty"
-    let @opened = match [
-      @streaming => @streamOpen(@cfg, @batch, @response.blanks, @services.exchange)
-      @start.standalone => [
-        if @harness != null && @batch.pending [
-          @beginBatch(@start, @batch, @response.items, @batchMeta(@prior, @batch), @prior.pending)
-        ]
-        => {}
-      ]
-      * => @hostOpen(@batch, @cfg, @services)
-    ]
+    let @opened = @openBatch(@start, @cfg, @prior, @response, @harness != null, @services)
     if @opened.stop => done @opened.stop
     >> Plain file invocation validates calls but has no workspace binding. Only the llm harness can run them.
     let @direct = @harness == null ? null : {
@@ -304,16 +320,12 @@ exe @turns(start, cfg, harness, services, streaming) = [
     let @calls = @start.standalone && !@direct ? [] : @response.calls
     let @results = @dispatch(@turn, @calls, @timeout, @services, @direct, @response.cache)
     let @paid = @settled(@batch, @results.cache)
-    let @saved = match [
-      @streaming => @streamCommit(@paid, @opened, @results, @services.exchange)
-      @start.standalone => @directCommit(@start, @prior, @paid, @response, @results, @harness != null)
-      * => @hostCommit(@paid, @cfg, @response.items, @results, @services)
-    ]
+    let @saved = @commitBatch(@start, @cfg, @prior, @paid, @response, @opened, @results, @harness != null, @services)
     if @saved.stop => done @saved.stop
-    let @route = @saved.route ?? @turnRoute(@paid.more, false, @empty, false)
+    let @route = @saved.route
     if @route == "stop" && @empty => done { status: "empty" }
     if @route == "stop" => done { status: "done", answer: @paid.entry.text }
-    let @pause = @empty && !@saved.newPrompt && !@streaming
+    let @pause = @empty && !@saved.newPrompt && !@saved.paced
     let @delay = @pause ? @waitForRetry(0.2, @services) : true
     if !@delay => done { status: "empty", usage: @paid.usage, balance: @paid.balance }
     >> A committed response consumes a turn and clears request retries. Only a new prompt resets the limit.
@@ -331,15 +343,19 @@ exe @turns(start, cfg, harness, services, streaming) = [
 
 exe @drive(start, harness, services) = [
   let @cfg = @settings(@start.options, @start.prices, @start.host)
-  => @turns(@start, @cfg, @harness, @services, false)
+  => @turns(@start, @cfg, @harness, @services)
 ]
 
 exe @streamTurn(cfg, services) = [
   let @start = { host: { timeout: @cfg.timeout }, balance: { cost_usd: @cfg.cost }, previous: { turn: @cfg.turn } }
-  let @result = @turns(@start, @cfg, null, @services, true)
+  let @result = @turns(@start, @cfg, null, @services)
   >> A refusal or empty reply consumed its input. A failed request never accepted it.
   let @discard = @result.status == "unaccepted" || @result.status == "stopped_max_cost"
-  let @status = match @result.status [ "done" => "replied"; "unaccepted" => "failed"; * => @result.status ]
+  let @status = match [
+    @result.status == "done" => "replied"
+    ["unaccepted", "refused", "empty"].includes(@result.status) => "failed"
+    * => @result.status
+  ]
   => { status: @status, discard: @discard }
 ]
 

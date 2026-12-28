@@ -81,6 +81,29 @@ def test_stale_response_after_retry_stops_before_billing_and_dispatch(client, mo
     assert [a["op"] for a, _ in client.actions] == ["stream", "retry"]
 
 
+@pytest.mark.parametrize("op", ["accept", "empty", "refused"])
+@pytest.mark.parametrize("turn", [None, 2])
+def test_opening_requires_current_turn_before_dispatch_or_retry(client, monkeypatch, op, turn):
+    apply = stream.StreamTurn.apply
+
+    def stale(self, action):
+        receipt = apply(self, action)
+        return dict(receipt, turn=turn) if action["op"] == op else receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", stale)
+    client.execute_script = Mock(side_effect=AssertionError("unexpected dispatch"))
+    output = [fakes.call("mlld", 1, source="show 1")] if op == "accept" else []
+    reply = dict(status="completed", output=output)
+    if op == "refused":
+        reply["refusal"] = {"category": "test"}
+    client.script = [reply, "must not send"]
+    with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
+        client.run_turn()
+    assert [a["op"] for a, _ in client.actions] == ["stream", op]
+    assert client.script == ["must not send"]
+    client.execute_script.assert_not_called()
+
+
 def test_committed_replies_reset_retry_state_but_not_prompt_limit(client):
     client.cfg.update(max_turns=3, request_max_retries=1, stream_max_retries=0)
     busy = providers.HTTPStatusError(503, "try later", 0.01)

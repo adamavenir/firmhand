@@ -62,17 +62,25 @@ exe @turnRoute(more, chat, empty, interrupted) = match [
 
 exe @checkpointMode(pending, changed) = [ => (@pending || @changed) ? "replace" : "append" ]
 
+>> Decide the storage mode, status and continuation from facts, without importing a private transcript.
+exe @closePlan(pending, replace, status, empty, more, chat, interrupted) = [
+  let @route = @turnRoute(@more, @chat, @empty, @interrupted)
+  => {
+    mode: @checkpointMode(@pending, @replace), line: @empty ? null : @statusLine(@status),
+    route: @route, steer: @chat && @route == "continue"
+  }
+]
+
 >> A between-prompt edit was already sent to the live loop, but the tape still needs a replacement.
 >> A new user item can contain local images that the host freezes on save, so refresh both views.
 exe @finishTurn(edited, pending, roles, notices, status, empty, more, chat, interrupted) = [
   let @replace = @edited || @roles.includes("user")
   let @warnings = @notices.length ? [@developer(@notices.map(@notice(@item)).join("\n"))] : []
-  let @notes = @empty ? @warnings : [...@warnings, @developer(@statusLine(@status))]
-  let @route = @turnRoute(@more, @chat, @empty, @interrupted)
+  let @plan = @closePlan(@pending, @replace, @status, @empty, @more, @chat, @interrupted)
+  let @notes = @empty ? @warnings : [...@warnings, @developer(@plan.line)]
   => {
-    notes: @notes, snapshot: @checkpointMode(@pending, @replace) == "replace",
-    update: @replace ? "replace" : "append",
-    route: @route, steer: @chat && @route == "continue"
+    notes: @notes, snapshot: @plan.mode == "replace", update: @replace ? "replace" : "append",
+    route: @plan.route, steer: @plan.steer
   }
 ]
 
@@ -182,5 +190,5 @@ exe @resultItem(provider, id, output) = [
   bail "Unknown tool result format"
 ]
 
-export { @checkpointMode, @developer, @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn,
-         @advance, @recoveryNotes, @recoverInput, @replaceImages, @portable }
+export { @closePlan, @checkpointMode, @developer, @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries,
+         @finishTurn, @advance, @recoveryNotes, @recoverInput, @replaceImages, @portable }
