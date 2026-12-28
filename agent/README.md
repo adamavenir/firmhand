@@ -230,9 +230,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
 - All hosted clients bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `request(action)`, `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `open_batch(wire)`,
-  `workspace(intent)`, `save_result(packet)`, `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result`
-  with untrusted results. The host accepts SDK calls only on a Copilot connection.
+  request only. `request(action)`, `retry(action)`, `pause(seconds)`, `repair(reason)`, `sdk_request(body)`,
+  `open_batch(wire)`, `workspace(intent)`, `save_result(packet)`, `turn_facts(turn)` and `commit(plan)` use `host:call`
+  and `host:result` with untrusted results. The host accepts SDK calls only on a Copilot connection.
   One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
   An interpreter rejecting `hostModules` stops the execution. The host never replays it to switch protocols.
@@ -506,7 +506,9 @@ Copilot emits progress only until the SDK's final managed-policy check succeeds.
 delivers the joined answer once after mlld validates the message chunks; no provisional text enters the UI.
 `retry.mld` classifies provider codes for the native and callback transports.
 Only codes listed in `catalog.json` cross the live exchange, never raw error bodies. `loop.mld` references
-the failed attempt for each retry or recovery; it cannot restage a turn or run a tool. Request retries reuse
+the failed attempt for each retry or recovery; it cannot restage a turn or run a tool. The `retry` callback can
+wait or prepare a connection change but cannot send the request. Only after checking the turn, attempt serial
+and retry layer does mlld start the next iteration. Request retries reuse
 credentials, whereas stream retries reset the request count. After request exhaustion, lost
 connections can wait for the network (5, 10, 20, 40, then 60 seconds), subject to the configured wait budget.
 WebSocket streams can fall back once to HTTPS. When retries stop, mlld selects a terminal status and orders

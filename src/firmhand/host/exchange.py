@@ -1,5 +1,6 @@
 """Request-scoped mlld callbacks. Only interactive user input uses ask."""
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +16,7 @@ class Interface:
 
 HOST_MODULE = "@firmhand/driver"
 HOST_FUNCTIONS = {
-    "request": ["action"],
+    "request": ["action"], "retry": ["action"],
     "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
     "open_batch": ["wire"], "save_result": ["packet"], "turn_facts": ["turn"], "commit": ["plan"],
 }
@@ -56,6 +57,22 @@ def tool_timeout(seconds, error):
     if type(seconds) in (int, float) and 1 <= seconds <= 86400 and int(seconds) == seconds:
         return int(seconds)
     raise error("Unexpected workspace timeout from agent.mld")
+
+
+def retry_event(action, turn, error):
+    if (not isinstance(action, dict) or action.get("op") != "retry"
+            or type(action.get("turn")) not in (int, float) or action["turn"] != turn):
+        raise error("Unexpected retry from agent.mld")
+    layer = action.get("layer")
+    if layer in ("refresh", "fallback"):
+        return
+    wait, attempt, limit = (action.get(k) for k in ("wait_s", "attempt", "max_retries"))
+    bounded = type(limit) in (int, float) and 0 <= limit <= 100 and limit % 1 == 0
+    if (layer not in ("request", "stream", "connection") or type(wait) not in (int, float)
+            or not math.isfinite(wait) or wait < 0 or type(attempt) not in (int, float)
+            or attempt < 1 or attempt % 1 or not (bounded or (layer == "connection" and limit is None))):
+        raise error("Invalid retry from agent.mld")
+    return dict(layer=layer, wait_s=wait, attempt=int(attempt), max_retries=None if limit is None else int(limit))
 
 
 class HostedBatch:

@@ -17,7 +17,7 @@ import { @prepareTool } from "./tools.mld"
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
 >> Only real follow-up input needs an external ack: edits and images stay out of the chat answer.
 state external .untrusted @bridge = {
-  retry: object?, ack: object
+  ack: object
 }
 
 >> Wait for the next message without polling external state while the user is thinking.
@@ -92,9 +92,9 @@ exe @recovery(failure, serial) = [
   => { ...@stop, repairs: @repairs, notes: @recoveryNotes(@http), status: @status }
 ]
 
-exe @recover(failure, serial, exchange) = [
+exe @recover(failure, serial, repair) = [
   let @action = @recovery(@failure, @serial)
-  let @ack = @exchange(@action)
+  let @ack = @repair(@action)
   if @ack.serial != @serial => bail "Unexpected streaming recovery acknowledgement"
   if !@ack.failed && !@action.repairs.includes(@ack.repaired) => bail "Unexpected streaming repair"
   => @ack
@@ -112,8 +112,8 @@ exe @failureFacts(result) = [
 ]
 
 exe @recoverRequest(start, prior, items, turn, attempt, failure, services, harness) = [
-  if @start.connection != null [
-    let @ack = @recover(@failure, @attempt.serial, @services.request)
+  if @attempt.serial != null [
+    let @ack = @recover(@failure, @attempt.serial, @services.repair)
     if @ack.failed [ => null ]
     => { ...@prior, action: { op: "resume", serial: @attempt.serial } }
   ]
@@ -129,21 +129,23 @@ exe @recoverRequest(start, prior, items, turn, attempt, failure, services, harne
   => null
 ]
 
->> Retry only this request. A repair or credential rotation must not reset the prompt's wait budget.
-exe @request(start, cfg, harness, services, prior, balance) = [
-  let @remote = @start.connection != null
-  let @turn = (@prior.turn ?? 0) + 1
-  >> A persistent chat or slow tool can outlive the access token acquired when this process started.
-  let @canRenew = !@remote && !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
-  if @canRenew && @start.refresh_at != null [
-    let @clock = @now.parseTime()
-    if @clock.seconds >= @start.refresh_at [ => { stop: @renew(@prior) } ]
+>> Turn each transport's wire format into a planned response or a failed attempt. A serial belongs
+>> only to a private connection manager, never to a field supplied by the model or HTTP endpoint.
+exe @attempt(start, cfg, harness, services, prior, balance, turn, items) = [
+  if @start.connection != null [
+    let @receipt = @services.request(@prior.action ?? { op: "stream" })
+    if @receipt.failed [ => { stop: { status: "unaccepted" } } ]
+    if @receipt.failure != null [
+      let @serial = @receipt.serial
+      if !@serial.isNumber() || @serial < 1 || @serial % 1 != 0 => bail "Invalid attempt receipt"
+      => { failure: @failureFacts(@receipt), serial: @serial, rejected: { status: "unaccepted" } }
+    ]
+    if @receipt.turn != @turn => bail "Unexpected response turn"
+    => @received(@cfg, @receipt, @prior)
   ]
-  let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
   let @display = @cfg.interactive ? { turn: @turn } : null
   let @options = { ...@cfg, no_options: @prior.no_options, display: @display }
   let @reply = match [
-    @remote => @services.request(@prior.action ?? { op: "stream" })
     @cfg.provider == "copilot" => @copilot(@cfg, @items, @services)
     @harness != null => @apiComplete(@options, @images(@items, @start.image, true, null))
     @cfg.provider => @apiComplete(@options, @items)
@@ -153,47 +155,56 @@ exe @request(start, cfg, harness, services, prior, balance) = [
   if @reply.status == "unsupported_options" && !@prior.no_options [
     => { retry: { ...@prior, no_options: true } }
   ]
-  let @failed = @remote ? @reply.failure != null : !["completed", "incomplete"].includes(@reply.status)
-  if @reply.failed [ => { stop: { status: "unaccepted" } } ]
-  if @failed [
-    let @problem = @remote ? @failureFacts(@reply) : @reply
-    let @expired = @problem.http == 401 || @problem.status == "login_rejected"
-    if @expired && !@prior.refreshed [
-      if @canRenew [ => { stop: @renew(@prior) } ]
-      if @remote && @problem.refreshable && !@prior.retries.refreshed [
-        let @refresh = { op: "retry", serial: @reply.serial, layer: "refresh" }
-        >> A fresh connection manager supplies credentials per request. Process restarts use @renew instead.
-        let @retries = { ...@prior.retries, request: null, refreshed: true }
-        => { retry: { ...@prior, action: @refresh, retries: @retries } }
-      ]
-    ]
-    let @plan = @retryPlan(@cfg, @problem, @prior.retries ?? {}, @now.parseTime())
-    if !@plan [
-      let @fix = @recoverRequest(@start, @prior, @items, @turn, @reply, @problem, @services, @harness)
-      if @fix [ => { retry: @fix } ]
-      => { stop: @remote ? { status: "unaccepted" } : @reply }
-    ]
-    let @next = { ...@prior, retries: @plan.state }
-    if @remote [
-      let @action = { op: "retry", serial: @reply.serial, ...@plan.action }
-      => { retry: { ...@next, action: @action } }
-    ]
-    if !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
-    if @plan.event.wait_s > 0 [
-      let @wait = @waitForRetry(@plan.event.wait_s, @services)
-      if !@wait [ => { stop: @reply } ]
-    ]
-    => { retry: @next }
-  ]
-  if @remote [
-    if @reply.turn != @turn => bail "Unexpected response turn"
-    => @received(@cfg, @reply, @prior)
-  ]
+  if !["completed", "incomplete"].includes(@reply.status) [ => { failure: @reply, rejected: @reply } ]
   let @response = @responsePlan(@reply, @cfg, @prior.totals, @balance, @start.request, @prior.blanks)
   let @selection = { model: @cfg.model, effort: @cfg.effort }
   let @batch = { ...@response.batch, turn: @turn, selection: @selection }
   let @cache = @warming(@cfg, @reply._prefix, @batch, @prior.keepalive_off)
   => { ...@response, batch: @batch, items: @items, cache: @cache }
+]
+
+>> A retry timer can change transport or refresh credentials but must not invoke a provider. Only the
+>> next iteration may do that, after the host has acknowledged this exact failed attempt.
+exe @schedule(start, prior, turn, attempt, plan, services) = [
+  let @next = { ...@prior, retries: @plan.state }
+  if @start.standalone [
+    let @wait = @plan.event.wait_s
+    if @wait > 0 && !@waitForRetry(@wait, null) [ => { stop: @attempt.rejected } ]
+    => { retry: @next }
+  ]
+  let @action = { op: "retry", turn: @turn, serial: @attempt.serial, ...@plan.event, ...@plan.action }
+  let @ack = @services.retry(@action)
+  let @same = @ack.layer == @action.layer && @ack.attempt == @action.attempt
+  if @ack.turn != @turn || @ack.serial != @attempt.serial || !@same [
+    bail "Unexpected retry acknowledgement"
+  ]
+  let @resume = @attempt.serial != null ? { op: "resume", serial: @attempt.serial } : null
+  => { retry: { ...@next, action: @resume } }
+]
+
+>> Retry only this request. A repair or credential rotation must not reset the prompt's wait budget.
+exe @request(start, cfg, harness, services, prior, balance) = [
+  let @turn = (@prior.turn ?? 0) + 1
+  let @canRenew = !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
+  if @canRenew && @start.refresh_at != null [
+    let @clock = @now.parseTime()
+    if @clock.seconds >= @start.refresh_at [ => { stop: @renew(@prior) } ]
+  ]
+  let @items = @cfg.auxiliary ? [@userItem(@start.text, [])] : (@prior.items ?? @start.items)
+  let @attempted = @attempt(@start, @cfg, @harness, @services, @prior, @balance, @turn, @items)
+  let @problem = @attempted.failure
+  if !@problem [ => @attempted ]
+  let @expired = @problem.http == 401 || @problem.status == "login_rejected"
+  if @expired && @canRenew [ => { stop: @renew(@prior) } ]
+  let @rotate = @expired && @problem.refreshable && !@prior.refreshed && !@prior.retries.refreshed
+  let @plan = match [
+    @rotate => { state: { ...@prior.retries, request: null, refreshed: true }, action: { layer: "refresh" } }
+    * => @retryPlan(@cfg, @problem, @prior.retries ?? {}, @now.parseTime())
+  ]
+  if @plan [ => @schedule(@start, @prior, @turn, @attempted, @plan, @services) ]
+  let @fix = @recoverRequest(@start, @prior, @items, @turn, @attempted, @problem, @services, @harness)
+  if @fix [ => { retry: @fix } ]
+  => { stop: @attempted.rejected }
 ]
 
 >> An opening may have durably charged a response. Never retry or dispatch on an ambiguous receipt.

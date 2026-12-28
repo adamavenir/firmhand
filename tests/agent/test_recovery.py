@@ -423,6 +423,29 @@ def test_transient_retry_after_tool(launch, tmp_path, monkeypatch, failure):
     assert "Recovered." in json.dumps(fakes.transcript(directory))
 
 
+def test_console_retry_wait_requires_matching_turn(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    send = fakes.send_sse
+    service = run.Driver.host_service
+
+    def busy(handler, events):
+        if len(server.requests) == 1:
+            return fakes.send_json(handler, 503, {}, {"Retry-After": "0"})
+        return send(handler, events)
+
+    def stale(self, name, value, deadline):
+        receipt = service(self, name, value, deadline)
+        return dict(receipt, turn=0) if name == "retry" else receipt
+
+    monkeypatch.setattr(fakes, "send_sse", busy)
+    monkeypatch.setattr(run.Driver, "host_service", stale)
+    server.script = [[], [fakes.say("must not send")]]
+    assert run.main() == 1
+    assert len(server.requests) == 1
+    directory, = (tmp_path / ".firmhand/sessions").iterdir()
+    assert not fakes.meta(directory)["model_calls"]
+
+
 @pytest.mark.parametrize("case, expected", [("refresh", 3), ("budget", 1), ("cap", 2), ("quota", 1)])
 def test_transient_retry_limits(launch, tmp_path, monkeypatch, case, expected):
     server, store = launch

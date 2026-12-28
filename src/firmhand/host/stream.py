@@ -14,7 +14,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .exchange import DISPLAY, HOSTED, Exchange, HostedBatch, display_event
+from .exchange import DISPLAY, HOSTED, Exchange, HostedBatch, display_event, retry_event
 from .history import History, HistoryError, redact_results
 from .sessions import conversation, has_history, native_context, status_facts
 from .stream_history import Recorder, restore
@@ -725,7 +725,8 @@ class StreamTurn(WorkspaceTools):
 
     def retry(self, action):
         host = self.host
-        layer = action.get("layer")
+        event = retry_event(action, host.pending_turn, HistoryError)
+        layer = action["layer"]
         fallback = layer == "fallback" or action.get("fallback") is True
         if self.facts.get("kind") == "model" or (layer == "request" and not self.credentials):
             raise HistoryError("Unexpected streaming retry")
@@ -735,19 +736,15 @@ class StreamTurn(WorkspaceTools):
             if self.refreshed or self.facts.get("http") != 401 or not self.facts.get("refreshable"):
                 raise HistoryError("Unexpected credential refresh")
             self.refreshed = self.force_refresh = True
-        elif layer != "fallback":
-            wait, attempt, limit = (action.get(k) for k in ("wait_s", "attempt", "max_retries"))
-            bounded = type(limit) in (int, float) and 0 <= limit <= 100 and limit % 1 == 0
-            if (layer not in ("request", "stream", "connection") or type(wait) not in (int, float)
-                    or not math.isfinite(wait) or wait < 0 or type(attempt) not in (int, float)
-                    or attempt < 1 or attempt % 1 or not (bounded or (layer == "connection" and limit is None))):
-                raise HistoryError("Invalid streaming retry")
-            host.wait_retry(wait, self.reason, int(attempt) - 1, self.status, self.detail, layer=layer,
-                            max_retries=None if limit is None else int(limit))
+        elif event:
+            host.wait_retry(event["wait_s"], self.reason, event["attempt"] - 1, self.status, self.detail,
+                            layer=layer, max_retries=event["max_retries"])
         if fallback:
             host.fallback_http(self.detail or self.reason)
         host._check_cancel()
-        return self.attempt(reuse=layer == "request")
+        self.phase = "resume"
+        self.reuse = layer == "request"
+        return dict(turn=host.pending_turn, serial=self.serial, layer=layer, attempt=action.get("attempt"))
 
     def recover(self, action):
         host = self.host
@@ -771,6 +768,7 @@ class StreamTurn(WorkspaceTools):
             if host.apply_stream_repair(kind, error, note):
                 host.recorded_length = None
                 self.phase = "resume"
+                self.reuse = None
                 return {"serial": self.serial, "repaired": kind}
         self.failure = host.stream_failure(status, error)
         return {"serial": self.serial, "failed": True}
@@ -920,8 +918,9 @@ class StreamTurn(WorkspaceTools):
         if name == "pause" and self.phase == "stream" and type(packet) in (float, int) and 0 <= packet < 3600:
             host._sleep(packet)
             return True
-        if name == "request":
-            if not isinstance(packet, dict) or packet.get("op") not in ("stream", "retry", "recover", "resume"):
+        if name in ("request", "retry", "repair"):
+            allowed = {"request": ("stream", "resume"), "retry": ("retry",), "repair": ("recover",)}
+            if not isinstance(packet, dict) or packet.get("op") not in allowed[name]:
                 raise HistoryError("Unexpected provider request")
             return self.apply(packet)
         if name == "open_batch":
@@ -988,8 +987,9 @@ class StreamTurn(WorkspaceTools):
             if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
                 raise HistoryError("Unexpected streaming attempt")
             if op == "resume":
-                host.flush_notes()
-                return self.attempt()
+                if self.reuse is None:
+                    host.flush_notes()
+                return self.attempt(reuse=bool(self.reuse))
             return self.retry(action) if op == "retry" else self.recover(action)
         if self.phase == "accepted" and op in ("tool", "result"):
             return self.tool_exchange(action)

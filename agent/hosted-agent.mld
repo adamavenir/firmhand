@@ -1,5 +1,5 @@
 import {
-  @request, @pause, @repair, @sdk_request, @open_batch, @workspace, @save_result, @turn_facts, @commit
+  @request, @retry, @pause, @repair, @sdk_request, @open_batch, @workspace, @save_result, @turn_facts, @commit
 } from @firmhand/driver
 import { @resultItem } from "./transcript.mld"
 import { @drive } from "./loop.mld"
@@ -21,7 +21,8 @@ exe @save(packet) = [
 ]
 
 const @services = {
-  request: @request, pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace,
+  request: @request, retry: @retry, pause: @pause, repair: @repair, sdk_request: @sdk_request,
+  workspace: @workspace,
   open_batch: @begin, save_result: @save, turn_facts: @turn_facts, commit: @commit
 }
 const @result = @drive(@input.sdk, null, @services)

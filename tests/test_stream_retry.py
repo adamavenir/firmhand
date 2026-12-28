@@ -73,7 +73,7 @@ def test_stale_response_after_retry_stops_before_billing_and_dispatch(client, mo
 
     def stale(self, action):
         receipt = apply(self, action)
-        if action["op"] == "retry":
+        if action["op"] == "resume":
             receipt["turn"] -= 1
         return receipt
 
@@ -84,7 +84,7 @@ def test_stale_response_after_retry_stops_before_billing_and_dispatch(client, mo
     with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
         client.run_turn()
     assert len(client.sends) == 2 and client.meta["turn"] == client.meta["model_calls"] == 0
-    assert [a["op"] for a, _ in client.actions] == ["stream", "retry"]
+    assert [a["op"] for a, _ in client.actions] == ["stream", "retry", "resume"]
 
 
 @pytest.mark.parametrize("op", ["accept", "empty", "refused"])
@@ -395,6 +395,22 @@ def test_retry_cancel_never_sends_again(client):
     with pytest.raises(agent.Cancelled):
         client.run_turn()
     assert len(client.sends) == 1
+
+
+@pytest.mark.parametrize("field", ["turn", "layer", "serial", "attempt"])
+def test_retry_acknowledgement_precedes_next_request(client, monkeypatch, field):
+    apply = stream.StreamTurn.apply
+
+    def stale(self, action):
+        receipt = apply(self, action)
+        return dict(receipt, **{field: None}) if action["op"] == "retry" else receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", stale)
+    client.script = [providers.HTTPStatusError(503, "busy", 0.25), "must not send"]
+    with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
+        client.run_turn()
+    assert client.waits == [0.25] and len(client.sends) == 1
+    assert not client.meta["model_calls"]
 
 
 def test_mismatched_attempt_cannot_retry(client, monkeypatch):

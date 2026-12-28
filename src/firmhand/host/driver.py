@@ -22,7 +22,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
-from .exchange import HOSTED, INCOMPATIBLE, Exchange, HostedBatch, display_event, expected_ask
+from .exchange import HOSTED, INCOMPATIBLE, Exchange, HostedBatch, display_event, expected_ask, retry_event
 from .history import History, HistoryError
 from .sessions import SESSION_ID, conversation, has_history, native_context, pending_prefix, resume, status_facts
 from .transfer import base_tag
@@ -526,6 +526,20 @@ class Driver(WorkspaceTools):
                 self.apply_window({"model": self.host.cfg["model"], "limit": limit})
             return response
         if self.auxiliary is None:
+            if name == "retry":
+                turn = self.host.meta["turn"] + 1
+                event = retry_event(value, turn, Stop)
+                if not event or value.get("serial") is not None or event["wait_s"] >= 3600:
+                    raise Stop("Unexpected retry from agent.mld")
+                reason = value.get("reason")
+                if reason not in ("network error", "rate limit", "temporary provider failure"):
+                    raise Stop("Invalid retry reason from agent.mld")
+                event.update(reason=reason, status=value.get("status"))
+                self.host.observe("retry", **event)
+                if not self.tui:
+                    self.host.log(f"{event['reason']}; retrying in {event['wait_s']:.2g}s")
+                time.sleep(min(event["wait_s"], max(0, deadline - time.monotonic())))
+                return dict(turn=turn, layer=event["layer"], attempt=event["attempt"], serial=None)
             if name == "repair" and isinstance(value, dict):
                 return self.repair(value)
             if name == "pause" and type(value) in (float, int) and 0 <= value < 3600:
@@ -600,23 +614,13 @@ class Driver(WorkspaceTools):
 
         def write(change):
             waiting = pending is not None
-            path, value = change["path"], change["value"]
-            if path == "display" and self.auxiliary is None and not self.diagnostic:
+            if change["path"] == "display" and self.auxiliary is None and not self.diagnostic:
                 turn, event, data = display_event(change)
                 # State writes may trail synchronous open_batch and commit callbacks.
                 if type(turn) is not int or turn > self.host.meta["turn"] + 1:
                     raise Stop("Unexpected display turn from agent.mld")
                 if turn > self.host.meta["turn"] and callbacks.active is None and not waiting:
                     self.host.observe("stream", event=event, data=data)
-                return
-            if waiting:
-                raise Stop("Unexpected state write from agent.mld")
-            if self.auxiliary is not None:
-                raise Stop("Unexpected state write in one-shot request")
-            if path == "retry" and callbacks.active is None:
-                self.host.observe("retry", **value)
-                if not self.tui:
-                    self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
                 return
             raise Stop("Unexpected state write from agent.mld")
 
