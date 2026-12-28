@@ -94,29 +94,29 @@ exe @recover(failure, serial, exchange) = [
   => @ack
 ]
 
-exe @requestStream(cfg, exchange) = [
-  let @reply = loop(endless) [
-    let @prior = @input ?? { state: {}, action: { op: "stream" } }
-    let @result = @exchange(@prior.action)
-    if !@result.failure => done @result
-    let @facts = @result.failure
-    let @category = @providerCode(@facts.code)
-    let @failure = {
-      ...@facts, permanent: @category.permanent, capacity: @category.capacity, rate: @category.status == "rate_limit",
-      usage: @facts.usage || @category.status == "usage_limit",
-      overflow: @facts.overflow || @category.status == "context_full"
-    }
-    let @plan = @streamRetry(@cfg, @failure, @prior.state)
-    if @plan [
-      let @next = { op: "retry", serial: @result.serial, ...@plan.action }
-      continue { state: @plan.state, action: @next }
-    ]
-    let @ack = @recover(@failure, @result.serial, @exchange)
-    if @ack.failed => done @ack
-    >> The repaired request still belongs to this turn, including its retry and refresh budgets.
-    continue { state: @prior.state, action: { op: "resume", serial: @result.serial } }
+>> The shared turn loop carries a pending action across attempts, but drops it on every committed reply.
+exe @streamAttempt(cfg, exchange, prior) = [
+  let @action = @prior.stream.action ?? { op: "stream" }
+  let @result = @exchange(@action)
+  if !@result.failure [ => @result ]
+  let @facts = @result.failure
+  let @category = @providerCode(@facts.code)
+  let @failure = {
+    ...@facts, permanent: @category.permanent, capacity: @category.capacity, rate: @category.status == "rate_limit",
+    usage: @facts.usage || @category.status == "usage_limit",
+    overflow: @facts.overflow || @category.status == "context_full"
+  }
+  let @budget = @prior.stream.state ?? {}
+  let @plan = @streamRetry(@cfg, @failure, @budget)
+  if @plan [
+    let @next = { op: "retry", serial: @result.serial, ...@plan.action }
+    => { retry: { ...@prior, stream: { state: @plan.state, action: @next } } }
   ]
-  => @reply
+  let @ack = @recover(@failure, @result.serial, @exchange)
+  if @ack.failed [ => @ack ]
+  >> The repaired request still belongs to this turn, including its retry and refresh budgets.
+  let @resume = { op: "resume", serial: @result.serial }
+  => { retry: { ...@prior, stream: { state: @budget, action: @resume } } }
 ]
 
-export { @requestStream }
+export { @streamAttempt }

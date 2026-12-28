@@ -261,7 +261,8 @@ def test_checkpoint_requires_one_commit_after_last_tool(launch, tmp_path, monkey
     elif fault == "duplicate":
         source = source.replace(commit, commit + "\n    let @again = @services.commit(@checkpointPlan)")
     else:
-        source = source.replace(commit, 'done { status: "done", answer: "Not saved" }')
+        source = source.replace(commit, 'let @saved = { turn: @turn, append: [] }')
+        source = source.replace('let @route = @checkpointPlan.route', 'let @route = "stop"')
     assert source != script.read_text(), "fault was not injected"
     script.write_text(source)
     assert run.main() == 1

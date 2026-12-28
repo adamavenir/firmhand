@@ -441,7 +441,7 @@ against Python reference behavior using loopback fake providers and a mocked Cop
 
 ### Streaming clients
 
-Web, desktop and ACP run `stream-loop.mld` through `host.stream.StreamingClient`. The client keeps its original
+Web, desktop and ACP enter `loop.mld` through `host.stream.StreamingClient`. The client keeps its original
 editable, provider-shaped history and branch/rewind format, not a terminal tape. The live interpreter is required
 for these clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local
 tests the workspace runner can be a fake, but the loop itself needs the real interpreter.
@@ -464,8 +464,9 @@ Switching models on the same account or refreshing a subscription token needs no
 
 With host modules, `hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
 are untrusted. Older builds use `stream.mld` with state and a fixed receipt question for the same operations.
-After accepting a response, `stream-loop.mld` uses the same `dispatch.mld` batch loop as terminal and standalone.
-The streaming adapter maps each workspace slot to a `tool` operation and each save to a `result` operation.
+`loop.mld` runs the same request, open, dispatch and commit sequence for all clients. Only a committed response
+advances the turn count. A retry carries the current request budget, never the previous turn’s action.
+`stream-adapter.mld` maps each workspace slot to a `tool` operation and each save to a `result` operation.
 Only validated arguments or an error cross the first boundary; only the formatted item crosses the second.
 Both acknowledgements must match the turn, position and provider call ID before another script can start or
 the checkpoint can be committed. The last result (or accept for a reply
@@ -481,8 +482,7 @@ A late refusal cannot retract displayed deltas, but discards the response before
 response cap applies. Older interpreters, WebSocket steering, Vertex and non-streaming HTTP requests keep their
 previous transports. Copilot emits progress only until the SDK's final managed-policy check succeeds. The host
 delivers the joined answer once after mlld validates the message chunks; no provisional text enters the UI.
-Both loops share the completion/blank-response planner, tool validation and timeout selection, status formatting,
-context construction, retry pacing and route decision. `retry.mld` classifies provider codes for both loops.
+`retry.mld` classifies provider codes for the native and callback transports.
 Only codes listed in `catalog.json` cross the live exchange, never raw error bodies. `stream-retry.mld` references
 the failed attempt for each retry or recovery; it cannot restage a turn or run a tool. Request retries reuse
 credentials, whereas stream retries reset the request count. After request exhaustion, lost

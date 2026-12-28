@@ -1,4 +1,5 @@
-import { @streamTurn, @streamWorkspace, @streamSave } from "./stream-loop.mld"
+import { @streamTurn } from "./loop.mld"
+import { @streamWorkspace, @streamSave } from "./stream-adapter.mld"
 
 state external .untrusted @bridge = { action: object?, receipt: object? }
 

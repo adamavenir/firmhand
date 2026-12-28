@@ -42,6 +42,19 @@ def client(tmp_path, monkeypatch):
     return host
 
 
+def test_committed_replies_reset_retry_state_but_not_prompt_limit(client):
+    client.cfg.update(max_turns=3, request_max_retries=1, stream_max_retries=0)
+    busy = providers.HTTPStatusError(503, "try later", 0.01)
+    empty = {"status": "completed", "output": []}
+    tool = {"status": "completed", "output": [fakes.call("unknown", 1)]}
+    client.script = [busy, empty, busy, tool, busy, empty, "must not send"]
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert client.script == ["must not send"] and client.meta["model_calls"] == 3
+    assert [a["attempt"] for a, _ in client.actions if a["op"] == "retry"] == [1, 1, 1]
+    assert [a["count"] for a, _ in client.actions if a["op"] == "empty"] == [1, 1]
+    assert [a["turn"] for a, _ in client.actions if a["op"] == "commit"] == [2]
+
+
 def test_request_retries_reset_after_stream_failure_without_spending_turns(client):
     client.cfg.update(max_turns=1, request_max_retries=1, stream_max_retries=1)
     busy = providers.HTTPStatusError(503, "local diagnostic", 0.25)

@@ -1,5 +1,6 @@
 import { @exchange } from @firmhand/stream
-import { @streamTurn, @streamWorkspace, @streamSave } from "./stream-loop.mld"
+import { @streamTurn } from "./loop.mld"
+import { @streamWorkspace, @streamSave } from "./stream-adapter.mld"
 
 exe @workspace(intent) = @streamWorkspace(@exchange, @intent)
 const @provider = @input.sdk.provider

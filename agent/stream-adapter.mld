@@ -1,0 +1,80 @@
+import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
+import { @streamAttempt } from "./stream-retry.mld"
+import { @account } from "./usage.mld"
+import { @completion } from "./response.mld"
+import { @statusLine, @resultItem } from "./transcript.mld"
+
+>> Stream callbacks use zero-based positions and provider IDs, not one-based tape slots.
+exe @toolExchange(exchange, slot, id, action) = [
+  let @index = @slot.number - 1
+  let @ack = @exchange({ ...@action, turn: @slot.turn, index: @index, id: @id })
+  if @ack.ok != true || @ack.turn != @slot.turn || @ack.index != @index || @ack.id != @id [
+    bail "Unexpected streamed tool result"
+  ]
+  => @ack
+]
+
+exe @streamWorkspace(exchange, intent) = [
+  >> Accept already opened the batch. Streaming clients cancel at the host rather than steering via the gate.
+  if @intent.number == 0 [ => @intent ]
+  let @args = { args: @intent.args, timeout: @intent.timeout }
+  let @instruction = @intent.error != null ? { error: @intent.error } : @args
+  let @ran = @toolExchange(@exchange, @intent, @intent.call_id, { op: "tool", ...@instruction })
+  => @ran.facts
+]
+
+exe @streamSave(exchange, packet, provider) = [
+  let @item = @packet.plan.item
+  let @row = @resultItem(@provider, @item.call_id, @item.output)
+  let @saved = @toolExchange(@exchange, @packet, @item.call_id, { op: "result", item: @row })
+  => { turn: @saved.turn, number: @packet.number, status: @saved.status }
+]
+
+>> Only disposition, calls and billing measurements leave the private provider interpreter.
+exe @streamRequest(cfg, services, prior) = [
+  let @reply = @streamAttempt(@cfg, @services.exchange, @prior)
+  if @reply.retry [ => @reply ]
+  if @reply.failed [ => { stop: { status: "unaccepted" } } ]
+  >> A cache refresh can charge the session between checkpoints.
+  let @facts = @reply.billing
+  let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
+  let @kind = @reply.refused ? "refused" : @reply.disposition
+  let @calls = @reply.incomplete ? @reply.calls.map({ ...@item, invalid: true }) : (@reply.calls ?? [])
+  let @plan = @completion(@kind, @prior.blanks)
+  let @batch = { ...@bill, turn: @reply.turn, disposition: @kind, pending: @calls.length > 0, more: @plan.more }
+  => { batch: @batch, calls: @calls, blanks: @plan.blanks }
+]
+
+exe @streamOpen(cfg, batch, blanks, exchange) = [
+  let @eligible = @cfg.provider == "anthropic" && @batch.pending
+  let @cache = @eligible ? @cachePlan(@cfg, @batch.usage.tokens, @batch.balance.cost_usd) : null
+  let @charge = {
+    "cache"?: @refreshAllowed(@cache, @batch.balance.cost_usd, 0) ? @cache : null,
+    turn: @batch.turn, totals: @batch.usage.totals, balance: @batch.balance,
+    cost: @batch.journal.cost_usd, latency: @batch.journal.latency_s
+  }
+  if @batch.disposition == "refused" [
+    @exchange({ op: "refused", ...@charge })
+    => { stop: { status: "failed" } }
+  ]
+  if @batch.disposition == "empty" [
+    let @ack = @exchange({ op: "empty", ...@charge, count: @blanks, retry: @batch.more })
+    if !@ack.ok || !@batch.more [ => { stop: { status: "failed" } } ]
+    => @ack
+  ]
+  let @accepted = @exchange({ op: "accept", ...@charge })
+  if !@accepted.ok => bail "Missing stream acknowledgement"
+  => @accepted
+]
+
+>> The last result (or accept for a text-only reply) returns post-edit status facts, not the transcript.
+exe @streamCommit(batch, opened, results, exchange) = [
+  if @batch.disposition == "empty" [ => {} ]
+  let @status = @batch.pending ? @results.receipt.status : @opened.status
+  if !@status.turn || @status.turn != @batch.turn => bail "Missing stream checkpoint facts"
+  let @saved = @exchange({ op: "commit", turn: @status.turn, line: @statusLine(@status) })
+  if !@saved.ok || @saved.turn != @status.turn => bail "Unexpected stream checkpoint acknowledgement"
+  => { cost: @saved.cost }
+]
+
+export { @streamWorkspace, @streamSave, @streamRequest, @streamOpen, @streamCommit }
