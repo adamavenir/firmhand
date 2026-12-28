@@ -75,7 +75,8 @@ class Recorder:
             self.history.open()
 
     def revise(self):
-        self.output = self.calls = self.prompts = []
+        self.output = self.calls = self.prompts = self.tail = []
+        self.status = None
         self.start = len(self.host.items)
         self.usage = dict(tokens={}, cost=0)
         self.counters = ["model_calls", "input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens",
@@ -90,7 +91,9 @@ class Recorder:
         self.usage = dict(tokens=turn.tokens, cost=action["cost"])
         self.counters = list(action["totals"])
         self.start = len(host.items)
-        self.prompts = [host.items[i - len(host.prompt_tail)] for i, prompt in enumerate(host.prompt_tail) if prompt]
+        self.tail = list(host.prompt_tail)
+        self.prompts = host.items[self.start - len(self.tail):]
+        self.status = turn.response.get("status")
         if action["checkpoint"] in ("batch_append", "batch_replace"):
             self.save(action["checkpoint"])
             host.save_meta()
@@ -103,20 +106,15 @@ class Recorder:
         counters = self.counters + ["cache_keepalives", "cache_keepalive_cost_usd"]
         totals = {k: meta[k] for k in counters if k in meta}
         batch = dict(turn=meta["turn"], usage=dict(self.usage, totals=totals), calls=self.calls, selection=selection)
-        # Ordinary turns are deltas. Snapshot only at adoption, conversion or when an edit invalidated the prefix.
-        output = [] if closing else self.output
-        prompts = [] if closing else self.prompts
-        end = self.start + len(self.output) + len(self.calls)
-        snapshot = None
-        notes = [] if pending else host.items[end:]
-        if mode in ("replace", "batch_replace"):
-            snapshot = host.items + output if pending else host.items
-            notes = []
+        # Keep append traffic proportional to the new rows. No previous history or fallback enters the live loop.
+        rows = host.items if mode in ("replace", "batch_replace") else host.items[self.start:]
+        window = dict(rows=host.redact(rows), status=self.status, outputSize=len(self.output),
+                      output=[] if closing else self.output,
+                      prompts=[] if closing else self.prompts, tail=[] if closing else self.tail)
         fallback = host.rollback if host.edited_pending else None
         digest = None if pending or interrupted else host.transcript_sha
-        records = self.history.pure("session-view.mld", "streamRecords", provider=host.provider.name, batch=batch,
-                                    prompts=prompts, output=output, notes=notes, account=self.account, pending=pending,
-                                    snapshot=host.redact(snapshot) if snapshot is not None else None,
+        records = self.history.pure("session-view.mld", "viewCheckpoint", provider=host.provider.name, batch=batch,
+                                    mode=mode, window=window, account=self.account,
                                     rollback=host.redact(fallback) if fallback is not None else None,
                                     hidden=sorted(host.withheld), digest=digest)
         kind = "firmhand.batch" if pending else "firmhand.context"

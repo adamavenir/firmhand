@@ -39,26 +39,29 @@ def test_stream_console_resume(shared_session, capsys):
 def test_signed_tool_batch(launch, tmp_path, monkeypatch, provider):
     if provider == "openai-chat":
         extra = {"extra_content": {"google": {"thought_signature": "kept-signature"}}}
-        first = dict(tool_calls=[("mlld", dict(source="show 1"), extra)])
+        first = dict(tool_calls=[("mlld", dict(source="show 1"), extra), ("mlld", dict(source="show 2"), {})])
         service = api.FakeChat([first, dict(content="second"), dict(content="third"), dict(content="fourth")])
     else:
-        blocks = [api.thinking("thought", "kept-signature"), api.tool_use("mlld", 1, source="show 1")]
+        blocks = [api.thinking("thought", "kept-signature"), api.tool_use("mlld", 1, source="show 1"),
+                  api.tool_use("mlld", 2, source="show 2")]
         service = api.FakeAnthropic([blocks, [api.text("second")], [api.text("third")], [api.text("fourth")]])
     with contextlib.closing(service) as server:
         configure_api(tmp_path, monkeypatch, provider, server.url, model="local")
         folder = session.create(Path.cwd(), interactive=True)
         with contextlib.closing(stream.StreamingClient(folder)) as web:
             web.start()
-            web.execute_script = lambda *a, **kw: "tool reply"
+            web.execute_script = lambda args, *a, **kw: "tool reply: " + args["source"]
             assert web.submit("hello") == ("replied", "second")
         items = replay_screen(folder)["items"]
-        assert [i["output"] for i in items if i.get("type") == "function_call_output"] == ["tool reply"]
+        assert [i["output"] for i in items if i.get("type") == "function_call_output"] == [
+            "tool reply: show 1", "tool reply: show 2"]
         assert driver.main(["--resume", folder.name, "-p", "continue"]) == 0
         with contextlib.closing(stream.StreamingClient(folder)) as web:
             web.start()
             assert web.submit("again") == ("replied", "fourth")
         for req in server.requests[1:]:
-            assert str(req["messages"]).count("tool reply") == 1
+            assert str(req["messages"]).count("tool reply: show 1") == 1
+            assert str(req["messages"]).count("tool reply: show 2") == 1
             assert str(req["messages"]).count("kept-signature") == 1
         assert "third" in str(server.requests[-1]["messages"])
 
