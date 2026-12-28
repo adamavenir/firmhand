@@ -1,0 +1,34 @@
+>> Read-only probes. Return a stable comparison key and a short, non-instructional display value.
+exe @prInfo(url) = cmd { gh pr view "$url" --json state,headRefOid,reviewDecision,statusCheckRollup }
+exe @issueInfo(url) = cmd { gh issue view "$url" --json state,updatedAt }
+exe @latest(thread) = cmd { fray get "$thread" --last 1 --json }
+
+exe @prReading(pr) = [
+  if !@pr.headRefOid || !@pr.state => bail "No PR status"
+  let @checks = for @c in @pr.statusCheckRollup => @c.conclusion || @c.state || @c.status || "UNKNOWN"
+  let @review = @pr.reviewDecision || "no decision"
+  let @rollup = @checks.sort().join(",")
+  let @counts = for @kind in @checks.sort().unique() [
+    let @count = @checks.filter(@item == @kind).length
+    => `${@count} ${@kind}`
+  ]
+  let @brief = @counts.join(", ") || "no checks"
+  => {
+    revision: `${@pr.headRefOid}:${@pr.state}:${@review}:${@rollup}`,
+    summary: `${@pr.state} · ${@review} · ${@brief.slice(0, 150)}`
+  }
+]
+exe @watchPR(url) = @prReading(@prInfo(@url))
+exe @watchIssue(url) = [
+  let @issue = @issueInfo(@url)
+  if !@issue.updatedAt || !@issue.state => bail "No issue status"
+  => {revision: `${@issue.state}:${@issue.updatedAt}`, summary: `${@issue.state} · updated ${@issue.updatedAt}`}
+]
+exe @threadReading(rows) = [
+  if !@rows.isArray() => bail "No thread data"
+  let @revision = @rows.length == 0 ? "empty" : @rows[0].msg_id
+  if !@revision => bail "No message ID"
+  => {revision: @revision, summary: `Latest message: ${@revision}`}
+]
+exe @watchThread(thread) = @threadReading(@latest(@thread))
+export { @watchPR, @watchIssue, @watchThread, @prReading, @threadReading }

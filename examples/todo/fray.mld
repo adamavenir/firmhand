@@ -1,0 +1,3 @@
+args (target: string)
+import { @watchThread } from "./probes.mld"
+show @watchThread(@target)

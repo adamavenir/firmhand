@@ -449,6 +449,9 @@ class LogConsole:
 
     def __init__(self, console: Any, log: ScreenLog) -> None:
         self.console, self.log = console, log
+        # Rich otherwise reads the new PTY width before LogControl can compare it with the
+        # width used to draw the saved rows. Only reflow should change the rendering width.
+        self.console.width = console.width
         self.blocks: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
         self.starts: list[int] = []
         self.lock = threading.RLock()

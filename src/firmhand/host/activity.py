@@ -41,7 +41,7 @@ def parse(text):
 
 
 def observe(table, root, parent):
-    """Return sorted (is_agent, name) pairs, one per job rather than one per process."""
+    """Return sorted (is_agent, name, pid) triples, one per job rather than one per process."""
     # A recycled pid would belong to someone else.
     if table.get(root, (None,))[0] != parent:
         return []
@@ -63,29 +63,33 @@ def observe(table, root, parent):
         below = [job for child in children.get(pid, ()) for job in jobs.get(child, ())]
         if pid == root:
             return sorted(below)
-        if name == "firmhand" and any(agent for agent, _ in below):
+        if name == "firmhand" and any(agent for agent, _, _ in below):
             # A converse wrapper is not an additional participant. No argv inspection needed.
             jobs[pid] = [job for job in below if job[0]]
         elif name in AGENTS:
-            jobs[pid] = [(True, name)]
-        elif any(agent for agent, _ in below) or name in SHELLS or (below and RUNTIMES.fullmatch(name)):
+            jobs[pid] = [(True, name, pid)]
+        elif any(agent for agent, _, _ in below) or name in SHELLS or (below and RUNTIMES.fullmatch(name)):
             jobs[pid] = below
         else:
-            jobs[pid] = [(False, name)]
+            jobs[pid] = [(False, name, pid)]
     return []
+
+
+def names_text(names):
+    shown = sorted(names.items(), key=lambda row: (-row[1], row[0]))
+    text = ", ".join(name + (f" ×{n}" if n > 1 else "") for name, n in shown[:3])
+    if len(shown) > 3:
+        text += f", +{sum(n for _, n in shown[3:])} more"
+    return text
 
 
 def label(jobs):
     parts = []
     for kind, singular, plural in ((True, "agent", "agents"), (False, "process", "processes")):
-        names = Counter(name for agent, name in jobs if agent is kind)
+        names = Counter(name for agent, name, _ in jobs if agent is kind)
         if names:
             total = sum(names.values())
-            shown = sorted(names.items(), key=lambda row: (-row[1], row[0]))
-            text = ", ".join(name + (f" ×{n}" if n > 1 else "") for name, n in shown[:3])
-            if len(shown) > 3:
-                text += f", +{sum(n for _, n in shown[3:])} more"
-            parts.append(f"{total} {singular if total == 1 else plural}: {text}")
+            parts.append(f"{total} {singular if total == 1 else plural}: {names_text(names)}")
     return " · ".join(parts)
 
 
@@ -96,22 +100,59 @@ def snapshot():
     return parse(result.stdout.decode("utf-8", "replace"))
 
 
+class ScriptAgents:
+    """Display only. Count the peak seen per name, not the number of polls or inferred calls."""
+
+    def __init__(self, call_id):
+        self.call_id = call_id
+        self.peak = Counter()
+        self.badge = ""
+
+    def sample(self, running):
+        self.peak |= Counter(name for _, name in running)
+        if self.peak:
+            noun = "agent" if sum(self.peak.values()) == 1 else "agents"
+            self.badge = f"[{noun}: {names_text(self.peak)}] "
+
+
 class Monitor:
     def __init__(self, closed, changed):
         self.closed, self.changed = closed, changed
         self.pid = lambda: None
         self.text = ""
+        self.lock = threading.Lock()
+        self.running = self.inherited = frozenset()
+        self.current = None
+
+    def begin(self, call_id):
+        with self.lock:
+            self.inherited = self.running
+            self.current = ScriptAgents(call_id)
+            return self.current
+
+    def end(self, call_id=None):
+        with self.lock:
+            if self.current and (call_id is None or self.current.call_id == call_id):
+                self.current = None
 
     def start(self):
         if sys.platform.startswith(("darwin", "linux")) and os.path.exists(PS):
             threading.Thread(target=self._run, name="activity", daemon=True).start()
 
     def poll(self):
+        # Sampling can outlast a script. Never attach that result to the next dispatch.
+        with self.lock:
+            script = self.current
         text = ""
         try:
             pid = self.pid()
             if pid:
-                text = label(observe(snapshot(), pid, os.getpid()))
+                jobs = observe(snapshot(), pid, os.getpid())
+                text = label(jobs)
+                with self.lock:
+                    self.running = {(child, name) for agent, name, child in jobs if agent}
+                    if script and script is self.current:
+                        script.sample(self.running - self.inherited)
         except (OSError, subprocess.SubprocessError):
             pass  # An old observation must not stand in for a failed one.
         if text != self.text:

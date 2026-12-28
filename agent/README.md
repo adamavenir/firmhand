@@ -46,6 +46,23 @@ arguments or environments, and is neither saved nor sent to the model. Short-liv
 and an agent started through a generic runtime can appear under that runtime's name. A name leaving the line only means
 it was not seen in the last sample, not that it succeeded.
 
+The active script and its completed row keep a badge such as `[agents: claude ×2, codex]` for agents first seen
+while it ran. Counts are the peak observed per name, not a total of calls. The badge is local to this terminal;
+it is not added to the tool result, sent to the model or reconstructed on resume.
+
+`/goal TASK` starts automatic **paid turns with no goal-specific turn limit** in this terminal.
+If busy, it waits for the current reply without interrupting scripts. Each step is a visible, recorded
+user message. Existing provider and session limits still apply. Only start work you want continued without
+another Enter. A progress report, even without scripts, does not end a goal.
+
+`/goal` shows the objective and number of goal messages sent. Steer with ordinary messages, including a request
+to stop. The agent signals completion, a blocker or a stop request with `GOAL DONE`, `GOAL BLOCKED` or
+`GOAL STOPPED` on the last line of its reply. These are self-reports, not verification.
+
+`/goal stop` cancels future messages directly without waiting for a reply. Esc interrupts the current turn too.
+A new message before the first goal submission replaces the queued goal. Shell input, interruption and failure
+end automatic follow-ups. Resume and fork never restart goals. No new permissions or separate model session.
+
 These TUI commands are local. They never add a prompt or steer a running batch:
 
 - `/quit` (or `/exit`) closes the terminal client. `/resume` opens `/sessions`.
@@ -84,6 +101,16 @@ The next prompt starts a fresh driver with the same session, working messages, t
 No model request is made by a picker. Model or account changes omit earlier private reasoning and signatures from
 working context, not from the original tape. Effort-only changes retain that context. Local commands cannot steer
 an active batch and do not write global defaults.
+
+In the lab, these local commands also work while the agent is busy:
+
+- `/btw QUESTION` starts a separate paid, tool-free answer on the same account. It sees recent user and assistant
+  text from the accepted checkpoint (about 32,000 characters), not unsent edits, images, reasoning or tool results.
+  The side question and answer stay out of the main conversation. `/btw cancel` stops just the aside.
+  Wait for a checkpoint after switching accounts.
+
+- `/todo` shows the local workspace worklist; `/todo help` lists commands. See the
+  [worklist and status probes](../examples/todo/README.md) for multiple shared trackers and explicit watches.
 
 Between prompts, use these local commands to change conversations:
 
@@ -429,6 +456,12 @@ fallback for same-account recovery. Transferring a session never sends that hidd
 Image validation failures can replace image parts with rejection markers in working context. Original snapshot
 references remain on tape. Repairs retry only a changed request and keep raw
 provider errors out of the session. A successful retry checkpoints the repaired context.
+
+After checking for login and context repairs, the hosted ChatGPT client can retry an unclassified HTTP 400
+once if it carries no explicit error code or type. It uses the existing request count and wait budget, honors
+`Retry-After`, and retries only the pending request, not a completed tool. A second rejection stops. The host
+records `provider_retry` in the local journal with the fixed reason, status, layer, attempt and wait, not the
+provider's raw error text (which may quote private input).
 
 Transient network and 5xx failures allow `request_max_retries` (default 4); HTTP 408/409, temporary rate limits
 and explicit transient stream errors allow `stream_max_retries` (default 5). These counters apply to one model

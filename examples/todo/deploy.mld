@@ -1,0 +1,8 @@
+args (target: string)
+const @status = <@target> | @parse
+if !@status.revision || !@status.state => bail "Missing deployment revision or state"
+const @reading = {
+  revision: `${@status.revision}:${@status.state}`,
+  summary: `Deploy ${@status.revision} · ${@status.state}`
+}
+show @reading

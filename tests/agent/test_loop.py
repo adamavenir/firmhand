@@ -431,3 +431,51 @@ def test_pre_dispatch_failure_is_not_recorded_as_success(launch, tmp_path, monke
     failed, = [e for e in history_events(directory) if e["type"] == "tool_failed"]
     assert reason in failed["payload"]["error"]
     assert any(i.get("output") == failed["payload"]["error"] for i in server.requests[1]["input"])
+
+
+@pytest.mark.parametrize("duration", [1900, 3700])
+def test_long_running_tools_do_not_consume_model_wait_time(launch, monkeypatch, capsys, duration):
+    server, _ = launch
+    clock = Mock(wraps=run.time)
+    clock.monotonic.return_value = 1.0
+    monkeypatch.setattr(run, "time", clock)
+    executed = []
+
+    def tool(self, args, number):
+        executed.append(self.tool_id)
+        clock.monotonic.return_value += duration
+        return f"result {number}"
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    server.script = [[fakes.call("mlld", i, source=f"show {i}")] for i in (1, 2)] + [[fakes.say("Finished.")]]
+    assert run.main() == 0
+    assert capsys.readouterr().out.strip() == "Finished."
+    assert executed == ["call_mlld_1", "call_mlld_2"]
+    assert len(server.requests) == 3
+    outputs = [item["call_id"] for item in server.requests[-1]["input"] if item["type"] == "function_call_output"]
+    assert outputs == ["call_mlld_1", "call_mlld_2"]
+
+def test_live_wait_expires_on_silence_but_not_response_progress(monkeypatch):
+    clock = Mock(wraps=run.time)
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(run, "time", clock)
+    monkeypatch.setattr(run, "supports_host_modules", lambda live: True)
+    driver = Mock(cancelled=None, auxiliary=None)
+    driver.settings_inputs.return_value = {}
+    driver.host.meta = dict(cost_usd=0, cost_known=True, model_latency_s=0)
+    live = Mock(cwd=".")
+
+    def wait(timeout, receive, tick):
+        clock.monotonic.return_value = 3500
+        receive({"type": "state:write", "write": {"path": "progress", "value": {"phase": "thinking", "chars": 10}}})
+        clock.monotonic.return_value = 3700
+        tick(None, None)
+        clock.monotonic.return_value = 7200
+        tick(None, None)
+        pytest.fail("silence did not stop the driver")
+
+    live.request.return_value.wait.side_effect = wait
+    with pytest.raises(run.Stop, match="Timed out waiting for the model"):
+        run.Driver.drive(driver, live, None)
+    assert clock.monotonic.return_value == 7200
+    live.request.assert_called_once()

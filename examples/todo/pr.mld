@@ -1,0 +1,3 @@
+args (target: string)
+import { @watchPR } from "./probes.mld"
+show @watchPR(@target)

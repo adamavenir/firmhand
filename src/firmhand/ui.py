@@ -655,7 +655,7 @@ class Renderer:
                 + self.c.get_style("dim").render(words, color_system=system))
 
     def activity(self, turn_t0: float, stopping: bool, queued: list[str], *,
-                 result: tuple[str, str] | None = None) -> tui.Fragments:
+                 result: tuple[str, str] | None = None, script_title: str | None = None) -> tui.Fragments:
         """While the model works: a dot that breathes in the accent; what the model is doing (the reasoning
         step by its title, writing, running a command) with a band of light running along it; how long the turn
         has taken, how much has streamed and the key that stops it (here, since a narrow footer has no room for
@@ -680,7 +680,7 @@ class Renderer:
         tool = r.tool
         if tool and tool[0] == "mlld":
             first = (str(tool[1].get("source", "")).strip().splitlines() or [""])[0]
-            result = first, tui.duration(now - r.phase_t0)
+            result = script_title or first, tui.duration(now - r.phase_t0)
         if result:
             first, elapsed = result
             clock = " · " + elapsed

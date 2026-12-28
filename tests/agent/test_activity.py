@@ -59,7 +59,7 @@ def test_names_are_safe_and_bounded(comm, name):
 
 
 def test_label_is_bounded():
-    assert activity.label([(False, name) for name in "abcde"]) == "5 processes: a, b, c, +2 more"
+    assert activity.label([(False, name, i) for i, name in enumerate("abcde")]) == "5 processes: a, b, c, +2 more"
 
 
 def test_poll_clears_after_failure_and_does_not_sample_without_a_workspace(monkeypatch):
@@ -143,3 +143,77 @@ def test_workspace_descendant_is_visible_until_it_exits():
             child.wait(timeout=3)
     monitor.poll()
     assert not monitor.text
+
+
+def test_agent_badge_follows_the_script_not_a_lingering_process(monkeypatch):
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host import terminal
+
+    monkeypatch.setattr(terminal.style, "detect", lambda *args: "dark")
+    root = (activity.os.getpid(), "mlld")
+    table = {10: root, 11: (10, "claude"), 12: (10, "cargo")}
+    monkeypatch.setattr(activity, "snapshot", lambda: table)
+    with create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()):
+        screen = terminal.Terminal(list)
+        monitor = screen.workspace_jobs
+        monitor.pid = lambda: 10
+        event = dict(id="one", source='show "claude"', title="Review files")
+        screen.event("script", event)
+        assert "[agent" not in "".join(t for _, t in screen.activity())
+        monitor.poll()
+        assert "[agent: claude] Review files" in "".join(t for _, t in screen.activity())
+        table[13] = (10, "codex")
+        monitor.poll()
+        del table[13]
+        monitor.poll()
+        assert "codex" not in monitor.text
+        screen.event("outcome", dict(id="one", failed=True, output="error"))
+        screen.event("script", dict(event, id="two", title="Build"))
+        monitor.poll()
+        screen.event("outcome", dict(id="two", failed=False, output="ok"))
+        group = screen.tools[-1].group
+        text = group.render().plain
+        assert "[agents: claude, codex] Review files" in text and " · failed" in text
+        assert "2  Build" in text and text.count("[agent") == 1
+        assert screen.tools[0].title == "Review files" and "agents" not in event
+        screen.scrollback.reflow(40)
+        assert "[agents:" in group.render().plain
+        screen._tool_event("script", dict(event, id="archived"), replay=True)
+        assert screen.tools[-1].display_title == "Review files"
+
+
+def test_sample_crossing_a_script_boundary_is_not_attributed(monkeypatch):
+    monitor = activity.Monitor(threading.Event(), lambda: None)
+    monitor.pid = lambda: 10
+    first = monitor.begin("first")
+
+    def sample():
+        monitor.end("first")
+        monitor.begin("second")
+        return {10: (activity.os.getpid(), "mlld"), 11: (10, "claude")}
+
+    monkeypatch.setattr(activity, "snapshot", sample)
+    monitor.poll()
+    assert not first.badge and not monitor.current.badge
+
+
+def test_badge_shows_per_harness_peak_not_samples_and_freezes_at_end(monkeypatch):
+    monitor = activity.Monitor(threading.Event(), lambda: None)
+    monitor.pid = lambda: 10
+    table = {10: (activity.os.getpid(), "mlld"), 11: (10, "claude"), 12: (10, "claude")}
+    monkeypatch.setattr(activity, "snapshot", lambda: table)
+    first = monitor.begin("first")
+    monitor.poll()
+    monitor.end("skipped")
+    monitor.poll()
+    assert first.badge == "[agents: claude ×2] "
+    del table[12]
+    monitor.poll()
+    assert monitor.text == "1 agent: claude"
+    monitor.end()
+    table[13] = (10, "codex")
+    monitor.poll()
+    assert first.badge == "[agents: claude ×2] "
+    assert monitor.current is None
