@@ -46,8 +46,6 @@ exe @readBlock(stream) = [
 
 exe @streamResult(opened, cfg, reader, buffered = false) = [
   if !@opened.ok [
-    >> Older 2.2 interpreters reject the method before connecting. Never resubmit a POST after a transport failure.
-    if @opened.error.message.startsWith("Unknown @http method 'stream'") [ => null ]
     => { ok: true, reply: @transportFailure(@opened.error) }
   ]
   let @stream = @opened.value

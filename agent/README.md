@@ -254,14 +254,14 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `providers/openai.mld` builds Responses requests using the tool schema in `tools.mld`, calls the Responses API with a
   host-scoped secret, assembles SSE events, and extracts transcript items, answer text and tool calls.
 - `providers/sse.mld` handles incremental events for ChatGPT subscriptions, Responses, Chat Completions and
-  Anthropic Messages with `@http.stream` (tested on mlld `bc9aea9901`). Chat reads through `[DONE]` or clean EOF
+  Anthropic Messages with `@http.stream`. Chat reads through `[DONE]` or clean EOF
   for trailing usage. Messages assembles signed thinking, text and tool input one block at a time. It requires
   a stop reason and `message_stop` before dispatch. All interactive hosts receive `display` events. Answer
   deltas appear immediately, before a possible late refusal. Tool arguments and signatures never appear in
   these events. The TUI keeps its live preview separate from scrollback and replaces it with the accepted
   Markdown. Retry, cancellation and refusal clear the preview. `stream_idle_timeout_ms` defaults to
-  300000. The 5 MiB response cap still applies. Older interpreters without `@http.stream` and connections
-  configured with `stream: false` use buffered HTTP.
+  300000. The 5 MiB response cap still applies. `stream: false` reads a buffered reply from the same HTTP
+  handle. A failed open never falls through to another transport.
 - `response.mld` plans the batch for every provider, including empty retries, commentary, final replies and journal
   entries. A refusal stops the turn before dispatch. Only accounting, checkpoint metadata and a discarded block count
   enter the refusal checkpoint, never provisional text or raw refusal details. Duplicate tool call IDs within one

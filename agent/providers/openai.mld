@@ -142,9 +142,7 @@ exe @assemble(body, diagnostic) = [
 exe @subscriptionRequest(url, options, cfg) = [
   let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
   let @opened = try @http.stream(@url, @post) using secret:subscription with { timeout: 300000 }
-  let @result = @streamResult(@opened, @cfg, @readEvents)
-  if @result != null [ => @result ]
-  => @http.request(@url, @options) using secret:subscription with { timeout: 300000 }
+  => @streamResult(@opened, @cfg, @readEvents)
 ]
 
 exe @replayable(entry) = [

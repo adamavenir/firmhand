@@ -26,21 +26,9 @@ exe @openStream(cfg, url, options) = [
 
 exe @send(cfg, url, options, reader) = [
   >> The live HTTP handle enforces the configured byte-idle limit even for a single buffered JSON reply.
-  if @options.body.stream || @cfg.provider_history [
-    let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
-    let @opened = try @openStream(@cfg, @url, @post)
-    let @result = @streamResult(@opened, @cfg, @reader, !@options.body.stream)
-    if @result != null [ => @result ]
-  ]
-  if @cfg.provider == "anthropic" && @cfg.directKey [
-    => @http.request(@url, @options) using secret:directClaude with { timeout: 300000 }
-  ]
-  if @cfg.provider == "anthropic" && @cfg.keyed [
-    => @http.request(@url, @options) using secret:anthropicKey with { timeout: 300000 }
-  ]
-  if @cfg.directKey [ => @http.request(@url, @options) using secret:directKey with { timeout: 300000 } ]
-  if !@cfg.keyed [ => @http.request(@url, @options) with { timeout: 300000 } ]
-  => @http.request(@url, @options) using secret:api with { timeout: 300000 }
+  let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
+  let @opened = try @openStream(@cfg, @url, @post)
+  => @streamResult(@opened, @cfg, @reader, !@options.body.stream)
 ]
 
 exe @route(cfg) = [

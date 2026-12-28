@@ -2,7 +2,6 @@
 import io
 import json
 import os
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -13,15 +12,6 @@ import fake_providers as fake
 import fakes
 from firmhand.host import driver as run
 from .support import configure_api
-
-
-@pytest.fixture(scope="module", autouse=True)
-def streaming_runtime(agent_mlld):
-    probe = 'const @r = try @http.stream("invalid")\nshow @r.error.message'
-    result = subprocess.run([agent_mlld, "-e", probe], cwd=run.AGENT_DIR, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, timeout=10, check=True)
-    if "Unknown @http method" in result.stdout:
-        pytest.skip("Incremental HTTP needs mlld-lang/mlld#719")
 
 
 def observe(monkeypatch, callback, cancelled=None):
@@ -50,6 +40,22 @@ def headers(handler):
     handler.send_response(200)
     handler.send_header("Content-Type", "text/event-stream")
     handler.end_headers()
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_stream_open_failure_cannot_fall_through_to_second_transport(launch, tmp_path, monkeypatch, keyed):
+    server, _ = launch
+    server.script = [[fakes.say("Unexpected fallback")]]
+    if keyed:
+        configure_api(tmp_path, monkeypatch, run.providers.RESPONSES, server.url + "/v1")
+    # Simulate the old method error without running an unsupported interpreter or contacting a real endpoint.
+    path = run.AGENT_DIR / "providers" / ("transport.mld" if keyed else "openai.mld")
+    source = path.read_text()
+    call, = [line for line in source.splitlines() if "let @opened = try" in line]
+    failure = "  let @opened = { ok: false, error: { message: \"Unknown @http method 'stream'\" } }"
+    path.write_text(source.replace(call, failure))
+    assert run.main() == 1
+    assert not server.requests
 
 
 @pytest.mark.parametrize("keyed", [False, True])
