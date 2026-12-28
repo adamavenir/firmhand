@@ -106,14 +106,22 @@ exe @acceptedItems(output, disposition, keep) = [
   => @retain(@output, @keep)
 ]
 
+>> Decide acceptance inside the interpreter that saw the answer. Only the decision and calls need to travel.
+exe @decide(decoded, keep, incomplete, steers) = [
+  if @decoded.refused [ => { disposition: "refused", calls: [] } ]
+  let @result = @checkBatch(@decoded)
+  let @kind = @replyKind(@result, @incomplete || @steers.length > 0)
+  let @items = @acceptedItems(@result.items, @kind, @keep)
+  let @users = for @text in @steers => @userItem(@text, [])
+  let @calls = @incomplete ? @result.calls.map({ ...@item, invalid: true }) : @result.calls
+  => { ...@result, disposition: @kind, calls: @calls, items: [...@items, ...@users] }
+]
+
 >> Replay fields and accepted WebSocket input stay with the private planner, not the live exchange.
 exe @streamDigest(provider, output, stop, keep, incomplete, steers) = [
   let @decoded = @providerReply(@provider, @output, @stop, @keep)
-  if @decoded.refused [ => { disposition: "refused" } ]
-  let @result = @checkBatch(@decoded)
-  let @users = for @text in @steers => @userItem(@text, [])
-  let @kind = @replyKind(@result, @incomplete || @users.length > 0)
-  let @items = @acceptedItems(@result.items, @kind, true)
+  let @result = @decide(@decoded, true, @incomplete, @steers)
+  if @result.disposition == "refused" [ => @result ]
   >> The host appends the original JSON detail using the same encoding as the editable history.
   let @cut = @incomplete && !@result.warning ? @notice({ kind: "cut", detail: "" }) : null
   let @notes = @result.warning ? [@result.warning] : []
@@ -121,15 +129,25 @@ exe @streamDigest(provider, output, stop, keep, incomplete, steers) = [
   let @stopped = for @call in @result.calls [
     => @resultItem(@provider, @call.call_id, "[interrupted by the user before this finished]")
   ]
-  => { ...@result, items: [...@items, ...@users], notes: @notes, "cut_prefix"?: @cut,
-       disposition: @kind, stopped: @stopped }
+  => { ...@result, notes: @notes, "cut_prefix"?: @cut, stopped: @stopped }
 ]
 
-exe @completion(disposition, previous) = [
-  let @empty = @disposition == "empty"
-  let @blanks = @empty ? (@previous ?? 0) + 1 : 0
-  let @more = @empty ? @blanks < 3 : @disposition != "final"
-  => { empty: @empty, blanks: @blanks, more: @more }
+>> The same plan drives the ledger and execution gate, including for replies decoded in a private process.
+exe @batchPlan(decision, cfg, billing, request, previousBlanks) = [
+  let @kind = @decision.disposition
+  let @calls = @decision.calls ?? []
+  let @ids = @calls.map(@item.call_id)
+  if !["final", "empty", "refused", "commentary", "continue"].includes(@kind) => bail "Invalid response disposition"
+  if @calls.length && !["commentary", "continue"].includes(@kind) => bail "Unexpected calls on terminal response"
+  if @ids.unique().length != @ids.length || @ids.some(!@item.isString() || !@item.trim().length) [
+    bail "Invalid accepted tool IDs"
+  ]
+  let @empty = @kind == "empty"
+  let @blanks = @empty ? (@previousBlanks ?? 0) + 1 : 0
+  let @more = @empty ? @blanks < 3 : @kind != "final" && @kind != "refused"
+  let @book = @account(@billing.previous, @billing.tokens, @cfg, @billing, @billing.balance, @request)
+  let @batch = { ...@book, disposition: @kind, calls: @ids, pending: @calls.length > 0, more: @more }
+  => { batch: @batch, calls: @calls, blanks: @blanks }
 ]
 
 >> The host needs ordered call IDs. Keep the dispatch list and the empty-response counter in the loop.
@@ -142,31 +160,30 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
     usage: { cost_usd: @reply.usage.cost_usd }, _latency_s: @reply._latency_s
   }
   let @billing = @raw.refused ? @usageOnly : @reply
-  let @accounting = @account(@totals, @tokens, @cfg, @billing, @balance, @request)
+  let @facts = { ...@billing, previous: @totals, balance: @balance, tokens: @tokens }
+  let @decoded = { refused: @raw.refused, calls: @raw.calls, answer: @raw.answer, items: @raw.reply.output }
+  let @response = @decide(@decoded, @cfg.keep_reasoning_items, @reply.status == "incomplete", [])
+  let @plan = @batchPlan(@response, @cfg, @facts, @request, @previousBlanks)
   if @raw.refused [
     >> Without a reply, recording.mld writes just the context checkpoint, never an assistant record.
-    let @entry = { kind: "refusal", discarded_blocks: @raw.discarded_blocks }
-    let @batch = { ...@accounting, disposition: "refused", entry: @entry, calls: [], display: [], more: false }
-    => { batch: @batch, calls: [], blanks: 0 }
+    let @refusal = { kind: "refusal", discarded_blocks: @raw.discarded_blocks }
+    => { ...@plan, batch: { ...@plan.batch, entry: @refusal, display: [] } }
   ]
-  let @response = @checkBatch({ calls: @raw.calls, answer: @raw.answer, items: @raw.reply.output })
-  let @calls = @response.calls.map(@item.call_id)
-  let @disposition = @replyKind(@response, @reply.status == "incomplete")
-  let @plan = @completion(@disposition, @previousBlanks)
+  let @disposition = @response.disposition
   let @spoken = @disposition == "commentary" || @disposition == "final"
-  let @kept = @acceptedItems(@response.items, @disposition, @cfg.keep_reasoning_items)
   let @entry = @spoken ? { kind: "assistant", text: @response.answer } : null
   let @comment = @disposition == "commentary" ? @response.answer : null
-  let @usage = @usageEvent(@accounting.usage.totals, @accounting.balance)
+  let @usage = @usageEvent(@plan.batch.usage.totals, @plan.batch.balance)
   let @display = @response.warning ? [] : @assistantEvents(@reply.output ?? [], "commentary", @comment)
   let @batch = {
     "events"?: @cfg.diagnostic ? (@reply._events ?? { completed: 0, items: 0, count: 0 }) : null,
     "warning"?: @response.warning,
-    ...@accounting, disposition: @disposition, entry: @entry, calls: @calls, pending: @calls.length > 0,
-    reply: { model: @reply.model, status: @reply.status, output: @kept, incomplete_details: @reply.incomplete_details },
-    display: [@usage, ...@display], more: @plan.more
+    ...@plan.batch, entry: @entry,
+    reply: { model: @reply.model, status: @reply.status, output: @response.items,
+             incomplete_details: @reply.incomplete_details },
+    display: [@usage, ...@display]
   }
-  => { batch: @batch, calls: @response.calls, blanks: @plan.blanks }
+  => { ...@plan, batch: @batch }
 ]
 
-export { @retain, @completion, @responsePlan, @streamDigest, @repairRows }
+export { @retain, @batchPlan, @responsePlan, @streamDigest, @repairRows }

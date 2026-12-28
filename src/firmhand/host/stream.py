@@ -807,7 +807,7 @@ class StreamTurn:
         if plan.get("cut_prefix"):
             self.notices.append(plan["cut_prefix"] + json.dumps(self.response.get("incomplete_details")))
         self.stopped = plan["stopped"]
-        return dict(receipt, calls=self.calls, incomplete=incomplete, disposition=self.disposition)
+        return dict(receipt, calls=self.calls, disposition=self.disposition)
 
     def billing_facts(self):
         # Only numeric measurements cross this boundary, not provider extensions or refused content.

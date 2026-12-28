@@ -1,6 +1,5 @@
 import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
-import { @account } from "./usage.mld"
-import { @completion } from "./response.mld"
+import { @batchPlan } from "./response.mld"
 import { @checkpointMode, @statusLine, @resultItem } from "./transcript.mld"
 
 >> Stream callbacks use zero-based positions and provider IDs, not one-based tape slots.
@@ -33,19 +32,14 @@ exe @streamSave(exchange, packet, provider) = [
 >> Only disposition, calls and billing measurements leave the private provider interpreter.
 exe @received(cfg, reply, prior) = [
   >> A cache refresh can charge the session between checkpoints.
-  let @facts = @reply.billing
-  let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
   let @kind = @reply.refused ? "refused" : @reply.disposition
-  let @calls = @reply.incomplete ? @reply.calls.map({ ...@item, invalid: true }) : (@reply.calls ?? [])
-  let @plan = @completion(@kind, @prior.blanks)
+  let @decision = { disposition: @kind, calls: @reply.calls }
+  let @plan = @batchPlan(@decision, @cfg, @reply.billing, null, @prior.blanks)
   >> A delta can replay a tail of user prompts, but not interleaved notes or a revised prefix.
   let @prefix = @reply.prefix
   let @changed = @prefix.recorded == null || @prefix.slots != @prefix.prompts
   let @dirty = @changed || @prefix.rows != (@prefix.recorded ?? 0) + @prefix.slots
-  let @batch = {
-    ...@bill, turn: @reply.turn, disposition: @kind, pending: @calls.length > 0, more: @plan.more, dirty: @dirty
-  }
-  => { batch: @batch, calls: @calls, blanks: @plan.blanks }
+  => { ...@plan, batch: { ...@plan.batch, turn: @reply.turn, dirty: @dirty } }
 ]
 
 exe @streamOpen(cfg, batch, blanks, exchange) = [

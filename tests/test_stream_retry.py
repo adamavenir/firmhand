@@ -42,6 +42,26 @@ def client(tmp_path, monkeypatch):
     return host
 
 
+@pytest.mark.parametrize("fault", ["extra", "duplicate", "blank"])
+def test_invalid_private_decision_stops_before_opening(client, monkeypatch, fault):
+    apply = stream.StreamTurn.apply
+    tool = fakes.call("mlld", 1, source="show 1")
+
+    def corrupt(self, action):
+        receipt = apply(self, action)
+        if action["op"] == "stream":
+            receipt["calls"] = [tool, tool] if fault == "duplicate" else [dict(tool, call_id="" if fault == "blank"
+                                                                            else tool["call_id"])]
+        return receipt
+
+    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    client.script = [dict(status="completed", output=[say("done") if fault == "extra" else tool])]
+    with pytest.raises(stream.HistoryError, match="Streaming turn failed"):
+        client.run_turn()
+    assert [a["op"] for a, _ in client.actions] == ["stream"]
+    assert not client.meta["model_calls"]
+
+
 def test_stale_response_after_retry_stops_before_billing_and_dispatch(client, monkeypatch):
     apply = stream.StreamTurn.apply
 
