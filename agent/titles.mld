@@ -28,4 +28,9 @@ exe @branchTitle(title) = [
   => `${@clip(@base, 80 - @suffix.length)}${@suffix}`
 ]
 
-export { @promptTitle, @renameTitle, @branchTitle }
+>> The child directory has its own ID. Its checkpoint account tags still bind the original tape key.
+exe @branchInfo(session, source, turn) = [
+  => { history_session: @session, forked_from: @source.id, fork_turn: @turn, "title"?: @branchTitle(@source.title) }
+]
+
+export { @promptTitle, @renameTitle, @branchTitle, @branchInfo }

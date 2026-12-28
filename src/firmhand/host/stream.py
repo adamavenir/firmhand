@@ -429,6 +429,22 @@ class StreamingClient(agent.StreamHost):
             raise HistoryError("Invalid streaming context boundary")
         return self.items[:cut], self.rollback[:before] if before is not None else None, note
 
+    def seed_branch(self, directory, title, prefix):
+        # The browser cuts the current editing view, not necessarily an existing turn on the tape.
+        # Preserve the verified lineage but never copy events beyond the selected boundary.
+        source = dict(id=self.h.name, title=title)
+        with self.private_planner() as planner:
+            branch = planner.pure("titles.mld", "branchInfo", session=self.history_key or directory.name,
+                                  source=source, turn=self.meta["turn"])
+        path = directory / "session.json"
+        agent.write_json(path, {**agent.read_json(path, {}), **branch})
+        with contextlib.closing(StreamingClient(directory)) as child:
+            child.log_to_stderr = False
+            child.start()
+            child.last_account = self.last_account
+            child.withheld.update(self.withheld)
+            child.save_prefix(*prefix)
+
     def save_prefix(self, items, rollback, notice):
         with self._session_lock():
             disk = agent.read_json(self.state_dir / "meta.json", {})

@@ -1063,15 +1063,12 @@ class Controller:
         session._atomic_write_json(d / "messages.json", kept)
         (d / ".state").mkdir(exist_ok=True)
         meta = {**self.agent.meta, "status": "idle", "finish_summary": None}
+        # Even a full projection has no saved working file or native checkpoint in the new directory.
+        meta["transcript_sha"] = ""
         session.fork_mlld(meta, self.dir, d)
         session._atomic_write_json(d / ".state" / "meta.json", meta)
-        copy = StreamingClient(d)
-        copy.log_to_stderr = False
-        copy.start()
-        copy.save_prefix(*prefix)
-        copy.save_meta()
         title = session.info(self.dir).get("title") or "Untitled"
-        session.set_title(d, title if title.endswith("(branch)") else f"{title} (branch)")
+        self.agent.seed_branch(d, title, prefix)
         return d
 
     IMAGE_FILE_MAX = 20_000_000

@@ -305,3 +305,37 @@ def test_resume_projection_preserves_grouped_prefix_and_empty_fallback(provider_
     changed = project(rows, len(rows), draft=[])
     assert changed["saved_len"] == 0 and changed["items"] == [] and changed["rollback"] == repaired["items"]
     assert project(rows, len(rows), draft=prefix, rollback=[])["rollback"] == []
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_browser_branch_can_resume_in_console_before_first_send(shared_session, whole):
+    from firmhand.control import Controller
+    from firmhand.host.transfer import Confirmation
+
+    server, folder = shared_session
+    server.script.extend([[fakes.say("first answer")], [fakes.say("second answer")], [fakes.say("continued")]])
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        assert web.submit("first question")[0] == "replied"
+        assert web.submit("second question")[0] == "replied"
+    controller = Controller(folder, Path.cwd())
+    try:
+        child = controller.branch(int(whole))
+    finally:
+        controller.closed = True
+        controller.agent.close()
+    assert sessions.has_history(child)
+    source, saved = replay_screen(folder), replay_screen(child)
+    assert saved["account_tag"] == source["account_tag"] and saved["account_tag"]
+    assert saved["items"] == fakes.transcript(child)
+    with contextlib.closing(stream.StreamingClient(child)) as web:
+        web.start()
+        web.cfg["api_base"] = server.url + "/other"
+        with pytest.raises(Confirmation):
+            web.destination.authorize(web, None)
+    assert len(server.requests) == 2
+    (child / "transcript.json").unlink()
+    assert driver.main(["--resume", child.name, "-p", "follow up"]) == 0
+    sent = str(server.requests[-1]["input"])
+    assert sent.count("first answer") == 1 and sent.count("second answer") == int(whole)
+    assert "continued" not in str(replay_screen(folder)["items"])
