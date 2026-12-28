@@ -22,16 +22,37 @@ def test_memory_literacy_is_opt_in(tmp_path, isolated_home):
     assert expanded.endswith("Reconcile the retests")
 
 
+def run_example(root, binary, number):
+    query = SKILL.read_text(encoding="utf-8").split("```mlld\n")[number].split("```")[0]
+    (root / "read.mld").write_text(query, encoding="utf-8")
+    result = subprocess.run([binary, "read.mld"], cwd=root, text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.rstrip("\n")
+
+
 def run_query(root, binary, files):
     notes = root / "notes"
     notes.mkdir()
     for name, text in files.items():
         (notes / name).write_text(text, encoding="utf-8")
-    query = SKILL.read_text(encoding="utf-8").split("```mlld\n")[1].split("```")[0]
-    (root / "read.mld").write_text(query, encoding="utf-8")
-    result = subprocess.run([binary, "read.mld"], cwd=root, text=True, capture_output=True, timeout=30)
-    assert result.returncode == 0, result.stderr
-    return result.stdout.rstrip("\n")
+    return run_example(root, binary, 2)
+
+
+def test_bounded_reader_keeps_drift_outside_the_selected_group(tmp_path, agent_mlld, isolated_home):
+    reader = """exe @walk(topic) = [
+  => [{ id: "contract", status: "same" }, { id: "correction", status: "changed" }]
+]
+exe @fetch(id) = [
+  let @unit = "x"
+  let @body = @id == "contract" ? "terms" : @unit.repeat(15000)
+  => { file: @id, status: "same", body: @body }
+]
+export { @walk, @fetch }
+"""
+    (tmp_path / "index.mld").write_text(reader, encoding="utf-8")
+    result = run_example(tmp_path, agent_mlld, 1)
+    assert result.startswith("correction\n\ncontract | same | terms\n\ntrial | same | xxx")
+    assert len(result) == 14000
 
 
 def test_query_preserves_attribution_and_excludes_unmatched_lines(tmp_path, agent_mlld, isolated_home):

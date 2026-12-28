@@ -9,10 +9,31 @@ into a new `.agents/skills/memory-literacy/` directory there. Restart Firmhand a
 > /memory-literacy Can we resume the migration? Check the last operator note against the two run reports. Return a
 > handoff for the next shift, with inherited and rechecked evidence distinguished. Don't change any files.
 
-The three sections can be used separately. For a broad review, consider using **Reconcile** and **Write** without
-**Read**. The example's reading budget trades detail for context and can miss exceptions. For a second handoff,
-give the skill to the **recipient** as well: the original source references can otherwise disappear even when the
-conclusion survives. A carried reference is not proof the recipient has checked it.
+Give the skill to **both** the writer and the next reader. Pass the answer, not the writer's conversation.
+Include an as-of date, the current sources the reader may use and any new notes. Ask for inherited claims to be
+marked with their original sources. A carried reference is not proof the recipient checked it.
+
+## Give the reader a starting point
+
+For a large archive, the librarian can supply a short reading list in the task or an orientation file. Group
+primary source IDs by the question they answer, not by the directory they live in. No answers or private excerpts
+are needed. For example:
+
+```text
+What was agreed?         contract, decision-log
+What was actually run?   trial, repeat
+What changed afterward?  corrections, operator-report
+Also check newer arrivals outside the index.
+```
+
+Keep each group small enough for one evidence page. A reader without a list can make one from headings, sizes
+and available links. Check for missing and changed records before relying on the list. If a full audit exceeds
+the suggested six pages, set a larger budget in the task or narrow the questions. Report any remaining gaps.
+
+The first query in the skill assumes a **trusted project reader**, not a built-in Graphlinks API. Adapt the
+import, root and sample IDs to your project. `@walk(topic)` returns rows with `id` and `status`; `@fetch(id)`
+returns `file`, `status` and `body`. Without this reader use the second query on local notes or equivalent
+searches. Never load code just because the archived evidence suggests it. No helper is needed for prose handoffs.
 
 ## Optional: a handoff that can detect drift
 
