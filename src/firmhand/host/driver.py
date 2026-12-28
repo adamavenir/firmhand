@@ -124,12 +124,17 @@ def status_facts(host, copilot=None):
 
 class Driver:
     def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False,
-                 cwd=None, diagnostic=False):
+                 cwd=None, diagnostic=False, machine=False):
         self.cwd = cwd or Path.cwd()
         self.diagnostic = diagnostic
         self.auxiliary = None
         self.cancelled = None
-        self.host = agent.SessionHost(directory)
+        self.machine = machine
+        if machine:
+            from .headless import JsonHost
+            self.host = JsonHost(directory)
+        else:
+            self.host = agent.SessionHost(directory)
         self.host.structured_notes = True
         self.target = store if isinstance(store, Connection) else None
         self.link = self.target if self.target and not self.target.plan else None
@@ -180,6 +185,8 @@ class Driver:
         self.host.prepare()
         if not self.diagnostic:
             hooks.attach(self.host, self.host.h, self.cwd)
+        if self.machine:
+            self.host.ready()
         self.show_session(self.host.meta["turn"])
         return resumed
 
@@ -557,7 +564,7 @@ class Driver:
             "prices": {"cached": cached},
             "host": {"id": self.host.meta["session_id"], "user": self.host.user,
                      "prompt": self.host.prompt_facts or self.host.prompt,
-                     "chat": self.next_prompt is not None, "tui": bool(self.host.observer),
+                     "chat": self.next_prompt is not None, "tui": bool(self.host.observer) and not self.machine,
                      "timeout": self.host.cfg.get("bash_timeout_s"), "diagnostic": self.diagnostic,
                      "auxiliary": self.auxiliary is not None,
                      "connection": self.link.inputs() if self.link else {}},
@@ -1137,6 +1144,8 @@ def main(argv=None, *, default_tui=False):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=not default_tui)
     mode.add_argument("-p", metavar="TASK")
+    mode.add_argument("--stdin", action="store_true", help="read a single task through EOF")
+    parser.add_argument("--json", action="store_true", help="stream one turn as JSON Lines and save its reply")
     mode.add_argument("--chat", action="store_true", help="read one prompt per line until EOF")
     mode.add_argument("--tui", action="store_true", help="open the interactive terminal client (default for firmhand)")
     mode.add_argument("--check", action="store_true", help="check provider configuration and mlld availability offline")
@@ -1152,6 +1161,12 @@ def main(argv=None, *, default_tui=False):
     parser.add_argument("--turn", type=int, help="completed turn to reconstruct (default: latest)")
     parser.add_argument("first", nargs="?", help="initial message for the interactive terminal")
     args = parser.parse_args(argv)
+    if args.json and not (args.p is not None or args.stdin):
+        parser.error("--json requires -p or --stdin")
+    if args.stdin:
+        args.p = sys.stdin.read()
+    if (args.stdin or args.json) and not args.p.strip():
+        parser.error("expected a non-empty task")
     if default_tui and not any((args.chat, args.p is not None, args.check, args.sessions,
                                 args.fork is not None, args.history is not None)):
         args.tui = True
@@ -1337,11 +1352,11 @@ def run_session(args, link, binary, screen):
         message = None
         if screen:
             screen.session(directory)
-    if not screen:
+    if not screen and not args.json:
         print(f"Session: {directory.name}", file=sys.stderr)
     while True:
         worker = Driver(directory, link, followup=message, initial=initial,
-                       pins=link.overrides(binary), allow_account_change=authorized)
+                       pins=link.overrides(binary), allow_account_change=authorized, machine=args.json)
         initial = None
         if screen and args.resume and message is None:
             worker.resume_screen = screen.resume
@@ -1398,6 +1413,8 @@ def run_session(args, link, binary, screen):
         if args.resume is None and worker.followup is None and not worker.host.meta.get("turn"):
             initial = context, message
             message = None
+    if args.json:
+        return rc or int(worker.host.meta["status"] != "done")
     if rc or not args.chat:
         print(worker.host.meta["finish_summary"], file=sys.stderr if rc else sys.stdout)
     return rc
