@@ -151,6 +151,10 @@ description and path, and reads the file itself when a task matches; nothing of 
 then. `firmhand skills` (or `/skills`) lists what a session is told about. Without skills the first message is what
 it was. `/NAME` (a skill's name) asks the model to use that skill.
 
+For an opt-in example, [Memory literacy](../examples/memory-literacy/README.md) shows how to check a handoff
+against newer evidence and leave the next reader the original sources. Copy the example skill to a skills
+directory before using `/memory-literacy`. It doesn't run in the background or change your session history.
+
 ### Your own commands
 
 A Markdown file in `~/.firmhand/commands/` (and, in a folder you trust, in `.firmhand/commands/` of the repository)
