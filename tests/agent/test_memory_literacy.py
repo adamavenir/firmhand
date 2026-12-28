@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from firmhand import usercommands
+from firmhand.host.sessions import native_context
 
 
 SKILL = Path(__file__).parents[2] / "examples" / "memory-literacy" / "SKILL.md"
@@ -20,6 +21,20 @@ def test_memory_literacy_is_opt_in(tmp_path, isolated_home):
     expanded = usercommands.expand(tmp_path, request)
     assert str(target) in expanded
     assert expanded.endswith("Reconcile the retests")
+
+
+def test_installed_skill_is_discoverable_without_loading_the_body(tmp_path, isolated_home, agent_mlld):
+    work = tmp_path / "workspace"
+    work.mkdir()
+    for base, trusted in [(work / ".agents", True), (isolated_home, False)]:
+        target = base / "skills" / SKILL.parent.name / SKILL.name
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(SKILL, target)
+        context = native_context(agent_mlld, work, project=trusted, mcp_names=[])
+        assert "memory-literacy: Reconstruct project decisions" in context
+        assert str(target) in context
+        assert "# Memory literacy" not in context
+        assert str(target) in usercommands.expand(work, "/memory-literacy", project=trusted)
 
 
 def run_example(root, binary, number):

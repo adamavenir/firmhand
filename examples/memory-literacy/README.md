@@ -3,8 +3,26 @@
 Use [SKILL.md](SKILL.md) to investigate a decision, write a short handoff, or continue from one without importing
 another conversation. This is an example, not a background process, a new tool or automatic context management.
 
-To try it once, append the skill after your task. To make it available in a trusted project, copy just `SKILL.md`
-into a new `.agents/skills/memory-literacy/` directory there. Restart Firmhand and ask, for example:
+## Make it available
+
+For one task, append the contents of the skill after the request. For repeat use, review the file and copy
+**only** `SKILL.md` to one of these locations. No plugin, model access or installer is required to add it.
+
+- One trusted project: `.agents/skills/memory-literacy/SKILL.md` at the project root.
+- Your sessions across projects: `~/.firmhand/skills/memory-literacy/SKILL.md` (or under `FIRMHAND_HOME` if set).
+  You can also import the file as a user skill in the Workbench **Skills** panel.
+
+For example, from this checkout on macOS or Linux, to add a personal copy without replacing an existing one:
+
+```sh
+skills="${FIRMHAND_HOME:-$HOME/.firmhand}/skills"
+mkdir -p "$skills" && mkdir "$skills/memory-literacy" &&
+  cp examples/memory-literacy/SKILL.md "$skills/memory-literacy/SKILL.md"
+```
+
+Run `firmhand skills` in the intended workspace to confirm the selected path. A trusted project's copy takes
+precedence over a personal one. Start a fresh session. The model sees the skill's name, description and path,
+not its body, until it reads the file. To request it explicitly:
 
 > /memory-literacy Can we resume the migration? Check the last operator note against the two run reports. Return a
 > handoff for the next shift, with inherited and rechecked evidence distinguished. Don't change any files.
