@@ -72,9 +72,37 @@ jobs:
               assert installed.read_bytes() == path.read_bytes(), path
           PY
 
+  # Earlier binaries also report 2.2.0. Build the documented minimum once per platform, outside the test tree.
+  mlld:
+    name: Minimum mlld (${{ matrix.os }})
+    needs: [scope, quality]
+    if: needs.scope.outputs.full == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: mlld-lang/mlld
+          ref: a7713618cfd4368fed3bdbe884740cfca5a908fc # #719, including #723
+          persist-credentials: false
+      - run: |
+          cargo build --locked --release -p mlld-cli --bin mlld-cli
+          cp target/release/mlld-cli "$RUNNER_TEMP/mlld"
+          "$RUNNER_TEMP/mlld" --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mlld-${{ matrix.os }}
+          path: ${{ runner.temp }}/mlld
+          if-no-files-found: error
+          retention-days: 1
+
   core:
     name: Core (${{ matrix.os }}, Python ${{ matrix.python }})
-    needs: [scope, quality]
+    needs: [scope, quality, mlld]
     if: needs.scope.outputs.full == 'true'
     timeout-minutes: 25
     strategy:
@@ -85,6 +113,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mlld-${{ matrix.os }}
+          path: ${{ runner.temp }}/mlld-bin
+      - run: |
+          chmod +x "$RUNNER_TEMP/mlld-bin/mlld"
+          echo "$RUNNER_TEMP/mlld-bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -104,7 +139,7 @@ jobs:
 
   browser:
     name: Browser (${{ matrix.os }}, shard ${{ matrix.shard }}/3)
-    needs: [scope, quality]
+    needs: [scope, quality, mlld]
     if: needs.scope.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -115,6 +150,13 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: mlld-${{ matrix.os }}
+          path: ${{ runner.temp }}/mlld-bin
+      - run: |
+          chmod +x "$RUNNER_TEMP/mlld-bin/mlld"
+          echo "$RUNNER_TEMP/mlld-bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -198,7 +240,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [scope, quality, core, browser, runtime-python39, install-script, desktop-dependencies]
+    needs: [scope, quality, mlld, core, browser, runtime-python39, install-script, desktop-dependencies]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

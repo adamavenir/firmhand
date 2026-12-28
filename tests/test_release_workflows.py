@@ -134,6 +134,24 @@ def test_desktop_main_ipc_handlers_validate_trusted_sender():
             assert "trusted(event)" in body or "assertTrusted(event)" in body, channel
 
 
+def test_core_and_browser_use_the_same_pinned_minimum_mlld():
+    source = (WORKFLOWS / "ci.yml").read_text()
+    build = job(source, "mlld")
+    assert "repository: mlld-lang/mlld" in build and "persist-credentials: false" in build
+    revision = re.search(r"ref: ([a-f0-9]{40})\b", build).group(1)
+    for doc in ("README.md", "agent/README.md"):
+        assert revision[:10] in (ROOT / doc).read_text()
+    assert "cargo build --locked --release -p mlld-cli" in build
+    assert "actions/upload-artifact@" in build
+    for name in ("core", "browser"):
+        section = job(source, name)
+        assert "actions/download-artifact@" in section
+        assert section.index("$GITHUB_PATH") < section.index(f"--suite={name}")
+        for part in (build, section):
+            assert "os: [ubuntu-latest, macos-latest]" in part
+            assert "name: mlld-${{ matrix.os }}" in part
+
+
 def test_one_required_result_checks_skips_and_failures_without_skipping_the_workflow():
     source = (WORKFLOWS / "ci.yml").read_text()
     assert "paths-ignore:" not in source and "paths:" not in source.split("jobs:")[0]
@@ -147,7 +165,8 @@ def test_one_required_result_checks_skips_and_failures_without_skipping_the_work
     assert "toJSON(needs)" in result and "ci.py result" in result
     for name in set(needs) - {"scope", "quality"}:
         source_job = job(source, name)
-        assert "needs: [scope, quality]" in source_job
+        required = "scope, quality, mlld" if name in ("core", "browser") else "scope, quality"
+        assert f"needs: [{required}]" in source_job
         assert "if: needs.scope.outputs.full == 'true'" in source_job
     for name in ("core", "browser"):
         source_job = job(source, name)
