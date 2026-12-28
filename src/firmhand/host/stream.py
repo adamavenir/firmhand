@@ -14,14 +14,11 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .driver import (Driver, conversation, display_event, has_history, host_call, native_context, status_facts,
-                     supports_host_modules, tool_timeout)
+from .driver import conversation, display_event, has_history, native_context, status_facts, tool_timeout
+from .exchange import STREAM, Exchange, supports_host_modules
 from .history import History, HistoryError, redact_results
 from .stream_history import Recorder, restore
 from .transfer import Destination
-
-STREAM_MODULE = "@firmhand/stream"
-STREAM_FUNCTIONS = {"exchange": ["action"]}
 
 
 def interpreter():
@@ -957,44 +954,13 @@ class StreamTurn:
                        stream_max_retries=host._retry_limit("stream_max_retries"),
                        retry_budget_s=cfg.get("retry_budget_s"),
                        reconnect=cfg.get("unbounded_connection_retries", True))
-        pending = None
         native = supports_host_modules(self.planner.live)
-
-        def receive(frame):
-            nonlocal pending
-            if frame["type"] == "host:call":
-                if not native:
-                    raise HistoryError("Unexpected streaming callback")
-                call_id, _, action = host_call(frame, req.id, module=STREAM_MODULE, functions=STREAM_FUNCTIONS)
-                receipt = self.apply(action)
-                host._check_cancel()
-                self.planner.request("host:result", requestId=req.id, callId=call_id, value=receipt,
-                                     labels=[".untrusted"])
-            elif frame["type"] == "state:write":
-                write = frame["write"]
-                if native or write["path"] != "action" or pending is not None:
-                    raise HistoryError("Unexpected streaming action")
-                pending = write["value"]
-            elif frame["type"] == "guard_ask":
-                ask = frame["guard_ask"]
-                if pending is None or not Driver.expected_ask(ask, "Stream receipt", "Ready", free_text=False):
-                    raise HistoryError("Unexpected streaming question")
-                receipt = self.apply(pending)
-                pending = None
-                self.planner.request("state:update", requestId=req.id, path="receipt", value=receipt)
-                self.planner.request("ask:answer", requestId=req.id, askId=ask["askId"], chosen="1")
-
-        entry = "hosted-stream.mld" if native else "stream.mld"
-        if native:
-            options = {"hostModules": {STREAM_MODULE: STREAM_FUNCTIONS}}
-        else:
-            options = {"state": {}, "asks": "host", "askTimeoutMs": 86_400_000}
-        req = self.planner.live.request("execute", filepath=str(project() / entry), payload=payload,
-                                        tape=False, **options)
+        exchange = Exchange(self.planner.live, STREAM, native, lambda _, action: self.apply(action),
+                            lambda *_: host._check_cancel(), HistoryError)
         host.ws_reader = self.read_ws
         host.provider_post = self.provider_post if native else None
         try:
-            frame = req.wait(float("inf"), receive, lambda *_: host._check_cancel())
+            frame = exchange.execute(payload)
         except (agent.Cancelled, KeyboardInterrupt):
             # A tool_end observer may stop us after the row was saved but before the callback advanced its index.
             if self.results_at is not None and len(host.items) >= self.results_at:
@@ -1008,7 +974,7 @@ class StreamTurn:
             host.ws_reader = None
             if self.chain is not None:
                 self.chain.close()
-        if "error" in frame or pending is not None:
+        if "error" in frame:
             raise HistoryError("Streaming turn failed in mlld")
         result = json.loads(frame["result"]["output"])
         status = result["status"]

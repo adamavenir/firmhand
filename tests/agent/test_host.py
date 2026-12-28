@@ -9,6 +9,7 @@ import pytest
 
 import fakes
 from firmhand.host import driver as run
+from firmhand.host.exchange import CONSOLE, STREAM, Exchange
 from .support import chat, terminal_client
 
 
@@ -142,13 +143,51 @@ def test_host_modules_only_fall_back_for_unknown_parameter():
         run.supports_host_modules(live)
 
 
-def test_host_call_is_bound_to_request_and_declared_signature():
-    frame = dict(module="@firmhand/driver", function="pause", requestId=7, callId="hc-1", args={"seconds": 0.2})
-    assert run.host_call(frame, 7) == ("hc-1", "pause", 0.2)
+def exchange_events(api, service, frames, *, native=True):
+    live = Mock(cwd=".")
+    request = Mock(id=7)
+
+    def pump(timeout, receive, check):
+        for frame in frames:
+            receive(frame)
+        return {"result": {}}
+
+    request.wait.side_effect = pump
+    response = Mock()
+    response.wait.return_value = {"result": {}}
+    live.request.side_effect = [request, response, response]
+    Exchange(live, api, native, service, Mock(), run.Stop).execute({})
+    return live.request.call_args_list[1:]
+
+
+@pytest.mark.parametrize("api, name, arg", [(CONSOLE, "pause", "seconds"), (STREAM, "exchange", "action")])
+def test_host_call_is_bound_to_request_and_declared_signature(api, name, arg):
+    service = Mock(return_value=True)
+    frame = dict(type="host:call", module=api.module, function=name, requestId=7, callId="hc-1", args={arg: 0.2})
+    sent, = exchange_events(api, service, [frame])
+    assert sent.args == ("host:result",)
+    assert sent.kwargs == dict(requestId=7, callId="hc-1", value=True, labels=[".untrusted"])
+    service.assert_called_once_with(name, 0.2)
+    service.reset_mock()
     for patch in ({"requestId": 8}, {"callId": ""}, {"module": "@other/driver"}, {"function": "shell"},
-                  {"args": {"seconds": 1, "extra": True}}, {"args": {"reason": 1}}):
+                  {"args": {arg: 1, "extra": True}}, {"args": {"reason": 1}}):
         with pytest.raises(run.Stop, match="Unexpected host callback"):
-            run.host_call({**frame, **patch}, 7)
+            exchange_events(api, service, [{**frame, **patch}])
+    service.assert_not_called()
+    with pytest.raises(run.Stop, match="Unexpected host callback"):
+        exchange_events(api, service, [frame, frame])
+    service.assert_called_once_with(name, 0.2)
+
+
+@pytest.mark.parametrize("api, slot", [(CONSOLE, "workspace"), (STREAM, "action")])
+def test_legacy_receipt_needs_one_write_and_the_matching_question(api, slot):
+    service = Mock()
+    write = dict(type="state:write", write=dict(path=slot, value={}))
+    wrong = dict(type="guard_ask", guard_ask=dict(askId="other", source="person", menu="developer"))
+    for frames in ([write], [write, write], [write, wrong], [wrong]):
+        with pytest.raises(run.Stop):
+            exchange_events(api, service, frames, native=False)
+    service.assert_not_called()
 
 
 def test_host_services_reject_invalid_or_unavailable_calls(tmp_path):

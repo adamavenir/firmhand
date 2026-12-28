@@ -22,33 +22,10 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
+from .exchange import CONSOLE, Exchange, expected_ask, supports_host_modules
 from .history import History, HistoryError
 from .transfer import base_tag
 from .workspace import Project
-
-HOST_MODULE = "@firmhand/driver"
-HOST_FUNCTIONS = {
-    "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
-    "open_batch": ["wire"], "save_result": ["packet"], "turn_facts": ["turn"], "commit": ["plan"],
-}
-LEGACY_RECEIPTS = {
-    "pause": ("Delay elapsed", None),
-    "repair": ("Context repair", "repaired"),
-    "sdk_request": ("Copilot response", "sdk_reply"),
-    "workspace": ("Workspace receipt", "receipt"),
-    "save_result": ("Result receipt", "receipt"),
-    "turn_facts": ("Turn facts", "facts"),
-    "commit": ("Turn receipt", "saved"),
-}
-
-
-def host_call(frame, request_id, *, module=HOST_MODULE, functions=HOST_FUNCTIONS):
-    name, args, call_id = frame.get("function"), frame.get("args"), frame.get("callId")
-    if (frame.get("module") != module or frame.get("requestId") != request_id
-            or not isinstance(call_id, str) or not call_id or not isinstance(name, str)
-            or not isinstance(args, dict) or list(args) != functions.get(name)):
-        raise Stop("Unexpected host callback from agent.mld")
-    return call_id, name, args[functions[name][0]]
 
 
 def display_event(write):
@@ -97,18 +74,6 @@ def workspace_call(batch, number, intent):
     if "args" in call:
         call["timeout"] = tool_timeout(call.get("timeout"))
     return call
-
-
-def supports_host_modules(live):
-    # Negotiate on an empty script. Never replay a conversation after a failed execute.
-    frame = live.request("process", script="", tape=False, hostModules={}).wait(10)
-    if "error" not in frame:
-        return True
-    error = frame["error"]
-    unknown = "unknown process/execute param 'hostModules'"
-    if error.get("code") == "INVALID_REQUEST" and error.get("message", "").startswith(unknown):
-        return False
-    raise Stop("Cannot check mlld host module support.")
 
 
 class EndChat(Exception):
@@ -624,15 +589,8 @@ class Driver:
     def transcript(self):
         return imagefiles.outgoing(self.host, self.host.provider.name)
 
-    @staticmethod
-    def expected_ask(ask, question, label, *, free_text=True):
-        return (ask.get("source") == "person" and ask.get("menu") == "developer"
-                and bool(ask.get("freeText")) == free_text
-                and ask.get("question") == [{"text": question, "agentWritten": False}]
-                and ask.get("options") == [{"id": "1", "label": label, "agentWritten": False}])
-
     def prompt_reply(self, ask, pending):
-        if not pending or not self.expected_ask(ask, "Next message", "End chat"):
+        if not pending or not expected_ask(ask, "Next message", "End chat"):
             raise Stop("Unexpected question from agent.mld")
         answer, ack = pending
         # Persistent chat waits inside the same execution. Finish before waiting, not at driver exit.
@@ -678,15 +636,10 @@ class Driver:
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = legacy = awaiting_result = None
+        pending = active = awaiting_result = None
         next_slot = 0
         closing = False
         stack = contextlib.ExitStack()
-
-        def update(ack, path="ack"):
-            updated = live.request("state:update", requestId=req.id, path=path, value=ack).wait(10)
-            if "error" in updated:
-                raise Stop("Cannot deliver the updated context to agent.mld")
 
         def commit(plan):
             nonlocal deadline, pending, active, closing
@@ -718,6 +671,8 @@ class Driver:
 
         def service(name, argument):
             nonlocal next_slot, awaiting_result, closing
+            if pending is not None:
+                raise Stop("Unexpected host callback while waiting for input")
             if name == "commit":
                 return commit(argument)
             if closing:
@@ -762,48 +717,18 @@ class Driver:
             result.update(interrupted=self.interrupted, redirected=bool(self.redirects))
             return result
 
-        def receive(frame):
-            nonlocal deadline, pending, legacy
-            waiting = pending is not None or legacy is not None
-            if frame["type"] == "host:call":
-                if not native or waiting:
-                    raise Stop("Unexpected host callback from agent.mld")
-                call_id, name, argument = host_call(frame, req.id)
-                value = service(name, argument)
-                check_timeout(None, None)
-                result = live.request("host:result", requestId=req.id, callId=call_id,
-                                      value=value, labels=[".untrusted"]).wait(10)
-                if "error" in result:
-                    raise Stop("Cannot deliver host response to agent.mld")
-                return
-            if frame["type"] == "guard_ask":
-                ask = frame["guard_ask"]
-                if legacy is not None:
-                    name, value = legacy
-                    question, slot = LEGACY_RECEIPTS[name]
-                    if not self.expected_ask(ask, question, "Ready", free_text=False):
-                        raise Stop("Unexpected host question from agent.mld")
-                    result = service(name, value)
-                    check_timeout(None, None)
-                    if slot:
-                        update(result, slot)
-                    reply = {"chosen": "1"}
-                    legacy = None
-                else:
-                    ack, reply = self.prompt_reply(ask, pending)
-                    pending = None
-                    if ack is not None:
-                        update(ack)
-                    deadline = time.monotonic() + 3600
-                result = live.request("ask:answer", requestId=req.id, askId=ask["askId"], **reply).wait(10)
-                if "error" in result:
-                    raise Stop("Cannot deliver input to agent.mld")
-                return
-            if frame["type"] != "state:write":
-                return
-            path, value = frame["write"]["path"], frame["write"]["value"]
+        def prompt(ask):
+            nonlocal deadline, pending
+            result = self.prompt_reply(ask, pending)
+            pending = None
+            deadline = time.monotonic() + 3600
+            return result
+
+        def write(change, awaiting_receipt):
+            waiting = pending is not None or awaiting_receipt
+            path, value = change["path"], change["value"]
             if path == "display" and self.auxiliary is None and not self.diagnostic:
-                turn, event, data = display_event(frame["write"])
+                turn, event, data = display_event(change)
                 # State writes may trail synchronous open_batch and commit callbacks.
                 if type(turn) is not int or turn > self.host.meta["turn"] + 1:
                     raise Stop("Unexpected display turn from agent.mld")
@@ -812,9 +737,6 @@ class Driver:
                 return
             if waiting:
                 raise Stop("Unexpected state write from agent.mld")
-            if not native and path in LEGACY_RECEIPTS:
-                legacy = path, value
-                return
             if self.auxiliary is not None:
                 raise Stop("Unexpected state write in one-shot request")
             if path == "retry" and active is None:
@@ -826,7 +748,6 @@ class Driver:
                 raise Stop("Unexpected state write from agent.mld")
             open_batch(value)
 
-        prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
         # These counters live in session metadata, not the conversation tape. Refresh starts a new driver too.
         balance = {key: self.host.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}
         payload = {**self.settings_inputs(), "previous": self.previous, "items": self.transcript(),
@@ -838,21 +759,17 @@ class Driver:
         check_timeout(None, None)
         native = supports_host_modules(live)
         check_timeout(None, None)
-        entry = "hosted-agent.mld" if native else "agent.mld"
-        if native:
-            prompts["hostModules"] = {HOST_MODULE: HOST_FUNCTIONS}
-        req = live.request("execute", filepath=str(Path(live.cwd) / entry), payload=payload,
-                           state={"ack": {"turn": 0}}, tape=False, **prompts)
+        exchange = Exchange(live, CONSOLE, native, service, check_timeout, Stop)
         try:
             with stack:
-                frame = req.wait(float("inf"), receive, check_timeout)
+                frame = exchange.execute(payload, state={"ack": {"turn": 0}}, prompt=prompt, write=write)
         finally:
             if self.line_preview:
                 self.line_preview.clear()
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
-        if active is not None or legacy is not None or pending is not None:
+        if active is not None or pending is not None:
             raise Stop("Incomplete turn exchange from agent.mld")
         return json.loads(frame["result"]["output"])
 
