@@ -22,7 +22,9 @@ exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback, d
   let @data = @change.data
   let @rows = @data.isArray() ? @data : @data.items
   if @draft != null && (!@rows.isArray() || !@rows.every(@item.isObject())) [ bail "Invalid pending transcript" ]
-  if @change.draft && (@draft < 0 || @draft > @rows.length) [ bail "Invalid pending transcript boundary" ]
+  if @change.draft && (!@draft.isNumber() || @draft % 1 != 0 || @draft < 0 || @draft > @rows.length) [
+    bail "Invalid pending transcript boundary"
+  ]
   let @items = @change.draft ? @rows.slice(0, @draft) : @rows
   if !@items.isArray() || !@items.every(@item.isObject()) [
     let @warning = { kind: "invalid", detail: 'expected {"items": [ {...}, ... ]}' }

@@ -27,8 +27,12 @@ def conversation(binary, directory):
     return contextlib.closing(History(binary, directory, session=key))
 
 
-def resume(history, meta, *, error=HistoryError, **options):
-    saved = history.replay(recover=True, **options)
+def resume(history, meta, *, error=HistoryError, provider=None, raw=None, **options):
+    # Send file facts, not editable rows or credentials, to the verified replay process.
+    keys = ("draft_turn", "draft_prefix", "transcript_edit_pending", "transcript_view", "transcript_sha")
+    working = {key: meta.get(key) for key in keys}
+    working.update(provider=provider, current=agent.sha(raw) if raw is not None else None)
+    saved = history.replay(recover=True, working=working, **options)
     if saved["turn"] != meta.get("turn"):
         raise error("Session metadata and the last completed turn disagree. Inspect the session with --history.")
     history.withheld.update(saved["withheld"])
@@ -36,10 +40,7 @@ def resume(history, meta, *, error=HistoryError, **options):
 
 
 def pending_prefix(saved, meta, read):
-    # An unanswered submission is not on the committed tape. Only its pending edited prefix survives.
-    if not saved["replace_pending"] or meta.get("draft_turn") != saved["turn"]:
-        return None
-    length = meta.get("draft_prefix")
+    length = saved["window"]["draft"]
     if length is None:
         return None
     try:

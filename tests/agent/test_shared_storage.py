@@ -254,14 +254,54 @@ def test_missing_opening_plan_stops_before_dispatch(shared_session, monkeypatch,
 
 @pytest.mark.parametrize("wrapped", [False, True])
 def test_draft_prefix_is_scoped_to_its_turn_and_file(wrapped):
-    saved = dict(replace_pending=True, turn=3)
+    saved = dict(window=dict(draft=1))
     rows = [{"role": "user", "content": "edit"}, {"role": "user", "content": "unanswered"}]
     raw = json.dumps({"items": rows} if wrapped else rows).encode()
     meta = dict(draft_turn=3, draft_prefix=1, transcript_sha=stream.agent.sha(raw))
     assert sessions.pending_prefix(saved, meta, lambda: raw) == rows[:1]
     assert sessions.pending_prefix(saved, meta, lambda: b"new offline edit") is None
-    stale = dict(meta, draft_turn=2)
-    assert sessions.pending_prefix(saved, stale, lambda: pytest.fail("read a stale draft")) is None
+    assert sessions.pending_prefix(dict(window=dict(draft=None)), meta, lambda: pytest.fail("stale read")) is None
     for length in (-1, True, 3):
         with pytest.raises(stream.HistoryError, match="boundary"):
-            sessions.pending_prefix(saved, dict(meta, draft_prefix=length), lambda: raw)
+            sessions.pending_prefix(dict(window=dict(draft=length)), meta, lambda: raw)
+
+
+def test_replay_selects_view_and_draft_only_for_matching_checkpoint(shared_session):
+    server, folder = shared_session
+    server.script.extend([[fakes.say("accepted")]])
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        assert web.submit("first")[0] == "replied"
+    meta = fakes.meta(folder)
+    raw = (folder / "transcript.json").read_bytes()
+    with sessions.conversation(stream.interpreter(), folder) as history:
+        def window(data, source=raw, provider="openai-responses"):
+            return sessions.resume(history, data, raw=source, provider=provider)["window"]
+
+        assert window(meta)["source"] == "view"
+        assert window(meta, raw + b" ")["source"] == "edit"
+        assert window(meta, None)["source"] == "tape"
+        assert window(meta, provider="anthropic")["source"] == "tape"
+        assert window(dict(meta, transcript_edit_pending=True))["source"] == "tape"
+        history.open()
+        history.submit([dict(text="unanswered", images=[], before=[])], "")
+        assert window(dict(meta, draft_turn=0, draft_prefix=1))["source"] == "tape"
+        draft = dict(meta, draft_turn=1, draft_prefix=0)
+        assert window(draft) == {"source": "draft", "draft": 0}
+        assert window(draft, raw + b" ")["source"] == "edit"
+
+
+def test_resume_projection_preserves_grouped_prefix_and_empty_fallback(provider_call):
+    prefix = [dict(type="function_call", call_id=k, name="mlld", arguments="{}") for k in ("a", "b")]
+    rows = prefix + [dict(type="function_call_output", call_id="a", output="first")]
+
+    def project(items, length, draft=None, rollback=None):
+        return provider_call("resumeView", module="./session-view.mld", provider="openai-chat", items=items,
+                             savedLen=length, draft=draft, rollback=rollback)
+
+    repaired = project(rows, len(prefix))
+    assert repaired["saved_len"] == 1 and len(repaired["items"][0]["tool_calls"]) == 2
+    assert repaired["items"][1]["content"] == "first"
+    changed = project(rows, len(rows), draft=[])
+    assert changed["saved_len"] == 0 and changed["items"] == [] and changed["rollback"] == repaired["items"]
+    assert project(rows, len(rows), draft=prefix, rollback=[])["rollback"] == []

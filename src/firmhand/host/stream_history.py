@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import json
 
-from firmhand.runtime import agent
-
 from .history import HistoryError
 from .sessions import conversation, pending_prefix, resume
 
@@ -14,44 +12,32 @@ def restore(host, binary, raw):
     # Never promote the working file to accepted history just because it exists.
     with conversation(binary, host.h) as history:
         meta = host.meta
-        saved = resume(history, meta)
+        provider = host.cfg.get("provider") or "openai-responses"
+        saved = resume(history, meta, provider=provider, raw=raw)
         host.withheld.update(history.withheld)
         host.last_account = saved.get("account_tag")
         host.recovery = saved.get("recovery")
-        provider = host.cfg.get("provider") or "openai-responses"
-        # Reuse the exact editing view (including provider extensions) only when its digest is on tape.
-        digest = saved.get("view_sha")
-        if (digest and not host.recovery and not saved["replace_pending"] and saved.get("rollback") is None
-                and not host.edited_pending and digest == meta.get("transcript_sha")
-                and provider == meta.get("transcript_view") and raw is not None and agent.sha(raw) == digest):
+        source = saved["window"]["source"]
+        if source == "view":
             host.items = host.redact(json.loads(raw)["items"])
             host.saved_len = host.recorded_length = host.rollback_at = len(host.items)
             host.saved_bytes = len(raw)
             return
         if host.recovery:
             host.meta.update(saved["meta"])
-        items = host.redact(saved["items"])
         fallback = saved.get("rollback")
-        if fallback is not None:
-            fallback = host.redact(fallback)
-        changed = raw is not None and agent.sha(raw) != meta.get("transcript_sha")
         draft = pending_prefix(saved, meta, lambda: raw)
-        if draft is not None:
-            if fallback is None:
-                fallback = items
-            items = host.redact(draft)
-        view = history.pure("session-view.mld", "projectContext", provider=provider, items=items, rollback=fallback)
+        view = history.pure("session-view.mld", "resumeView", provider=provider, items=host.redact(saved["items"]),
+                            rollback=host.redact(fallback) if fallback is not None else None,
+                            draft=host.redact(draft) if draft is not None else None, savedLen=saved["saved_len"])
         host.items = view["items"]
         host.rollback = view.get("rollback")
         host.edited_pending = host.rollback is not None
-        host.saved_len = host.rollback_at = len(host.items)
-        if host.recovery:
-            prefix = history.pure("session-view.mld", "projectContext", provider=provider,
-                                  items=items[:saved["saved_len"]], rollback=None)
-            host.saved_len = len(prefix["items"])
+        host.saved_len = view["saved_len"]
+        host.rollback_at = len(host.items)
         host.transcript_sha = meta.get("transcript_sha", "")
         host.saved_bytes = len(raw or b"")
-        if changed:
+        if source == "edit":
             host.load_transcript_if_edited(when="between turns", raw=raw)
             host.offline_notice = host.notes.pop()
         if host.recovery:

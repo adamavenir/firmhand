@@ -19,6 +19,8 @@ if !@key.isString() || !@key.match(/^[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$/) [ bail "In
 if @isResume && (@info.id != @launch.id || @info.cwd != @launch.workspace) [
   bail "Resume from the original working directory."
 ]
+const @metaPath = `${@directory}/.state/meta.json`
+const @meta = @isResume ? <@metaPath> : null
 if @reading [
   >> Use the session as the tape root but never import code from it.
   let @script = <./history.mld>
@@ -27,8 +29,9 @@ if @reading [
   let @import = @quoted.trim().slice(1, -1).trim().slice(0, -1)
   let @marker = 'from "./'
   let @source = @script.split(@marker).join(`from ${@import}`)
+  let @working = { draft_turn: @meta.draft_turn, draft_prefix: @meta.draft_prefix }
   let @readParams = { filePath: `${@directory}/history.mld`, script: @source, tape: false,
-                      payload: { session: @key, recover: true } }
+                      payload: { session: @key, recover: true, working: @working } }
   show @key
   => { method: "process", id: 1, params: @readParams }
 ]
@@ -41,8 +44,6 @@ const @snapshot = @isResume ? <@history> : null
 if @isResume && !@snapshot.result.output [ bail "Cannot replay verified session history" ]
 const @encoded = @snapshot.result.output ?? "null"
 const @restored = @encoded | @parse.strict
-const @metaPath = `${@directory}/.state/meta.json`
-const @meta = @isResume ? <@metaPath> : null
 if @isResume && (!@restored.turn || @restored.turn != @meta.turn || !@meta.session_id.match(/^[0-9a-f]{32}$/)) [
   bail "Session metadata and the last completed turn disagree"
 ]

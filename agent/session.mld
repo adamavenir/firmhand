@@ -32,11 +32,9 @@ exe @openSession(start, input, save, read, image) = [
   let @fallback = @input.plan.edit.rollback == "restore" ? @redact(@saved.rollback, @hidden) : null
   let @prefix = @saved ? @saved.items.slice(0, @saved.saved_len) : []
   let @tail = @saved ? @saved.items.slice(@saved.saved_len) : []
-  >> A failed request has no new tape checkpoint. Only the edited prefix survives, not the unanswered prompt.
-  let @draft = @saved.replace_pending && @meta.draft_turn == @prior.turn ? @meta.draft_prefix : null
   let @edit = match [
     @saved => @loadEdit(@read, @prefix, @tail, @hidden, @meta.last_context_tokens, true, @input.transfer, @fallback,
-                        @draft, @input.meta.transcript_view)
+                        @saved.window.draft, @input.meta.transcript_view)
     * => { items: [], notices: [] }
   ]
   let @frozen = @edit.changed ? @images(@edit.items, @image, false, @start.options.image_max_bytes) : @edit.items

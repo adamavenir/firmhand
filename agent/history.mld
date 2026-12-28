@@ -202,8 +202,26 @@ exe @timeline(session) = [
   => @rows.flat().filter(@item != null)
 ]
 
+>> Only the verified checkpoint can authorize a cached editing view. A later unanswered submission
+>> disqualifies that view; keep its edited prefix, never the prompt or an older turn's draft.
+exe @resumeWindow(saved, file) = [
+  let @dirty = @saved.recovery != null || @saved.replace_pending || @saved.rollback != null
+  let @same = @file.current != null && @file.current == @file.transcript_sha
+  let @exact = @same && @file.provider && @file.provider == @file.transcript_view && @file.current == @saved.view_sha
+  let @draft = @saved.replace_pending && @saved.recovery == null && @file.draft_turn == @saved.turn
+  let @source = match [
+    @file.current != null && !@same => "edit"
+    @draft && @file.draft_prefix != null => "draft"
+    @exact && !@dirty && !@file.transcript_edit_pending => "view"
+    * => "tape"
+  ]
+  => { source: @source, draft: @source == "draft" ? @file.draft_prefix : null }
+]
+
 const @args = @input.sdk
-const @restored = @restore(@args.session, @args.turn, @args.branch, @args.recover, @args.source)
+const @saved = @restore(@args.session, @args.turn, @args.branch, @args.recover, @args.source)
+const @opening = @args.working && @saved.turn ? @resumeWindow(@saved, @args.working) : null
+const @restored = @opening ? { ...@saved, window: @opening } : @saved
 if @args.timeline && @restored.status != "missing" [
   => { ...@restored, timeline: @timeline(@args.session) }
 ]

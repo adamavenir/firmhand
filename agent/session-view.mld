@@ -1,6 +1,7 @@
 import { @chatMessages, @chatOutput } from "./providers/chat.mld"
 import { @anthropicView, @outputItem } from "./providers/anthropic.mld"
 import { @userItem, @developer, @advance } from "./transcript.mld"
+import { @editTransition } from "./edits.mld"
 import { @userRecord, @checkpoint } from "./recording.mld"
 
 >> The editable file can use the provider's image and tool syntax. Tape entries always use the same
@@ -54,6 +55,19 @@ exe @projectContext(provider, items, rollback) = [
   => { items: @view(@provider, @items), rollback: @view(@provider, @rollback) }
 ]
 
+>> Project the saved prefix separately only for an interrupted batch. One provider row may represent
+>> several canonical calls, so a tape offset cannot index the editable view directly.
+exe @resumeView(provider, items, rollback, draft, savedLen) = [
+  let @merge = @editTransition("merge", { fallback: @rollback != null }, { between: true })
+  let @capture = @draft != null && @merge.rollback == "capture"
+  let @context = @projectContext(@provider, @draft ?? @items, @capture ? @items : @rollback)
+  let @length = match [
+    @draft != null || @savedLen == @items.length => @context.items.length
+    * => @view(@provider, @items.slice(0, @savedLen)).length
+  ]
+  => { ...@context, saved_len: @length }
+]
+
 >> A recorded prompt must be a submission, never text inferred from a replacement or an edited tool result.
 exe @promptRecord(row) = [
   let @parts = @row.content
@@ -91,4 +105,4 @@ exe @viewCheckpoint(provider, batch, mode, window, account, rollback, hidden, di
   => [...@users, ...@records.slice(0, -1), { ...@last, data: @data }]
 ]
 
-export { @canonical, @projectContext, @viewCheckpoint }
+export { @resumeView, @canonical, @projectContext, @viewCheckpoint }
