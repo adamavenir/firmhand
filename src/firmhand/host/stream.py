@@ -147,9 +147,6 @@ class StreamingClient(agent.StreamHost):
 
     def append_note(self, text):
         before = len(self.items)
-        if self.edited_pending and self.rollback is not None:
-            # Removing reasoning may have shortened the prefix before this repair note. Mirror the note too.
-            self.rollback_at = min(self.rollback_at, before)
         super().append_note(text)
         if self.prompt_tail and len(self.items) > before:
             self.prompt_tail.append(False)
@@ -380,6 +377,20 @@ class StreamingClient(agent.StreamHost):
         self.edited_pending = rollback is not None
         self.rollback_at = len(items)
         self.save_transcript()
+
+    def strip_rejected(self, kind):
+        with self.private_planner() as edits:
+            rows = edits.pure("response.mld", "repairRows", provider=self.provider.name, kind=kind,
+                              items=edits.redact(self.items), marker=providers.IMAGE_REMOVED)
+        if rows is None or rows == self.items:
+            return False
+        if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
+                or len(rows) > len(self.items) or (kind == "images" and len(rows) != len(self.items))):
+            raise HistoryError("Invalid streaming repair")
+        if self.edited_pending and self.rollback is not None:
+            self.rollback_at -= len(self.items) - len(rows)
+        self.items = rows
+        return True
 
     def repair_tool_pairs(self):
         def pair(items, text):

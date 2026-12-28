@@ -648,6 +648,43 @@ def test_only_one_matching_repair_runs_per_failure(client):
     assert not client.waits
 
 
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
+def test_stream_native_image_and_reasoning_repairs(client, monkeypatch, provider):
+    use_tool_provider(client, monkeypatch, provider)
+    client.cfg.update(provider=provider)
+    client.before_submit()
+    private = "prior-private-reasoning"
+    signature = {"google": {"thought_signature": "tool-signature"}}
+    text = {"type": "text", "text": "kept text"}
+    if provider == providers.RESPONSES:
+        client.items = [{"type": "reasoning", "encrypted_content": private},
+                        {"role": "user", "content": [{"type": "input_image"}, text]}]
+        count = 1
+    elif provider == providers.ANTHROPIC:
+        client.items = [{"role": "assistant", "content": [{"type": "thinking", "signature": private},
+                                                           {"type": "redacted_thinking", "data": private}, text]},
+                        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a",
+                                                      "content": [text, {"type": "image"}]}, {"type": "image"}]}]
+        count = 2
+    else:
+        client.items = [{"role": "assistant", "reasoning": private, "reasoning_content": private,
+                         "reasoning_details": [{"text": private}], "tool_calls": [{"extra_content": signature}]},
+                        {"role": "user", "content": [text, {"type": "image_url"}, {"type": "input_image"},
+                                                      {"type": "image"}]}]
+        count = 3
+    for method in ("strip_images", "strip_reasoning"):
+        monkeypatch.setattr(client.provider, method, lambda *_: pytest.fail("legacy repair"))
+    client.script = [providers.HTTPStatusError(400, "invalid image or reasoning signature")] * 3
+    assert client.run_turn()[0] == "error"
+    first, second, last = map(str, client.sends)
+    assert private in first and private in second and private not in last
+    assert last.count(providers.IMAGE_REMOVED) == count and "kept text" in last
+    if provider in (providers.CHAT, providers.COPILOT):
+        assert client.items[0]["tool_calls"] == [{"extra_content": signature}]
+    assert "kept text" not in str(client.actions) and private not in str(client.actions)
+    assert private not in str(fakes.transcript(client.h))
+
+
 def test_subscription_exhaustion_is_not_a_rate_limit_retry(client):
     body = json.dumps({"error": {"code": agent.USAGE_LIMIT_CODE}})
     client.script = [providers.StreamFailure(agent.USAGE_LIMIT_CODE, body, 1)]

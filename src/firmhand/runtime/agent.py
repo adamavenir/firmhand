@@ -1638,6 +1638,11 @@ class StreamHost(SessionHost):
                     vision=bool(re.search(r"\b(?:image|vision|multimodal)\b", exc.body, re.I)),
                     reasoning=bool(re.search(r"reasoning|encrypted|thinking|signature|thought", exc.body, re.I)))
 
+    def strip_rejected(self, kind):
+        if kind == "images":
+            return self.provider.strip_images(self.items)
+        return self.provider.strip_reasoning(self.items)
+
     def apply_stream_repair(self, kind, exc, note):
         if kind == "pairs":
             return bool(self.repair_tool_pairs())
@@ -1648,12 +1653,11 @@ class StreamHost(SessionHost):
             self.items = json.loads(last_good.read_text(encoding="utf-8"))["items"]
             self.journal("transcript_revert", error=exc.body[:1500])
             self.edited_pending = False
-        elif kind == "images" and self.provider.strip_images(self.items):
+        elif kind == "images" and self.strip_rejected(kind):
             # A rejected image part poisons every later request, including crash resumes: drop the attachments
             # and keep going rather than losing the run.
-            # strip_images already leaves the existing rejection marker in place of each image.
             self.journal("image_strip", error=exc.body[:1000])
-        elif kind == "reasoning" and self.provider.strip_reasoning(self.items):
+        elif kind == "reasoning" and self.strip_rejected(kind):
             # Encrypted reasoning only verifies for the model that produced it, e.g. after /model.
             self.journal("reasoning_strip", error=exc.body[:1000])
         else:

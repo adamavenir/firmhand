@@ -1,4 +1,4 @@
-import { @notice, @userItem, @resultItem } from "./transcript.mld"
+import { @notice, @userItem, @resultItem, @replaceImages } from "./transcript.mld"
 import { @chatIds } from "./providers/chat.mld"
 import { @digest, @tokenUsage, @pick, @messageText } from "./providers/openai.mld"
 import { @assistantEvents, @usageEvent } from "./events.mld"
@@ -10,6 +10,31 @@ exe @withoutReasoning(message) = [
 ]
 
 exe @thinkingBlock(block) = [ => @block.type == "thinking" || @block.type == "redacted_thinking" ]
+
+>> Only the private planner sees editable history. Null means that another attempt would send the same request.
+exe @repairRows(provider, items, kind, marker) = [
+  if !["images", "reasoning"].includes(@kind) => bail "Unknown streaming repair"
+  let @responses = @provider == "openai-responses"
+  let @anthropic = @provider == "anthropic"
+  let @images = @kind == "images"
+  let @kinds = match [
+    @responses => (["input_image"])
+    @anthropic => (["image"])
+    * => (["image_url", "input_image", "image"])
+  ]
+  let @replacement = { type: @responses ? "input_text" : "text", text: @marker }
+  let @clean = for @row in @items if @images || !@responses || @row.type != "reasoning" [
+    if @images [
+      if !@row.content.isArray() [ => @row ]
+      => { ...@row, content: @replaceImages(@row.content, @kinds, @replacement, @anthropic) }
+    ]
+    if @responses [ => @row ]
+    if !@anthropic [ => @withoutReasoning(@row) ]
+    if @row.role != "assistant" || !@row.content.isArray() [ => @row ]
+    => { ...@row, content: @row.content.filter(!@item.isObject() || !@thinkingBlock(@item)) }
+  ]
+  => @clean == @items ? null : @clean
+]
 
 >> Only assistant messages carry Chat reasoning. Tool vendor envelopes can contain required signatures.
 exe @retain(output, keep) = [
@@ -143,4 +168,4 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   => { batch: @batch, calls: @response.calls, blanks: @plan.blanks }
 ]
 
-export { @completion, @responsePlan, @streamDigest }
+export { @completion, @responsePlan, @streamDigest, @repairRows }

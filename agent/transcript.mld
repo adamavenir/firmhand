@@ -104,6 +104,19 @@ exe @recoveryNotes(http) = [
   }
 ]
 
+>> Anthropic allows an image inside a tool result. Don't recurse into arbitrary vendor data or tool arguments.
+exe @replaceImages(parts, kinds, replacement, nested) = [
+  let @clean = for @part in @parts => match [
+    !@part.isObject() => @part
+    @kinds.includes(@part.type) => @replacement
+    @nested && @part.type == "tool_result" && @part.content.isArray() => [
+      => { ...@part, content: @replaceImages(@part.content, @kinds, @replacement, true) }
+    ]
+    * => @part
+  ]
+  => @clean
+]
+
 >> A failed edit must not erase completed calls or the new prompt. The saved fallback includes both.
 exe @recoverInput(items, rollback, reason, marker) = [
   if @reason.edit && @rollback.isArray() [
@@ -112,12 +125,10 @@ exe @recoverInput(items, rollback, reason, marker) = [
   ]
   if !@reason.images [ => null ]
   let @kinds = ["input_image", "image_url", "image"]
-  let @clean = for @it in @items [
-    if @it.role != "user" || !@it.content.isArray() [ => @it ]
-    let @parts = for @part in @it.content [
-      => @kinds.includes(@part.type) ? { type: "input_text", text: @marker } : @part
-    ]
-    => { ...@it, content: @parts }
+  let @replacement = { type: "input_text", text: @marker }
+  let @clean = for @it in @items => match [
+    @it.role != "user" || !@it.content.isArray() => @it
+    * => { ...@it, content: @replaceImages(@it.content, @kinds, @replacement, false) }
   ]
   if @clean == @items [ => null ]
   => { kind: "image_strip", items: @clean }
@@ -169,4 +180,4 @@ exe @resultItem(provider, id, output) = [
 ]
 
 export { @resultItem, @notice, @statusLine, @turnRoute, @userItem, @summaries, @finishTurn, @advance,
-         @recoveryNotes, @recoverInput, @portable }
+         @recoveryNotes, @recoverInput, @replaceImages, @portable }
