@@ -178,4 +178,17 @@ exe @responsePlan(reply, cfg, totals, balance, request, previousBlanks) = [
   => { ...@plan, batch: @batch }
 ]
 
-export { @retain, @batchPlan, @responsePlan, @streamDigest, @repairRows }
+>> Only disposition, calls and billing measurements leave the private provider interpreter.
+exe @received(cfg, reply, prior) = [
+  >> A cache refresh can charge the session between checkpoints.
+  let @kind = @reply.refused ? "refused" : @reply.disposition
+  let @decision = { disposition: @kind, calls: @reply.calls }
+  let @plan = @batchPlan(@decision, @cfg, @reply.billing, null, @prior.blanks)
+  >> A delta can replay a tail of user prompts, but not interleaved notes or a revised prefix.
+  let @prefix = @reply.prefix
+  let @changed = @prefix.recorded == null || @prefix.slots != @prefix.prompts
+  let @dirty = @changed || @prefix.rows != (@prefix.recorded ?? 0) + @prefix.slots
+  => { ...@plan, batch: { ...@plan.batch, turn: @reply.turn, view: { dirty: @dirty } } }
+]
+
+export { @received, @retain, @batchPlan, @responsePlan, @streamDigest, @repairRows }

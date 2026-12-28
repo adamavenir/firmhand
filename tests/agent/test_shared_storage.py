@@ -15,6 +15,36 @@ from firmhand.host.workspace import Project
 from .support import configure_api, replay_screen
 
 
+def test_hosted_clients_use_one_batch_protocol(shared_session, monkeypatch):
+    server, folder = shared_session
+    callbacks = []
+    service = stream.HostedBatch.__call__
+
+    def observe(self, name, packet):
+        if name != "request":
+            number = packet["number"] if name in ("workspace", "save_result") else None
+            callbacks.append((name, number))
+        return service(self, name, packet)
+
+    monkeypatch.setattr(stream.HostedBatch, "__call__", observe)
+    monkeypatch.setattr(driver.Driver, "tool_mlld", lambda *args: "ok")
+    calls = [fakes.call("mlld", k, source="show 1") for k in (1, 2)]
+    server.script.extend([calls, [], [fakes.say("done")]] * 2)
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        web.execute_script = lambda *a, **kw: "ok"
+        assert web.submit("first") == ("replied", "done")
+    opening, facts, commit = ("open_batch", None), ("turn_facts", None), ("commit", None)
+    expected = [opening, ("workspace", 0), ("workspace", 1), ("save_result", 1), ("workspace", 2),
+                ("save_result", 2), facts, commit, opening, facts, commit, ("pause", None),
+                opening, facts, commit]
+    assert callbacks == expected
+    callbacks.clear()
+    assert driver.main(["--resume", folder.name, "-p", "second"]) == 0
+    assert callbacks == expected
+    assert fakes.meta(folder)["model_calls"] == 6
+
+
 def test_stream_console_resume(shared_session, capsys):
     server, folder = shared_session
     server.script.extend([[fakes.call("mlld", 1, source='show "first"')], [fakes.say("second")],

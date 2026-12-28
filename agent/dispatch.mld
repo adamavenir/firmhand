@@ -60,7 +60,8 @@ exe @dispatch(turn, calls, timeout, services, direct, warming = null) = [
     let @hidden = @previous.withheld.includes(@call.call_id)
     let @observed = @runTool(@direct, @request, @hidden, @services, @previous.cache)
     let @facts = @observed.facts
-    if !@direct && (@facts.call_id != @call.call_id || !@facts.withheld.isBoolean()) [
+    let @sameSlot = @facts.turn == @turn && @facts.number == @index + 1
+    if !@direct && (!@sameSlot || @facts.call_id != @call.call_id || !@facts.withheld.isBoolean()) [
       bail "Unexpected workspace result"
     ]
     let @plan = @toolOutcome(@call.call_id, @skip, @action, @facts)
@@ -71,6 +72,7 @@ exe @dispatch(turn, calls, timeout, services, direct, warming = null) = [
       @persist(@direct.save, { records: @plan.records, journal: @entries.map({ ...@item, turn: @turn }) })
     ]
     let @next = @direct ? @slot : @services.save_result({ ...@slot, plan: @plan })
+    if !@direct && @next.saved != @call.call_id => bail "Unexpected workspace save"
     let @protect = @direct && @facts.withheld && !@hidden
     let @ids = @protect ? [...@previous.withheld, @call.call_id] : @previous.withheld
     continue { receipt: @next, cache: @observed.cache,

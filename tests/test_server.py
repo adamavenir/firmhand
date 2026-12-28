@@ -1388,7 +1388,7 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
             assert params["hostModules"] == {"@firmhand/provider": {"sending": ["wire"]}}
             preflight.append((self, req.id))
             posts.append((params["payload"]["provider"], params["tape"]))
-        if method == "execute" and params["filepath"].endswith("stream.mld"):
+        if method == "execute" and params["filepath"].endswith("hosted-agent.mld"):
             executions.append((req.id, params.get("hostModules")))
         if method == "host:result":
             if (self, params["requestId"]) in preflight:
@@ -1431,9 +1431,9 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         assert not probes
         (request_id, bindings), = executions
         assert posts == [("openai-responses", False)]
-        assert bindings == {"@firmhand/stream": {"exchange": ["action"]}}
-        assert not preflight and not receipts and len(results) == len(actions)
-        assert len({call_id for _, call_id, _ in results}) == len(actions)
+        assert bindings == {"@firmhand/driver": stream.HOSTED.functions}
+        assert not preflight and not receipts and len(results) == len(actions) + 2
+        assert len({call_id for _, call_id, _ in results}) == len(results)
         assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
         assert next(e for e in seen if e["type"] == "turn_end")["status"] == "stopped_max_turns"
         assert len(srv.requests) == 1
@@ -1629,30 +1629,34 @@ def test_stream_display_retries_without_unsupported_options_and_accepts_json(pro
 
 def test_streaming_dispatch_rejects_duplicate_and_fractional_timeout():
     from unittest.mock import Mock
-    from firmhand.host.connection import Stop
+    from firmhand.host.exchange import HostedBatch
     from firmhand.host.stream import HistoryError, StreamTurn
 
     host = Mock(cfg={}, meta={"cost_usd": 0, "turn": 1})
     turn = StreamTurn(host, Mock())
-    turn.phase, turn.index = "tool", 0
+    turn.phase = "accepted"
     turn.calls = [{"name": "mlld", "call_id": name} for name in ("first", "second")]
-    action = {"op": "tool", "turn": 1, "index": 0.0, "id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
-    with pytest.raises(HistoryError, match="Out-of-order"):
-        turn.apply({**action, "turn": 0})
-    with pytest.raises(Stop, match="Unexpected workspace timeout"):
-        turn.apply({**action, "timeout": 2.5})
+    service = HostedBatch(turn.service, HistoryError)
+    service.active = {"turn": 1, "calls": ["first", "second"]}
+    service("workspace", {"turn": 1, "number": 0})
+    action = {"turn": 1, "number": 1.0, "call_id": "first", "args": {"source": "show 1"}, "timeout": 2.0}
+    with pytest.raises(HistoryError, match="workspace slot"):
+        service("workspace", {**action, "turn": 0})
+    with pytest.raises(HistoryError, match="Unexpected workspace timeout"):
+        service("workspace", {**action, "timeout": 2.5})
     host.start_tool.assert_not_called()
-    turn.apply(action)
+    turn.planner.tool_facts.return_value = {"call_id": "first"}
+    service("workspace", action)
     assert type(turn.seconds) is int and turn.seconds == 2
-    with pytest.raises(HistoryError, match="Unexpected stream operation"):
-        turn.apply(action)
-    with pytest.raises(HistoryError, match="Out-of-order"):
-        turn.apply({**action, "op": "result", "index": 1})
+    with pytest.raises(HistoryError, match="Unexpected tool dispatch"):
+        service("workspace", action)
+    with pytest.raises(HistoryError, match="workspace slot"):
+        service("save_result", {"turn": 1, "number": 2})
     with pytest.raises(HistoryError, match="Invalid streamed tool outcome"):
-        turn.apply({**action, "op": "result", "item": {}})
+        service("save_result", {"turn": 1, "number": 1, "plan": {"item": {"call_id": "first"}}, "item": {}})
     host.finish_tool.assert_not_called()
-    with pytest.raises(HistoryError, match="Unexpected stream operation"):
-        turn.apply({"op": "commit"})
+    with pytest.raises(HistoryError, match="Unexpected turn commit"):
+        service("commit", {})
     host.start_tool.assert_called_once()
     host.commit_stream.assert_not_called()
 

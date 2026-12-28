@@ -1595,7 +1595,6 @@ class StreamHost(SessionHost):
                  f"({empty_replies}/2)")
         self.observe("retry", reason="the model sent an empty reply", status=None, wait_s=RETRY_DELAY_S,
                      attempt=empty_replies, max_retries=2, layer="empty")
-        self._sleep(RETRY_DELAY_S)
 
     def accept_stream(self, resp, new_items, reply, progress, notices):
         if progress is not None:
@@ -2154,6 +2153,7 @@ class Agent(StreamHost):
                 error = self.empty_stream(empty_replies, empty_replies < 3)
                 if error:
                     return "error", error
+                self._sleep(RETRY_DELAY_S)
                 continue
             empty_replies = 0
             notices = []

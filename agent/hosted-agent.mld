@@ -1,6 +1,7 @@
 import {
-  @pause, @repair, @sdk_request, @open_batch, @workspace, @save_result, @turn_facts, @commit
+  @request, @pause, @repair, @sdk_request, @open_batch, @workspace, @save_result, @turn_facts, @commit
 } from @firmhand/driver
+import { @resultItem } from "./transcript.mld"
 import { @drive } from "./loop.mld"
 
 >> External state writes can arrive after the next callback. Wait for opening before any workspace or commit.
@@ -10,9 +11,20 @@ exe @begin(batch) = [
   => @open_batch(@wire)
 ]
 
+>> A provider-shaped editing view needs the same output in its own row format.
+const @connection = @input.sdk.connection ?? null
+const @view = @connection.provider
+exe @save(packet) = [
+  let @item = @packet.plan.item
+  let @row = @view ? @resultItem(@view, @item.call_id, @item.output) : null
+  => @save_result({ ...@packet, "item"?: @row })
+]
+
 const @services = {
-  pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace,
-  open_batch: @begin, save_result: @save_result, turn_facts: @turn_facts, commit: @commit
+  request: @request, pause: @pause, repair: @repair, sdk_request: @sdk_request, workspace: @workspace,
+  open_batch: @begin, save_result: @save, turn_facts: @turn_facts, commit: @commit
 }
 const @result = @drive(@input.sdk, null, @services)
-=> @result
+>> Refusals and empty replies consumed their prompts; an abandoned request did not.
+const @discard = @result.status == "unaccepted" || @result.status == "stopped_max_cost"
+=> { ...@result, discard: @discard }

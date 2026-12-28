@@ -1,9 +1,7 @@
 import { @warming, @settled } from "./warm.mld"
-import { @received, @streamOpen, @streamCommit } from "./stream-adapter.mld"
 import { @turnLimit } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @images } from "./images.mld"
-import { @editTransition } from "./edits.mld"
 import { @repairEdit } from "./session-edits.mld"
 import { @persist, @batchMeta, @beginBatch, @endBatch } from "./session.mld"
 import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
@@ -11,10 +9,9 @@ import { @complete, @digest, @failure } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/completion.mld"
 import { @settings } from "./settings.mld"
 import { @retryPlan, @providerCode } from "./retry.mld"
-import { @responsePlan } from "./response.mld"
-import { @commitPlan } from "./turn.mld"
+import { @received, @responsePlan } from "./response.mld"
+import { @openingPlan, @commitPlan } from "./turn.mld"
 import { @advance, @userItem, @recoveryNotes, @turnRoute } from "./transcript.mld"
-import { @checkpoint } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
 >> Keep the conversation here. The driver mirrors it to disk and runs scripts without provider credentials.
@@ -115,8 +112,8 @@ exe @failureFacts(result) = [
 ]
 
 exe @recoverRequest(start, prior, items, turn, attempt, failure, services, harness) = [
-  if @services.exchange != null [
-    let @ack = @recover(@failure, @attempt.serial, @services.exchange)
+  if @start.connection != null [
+    let @ack = @recover(@failure, @attempt.serial, @services.request)
     if @ack.failed [ => null ]
     => { ...@prior, action: { op: "resume", serial: @attempt.serial } }
   ]
@@ -134,7 +131,7 @@ exe @recoverRequest(start, prior, items, turn, attempt, failure, services, harne
 
 >> Retry only this request. A repair or credential rotation must not reset the prompt's wait budget.
 exe @request(start, cfg, harness, services, prior, balance) = [
-  let @remote = @services.exchange != null
+  let @remote = @start.connection != null
   let @turn = (@prior.turn ?? 0) + 1
   >> A persistent chat or slow tool can outlive the access token acquired when this process started.
   let @canRenew = !@remote && !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
@@ -146,7 +143,7 @@ exe @request(start, cfg, harness, services, prior, balance) = [
   let @display = @cfg.interactive ? { turn: @turn } : null
   let @options = { ...@cfg, no_options: @prior.no_options, display: @display }
   let @reply = match [
-    @remote => @services.exchange(@prior.action ?? { op: "stream" })
+    @remote => @services.request(@prior.action ?? { op: "stream" })
     @cfg.provider == "copilot" => @copilot(@cfg, @items, @services)
     @harness != null => @apiComplete(@options, @images(@items, @start.image, true, null))
     @cfg.provider => @apiComplete(@options, @items)
@@ -199,29 +196,17 @@ exe @request(start, cfg, harness, services, prior, balance) = [
   => { ...@response, batch: @batch, items: @items, cache: @cache }
 ]
 
-exe @hostOpen(batch, cfg, services) = [
-  >> Host-only identity and edited snapshots are filled at the tape boundary, never sent back to this loop.
-  let @opening = match [
-    @batch.pending => @checkpoint(@batch, @cfg.model, [], null, null, true, null)
-    @batch.disposition == "refused" => @checkpoint(@batch, @cfg.model, [], null, null, false, null)
-    * => null
-  ]
-  let @accepted = @editTransition("accepted", {}, {})
-  => @services.open_batch({ ...@batch, accepted: @accepted, "opening"?: @opening })
-]
-
 >> An opening may have durably charged a response. Never retry or dispatch on an ambiguous receipt.
 exe @openBatch(start, cfg, prior, response, durable, services) = [
   let @batch = @response.batch
   let @ack = match [
-    @services.exchange != null => @streamOpen(@cfg, @batch, @response.blanks, @services.exchange)
     @start.standalone => [
       if @durable && @batch.pending [
         @beginBatch(@start, @batch, @response.items, @batchMeta(@prior, @batch), @prior.pending)
       ]
       => { opened: @batch.turn }
     ]
-    * => @hostOpen(@batch, @cfg, @services)
+    * => @services.open_batch(@openingPlan(@cfg, @batch, @response.blanks))
   ]
   if @ack.opened != @batch.turn => bail "Unexpected batch acknowledgement"
   >> Standalone persists its refusal in endBatch. Both hosts have already saved it.
@@ -238,7 +223,8 @@ exe @hostCommit(batch, cfg, services) = [
                                     @cfg.chat, @facts.interrupted, null)
   let @saved = @services.commit(@checkpointPlan)
   let @route = @checkpointPlan.route
-  => { turn: @saved.turn, route: @route, receipt: @saved, update: @checkpointPlan.update }
+  let @receipt = @checkpointPlan.update ? @saved : null
+  => { turn: @saved.turn, route: @route, cost: @saved.cost, receipt: @receipt, update: @checkpointPlan.update }
 ]
 
 >> Do not read another prompt until the common commit gate has verified this turn. While the prompt
@@ -297,9 +283,8 @@ exe @directCommit(start, prior, batch, response, tools, durable) = [
   } }
 ]
 
-exe @commitBatch(start, cfg, prior, batch, response, opened, results, durable, services) = [
+exe @commitBatch(start, cfg, prior, batch, response, results, durable, services) = [
   let @saved = match [
-    @services.exchange != null => @streamCommit(@batch, @opened, @results, @services.exchange)
     @start.standalone => @directCommit(@start, @prior, @batch, @response, @results, @durable)
     * => @hostCommit(@batch, @cfg, @services)
   ]
@@ -329,12 +314,12 @@ exe @turns(start, cfg, harness, services) = [
     }
     let @results = @dispatch(@turn, @response.calls, @cfg.timeout, @services, @direct, @response.cache)
     let @paid = @settled(@batch, @results.cache)
-    let @saved = @commitBatch(@start, @cfg, @prior, @paid, @response, @opened, @results, @harness != null, @services)
+    let @saved = @commitBatch(@start, @cfg, @prior, @paid, @response, @results, @harness != null, @services)
     if @saved.stop => done @saved.stop
     let @route = @saved.route
     if @route == "stop" && @empty => done { status: "empty" }
     if @route == "stop" => done { status: "done", answer: @paid.entry.text }
-    let @pause = @empty && !@saved.newPrompt && !@saved.paced
+    let @pause = @empty && !@saved.newPrompt
     let @delay = @pause ? @waitForRetry(0.2, @services) : true
     if !@delay => done { status: "empty", usage: @paid.usage, balance: @paid.balance }
     >> A committed response consumes a turn and clears request retries. Only a new prompt resets the limit.
@@ -351,22 +336,15 @@ exe @turns(start, cfg, harness, services) = [
 ]
 
 exe @drive(start, harness, services) = [
-  let @cfg = @settings(@start.options, @start.prices, @start.host)
-  let @timeout = @start.standalone ? @start.options.bash_timeout_s : @start.host.timeout
-  => @turns(@start, { ...@cfg, timeout: @timeout }, @harness, @services)
-]
-
-exe @streamTurn(cfg, services) = [
-  let @start = { balance: { cost_usd: @cfg.cost }, previous: { turn: @cfg.turn } }
-  let @result = @turns(@start, @cfg, null, @services)
-  >> A refusal or empty reply consumed its input. A failed request never accepted it.
-  let @discard = @result.status == "unaccepted" || @result.status == "stopped_max_cost"
-  let @status = match [
-    @result.status == "done" => "replied"
-    ["unaccepted", "refused", "empty"].includes(@result.status) => "failed"
-    * => @result.status
+  let @cfg = match [
+    @start.connection != null => @start.connection
+    * => [
+      let @configured = @settings(@start.options, @start.prices, @start.host)
+      let @timeout = @start.standalone ? @start.options.bash_timeout_s : @start.host.timeout
+      => { ...@configured, timeout: @timeout }
+    ]
   ]
-  => { status: @status, discard: @discard }
+  => @turns(@start, @cfg, @harness, @services)
 ]
 
-export { @drive, @streamTurn }
+export { @drive }

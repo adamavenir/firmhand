@@ -22,33 +22,11 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
-from .exchange import CONSOLE, INCOMPATIBLE, Exchange, display_event, expected_ask, tool_timeout
+from .exchange import HOSTED, INCOMPATIBLE, Exchange, HostedBatch, display_event, expected_ask
 from .history import History, HistoryError
 from .sessions import SESSION_ID, conversation, has_history, native_context, pending_prefix, resume, status_facts
 from .transfer import base_tag
 from .workspace import WorkspaceTools
-
-
-def workspace_slot(batch, number, packet):
-    return (batch is not None and number <= len(batch["calls"]) and isinstance(packet, dict)
-            and type(packet.get("turn")) in (int, float) and packet["turn"] == batch["turn"]
-            and type(packet.get("number")) in (int, float) and packet["number"] == number)
-
-
-def workspace_call(batch, number, intent):
-    if not workspace_slot(batch, number, intent):
-        raise Stop("Unexpected tool dispatch from agent.mld")
-    if number == 0:
-        if set(intent) != {"turn", "number"}:
-            raise Stop("Unexpected workspace gate from agent.mld")
-        return None
-    if (not isinstance(intent.get("call_id"), str) or intent["call_id"] != batch["calls"][number - 1]
-            or len(intent.keys() & {"args", "error", "skip"}) != 1):
-        raise Stop("Unexpected tool dispatch from agent.mld")
-    call = {**intent, "turn": batch["turn"], "number": number}
-    if "args" in call:
-        call["timeout"] = tool_timeout(call.get("timeout"))
-    return call
 
 
 class EndChat(Exception):
@@ -564,16 +542,12 @@ class Driver(WorkspaceTools):
             if time.monotonic() >= deadline:
                 raise Stop("Timed out waiting for the model.")
 
-        pending = active = awaiting_result = None
-        next_slot = 0
-        closing = False
+        pending = None
         stack = contextlib.ExitStack()
 
         def commit(plan):
-            nonlocal deadline, pending, active, closing
-            if not closing:
-                raise Stop("Unexpected turn commit from agent.mld")
-            batch, active, closing = active, None, False
+            nonlocal deadline, pending
+            batch = callbacks.active
             transition = self.accept(batch, plan)
             stack.close()
             if transition is not None:
@@ -586,60 +560,32 @@ class Driver(WorkspaceTools):
                 pending = batch["entry"]["text"], ack
             return {"turn": batch["turn"]}
 
-        def open_batch(batch):
-            nonlocal active, next_slot
-            if (self.auxiliary is not None or active is not None or not isinstance(batch, dict)
-                    or type(batch.get("turn")) is not int or batch["turn"] != self.host.meta["turn"] + 1):
-                raise Stop("Unexpected batch opening from agent.mld")
-            stack.enter_context(self.batch_signals())
-            active = batch
-            next_slot = 0
-            self.begin(active)
-            return {"opened": active["turn"]}
-
         def service(name, argument):
-            nonlocal next_slot, awaiting_result, closing
             if pending is not None:
                 raise Stop("Unexpected host callback while waiting for input")
             if name == "commit":
                 return commit(argument)
-            if closing:
-                raise Stop("Expected turn commit from agent.mld")
             if name == "open_batch":
-                try:
-                    batch = json.loads(argument)
-                except (TypeError, ValueError):
-                    raise Stop("Invalid batch opening from agent.mld") from None
-                return open_batch(batch)
+                if self.auxiliary is not None or argument["turn"] != self.host.meta["turn"] + 1:
+                    raise Stop("Unexpected batch opening from agent.mld")
+                stack.enter_context(self.batch_signals())
+                self.begin(argument)
+                return {"opened": argument["turn"]}
             if name == "turn_facts":
-                if (active is None or awaiting_result is not None
-                        or type(argument) not in (int, float) or argument != active["turn"]
-                        or next_slot != (len(active["calls"]) + 1 if active["calls"] else 0)):
-                    raise Stop("Unexpected turn facts request from agent.mld")
-                closing = True
                 return self.turn_facts()
             if name == "save_result":
-                if awaiting_result is None or not workspace_slot(active, next_slot, argument):
-                    raise Stop("Unexpected workspace result from agent.mld")
-                item, event = self.history.result(awaiting_result, argument.get("plan"))
+                plan = argument["plan"]
+                item, event = self.history.result(plan["item"]["call_id"], plan)
                 if "refresh" in argument:
-                    self.refresh(active, argument["refresh"])
+                    self.refresh(callbacks.active, argument["refresh"])
                 self.host.items.append(item)
                 self.host.observe(**event)
-                awaiting_result = None
             elif name == "workspace":
-                if awaiting_result is not None:
-                    raise Stop("Unexpected dispatch before saving workspace result")
-                call = workspace_call(active, next_slot, argument)
-                if call is not None:
-                    awaiting_result = call["call_id"]
-                    return self.tool(call)
+                if argument["number"]:
+                    return self.tool(argument)
             else:
-                if active is not None:
-                    raise Stop("Unexpected host callback during tool batch")
                 return self.host_service(name, argument, deadline)
-            result = {"turn": active["turn"], "number": next_slot}
-            next_slot += 1
+            result = {}
             if self.next_prompt and not self.interrupted and not self.redirects:
                 self.redirects = self.steering()
             result.update(interrupted=self.interrupted, redirected=bool(self.redirects))
@@ -660,14 +606,14 @@ class Driver(WorkspaceTools):
                 # State writes may trail synchronous open_batch and commit callbacks.
                 if type(turn) is not int or turn > self.host.meta["turn"] + 1:
                     raise Stop("Unexpected display turn from agent.mld")
-                if turn > self.host.meta["turn"] and active is None and not waiting:
+                if turn > self.host.meta["turn"] and callbacks.active is None and not waiting:
                     self.host.observe("stream", event=event, data=data)
                 return
             if waiting:
                 raise Stop("Unexpected state write from agent.mld")
             if self.auxiliary is not None:
                 raise Stop("Unexpected state write in one-shot request")
-            if path == "retry" and active is None:
+            if path == "retry" and callbacks.active is None:
                 self.host.observe("retry", **value)
                 if not self.tui:
                     self.host.log(f"{value['reason']}; retrying in {value['wait_s']:.2g}s")
@@ -683,7 +629,8 @@ class Driver(WorkspaceTools):
         if self.auxiliary is not None:
             payload["text"] = self.auxiliary
         check_timeout(None, None)
-        exchange = Exchange(live, CONSOLE, service, check_timeout, Stop)
+        callbacks = HostedBatch(service, Stop)
+        exchange = Exchange(live, HOSTED, callbacks, check_timeout, Stop)
         try:
             with stack:
                 frame = exchange.execute(payload, state={"ack": {"turn": 0}}, prompt=prompt, write=write)
@@ -693,7 +640,7 @@ class Driver(WorkspaceTools):
         if "error" in frame:
             # Never echo a raw provider error or a full interpreter frame.
             raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
-        if active is not None or pending is not None:
+        if callbacks.active is not None or pending is not None:
             raise Stop("Incomplete turn exchange from agent.mld")
         return json.loads(frame["result"]["output"])
 

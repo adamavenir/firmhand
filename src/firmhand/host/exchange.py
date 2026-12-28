@@ -1,8 +1,8 @@
 """Request-scoped mlld callbacks. Only interactive user input uses ask."""
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from .connection import Stop
 from .history import HistoryError
 
 
@@ -15,12 +15,12 @@ class Interface:
 
 HOST_MODULE = "@firmhand/driver"
 HOST_FUNCTIONS = {
+    "request": ["action"],
     "pause": ["seconds"], "repair": ["reason"], "sdk_request": ["body"], "workspace": ["intent"],
     "open_batch": ["wire"], "save_result": ["packet"], "turn_facts": ["turn"], "commit": ["plan"],
 }
-CONSOLE = Interface("hosted-agent.mld", HOST_MODULE, HOST_FUNCTIONS)
+HOSTED = Interface("hosted-agent.mld", HOST_MODULE, HOST_FUNCTIONS)
 DISPLAY = Interface("hosted-display.mld", "@firmhand/provider", {"sending": ["wire"]})
-STREAM = Interface("hosted-stream.mld", "@firmhand/stream", {"exchange": ["action"]})
 INCOMPATIBLE = ("Incompatible mlld: install a build with hostModules, @http.stream and host_session.author "
                 "(mlld-lang/mlld#719 or later), or set FIRMHAND_MLLD_BIN to its path.")
 
@@ -51,11 +51,92 @@ def display_event(write):
     return turn, event, data
 
 
-def tool_timeout(seconds):
+def tool_timeout(seconds, error):
     # host:call encodes even whole numbers as floats. Never truncate a fractional timeout.
     if type(seconds) in (int, float) and 1 <= seconds <= 86400 and int(seconds) == seconds:
         return int(seconds)
-    raise Stop("Unexpected workspace timeout from agent.mld")
+    raise error("Unexpected workspace timeout from agent.mld")
+
+
+class HostedBatch:
+    """One non-replayable callback sequence per response, independent of the editing view."""
+
+    def __init__(self, service, error):
+        self.service, self.error = service, error
+        self.active = None
+        self.closing = False
+        self.awaiting = None
+        self.slot = 0
+
+    def __call__(self, name, arg):
+        if name == "commit":
+            if not self.closing:
+                raise self.error("Unexpected turn commit from agent.mld")
+            result = self.service(name, arg)
+            self.active, self.closing = None, False
+            return result
+        if self.closing:
+            raise self.error("Expected turn commit from agent.mld")
+        if name == "open_batch":
+            if self.active is not None:
+                raise self.error("Unexpected batch opening from agent.mld")
+            try:
+                batch = json.loads(arg)
+            except (TypeError, ValueError):
+                raise self.error("Invalid batch opening from agent.mld") from None
+            calls = batch.get("calls") if isinstance(batch, dict) else None
+            if (not isinstance(calls, list) or not all(isinstance(k, str) and k.strip() for k in calls)
+                    or len(set(calls)) != len(calls) or batch.get("pending") is not bool(calls)
+                    or type(batch.get("turn")) is not int):
+                raise self.error("Unexpected batch opening from agent.mld")
+            result = self.service(name, batch)
+            if batch.get("disposition") != "refused":
+                self.active = batch
+                self.slot = 0
+            return result
+        batch = self.active
+        if name == "turn_facts":
+            if (batch is None or self.awaiting is not None or type(arg) not in (int, float) or arg != batch["turn"]
+                    or self.slot != (len(batch["calls"]) + 1 if batch["calls"] else 0)):
+                raise self.error("Unexpected turn facts request from agent.mld")
+            self.closing = True
+            return self.service(name, arg)
+        if name not in ("workspace", "save_result"):
+            if batch is not None:
+                raise self.error("Unexpected host callback during tool batch")
+            return self.service(name, arg)
+        return self.workspace(name, arg)
+
+    def workspace(self, name, arg):
+        batch = self.active
+        if (batch is None or not batch["calls"] or self.slot > len(batch["calls"]) or not isinstance(arg, dict)
+                or type(arg.get("turn")) not in (int, float) or arg["turn"] != batch["turn"]
+                or type(arg.get("number")) not in (int, float) or arg["number"] != self.slot):
+            raise self.error("Unexpected workspace slot from agent.mld")
+        packet = dict(arg, turn=batch["turn"], number=self.slot)
+        if name == "save_result":
+            plan = packet.get("plan")
+            item = plan.get("item") if isinstance(plan, dict) else None
+            if self.awaiting is None or not isinstance(item, dict) or item.get("call_id") != self.awaiting:
+                raise self.error("Unexpected workspace result from agent.mld")
+        elif self.slot == 0:
+            if set(packet) != {"turn", "number"}:
+                raise self.error("Unexpected workspace gate from agent.mld")
+        else:
+            key = batch["calls"][self.slot - 1]
+            if (self.awaiting is not None or packet.get("call_id") != key
+                    or len(packet.keys() & {"args", "error", "skip"}) != 1):
+                raise self.error("Unexpected tool dispatch from agent.mld")
+            if "args" in packet:
+                packet["timeout"] = tool_timeout(packet.get("timeout"), self.error)
+            self.awaiting = key
+            return dict(self.service(name, packet), turn=batch["turn"], number=self.slot)
+        result = self.service(name, packet)
+        if self.slot:
+            result["saved"] = self.awaiting
+            self.awaiting = None
+        self.slot += 1
+        return dict(result, turn=batch["turn"], number=packet["number"])
 
 
 class Exchange:

@@ -1,12 +1,54 @@
+import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
 import { @editTransition } from "./edits.mld"
 import { @checkpoint } from "./recording.mld"
-import { @finishTurn } from "./transcript.mld"
+import { @finishTurn, @checkpointMode, @closePlan } from "./transcript.mld"
+
+>> A private editing view has the assistant and any signed extensions locally. Only send the ledger,
+>> ordered IDs and checkpoint instructions. The tape writer joins these with the accepted rows.
+exe @viewOpening(cfg, batch, blanks) = [
+  let @eligible = @cfg.provider == "anthropic" && @batch.pending
+  let @cache = @eligible ? @cachePlan(@cfg, @batch.usage.tokens, @batch.balance.cost_usd) : null
+  >> Tools need a durable opening before dispatch. Text waits for the post-edit checkpoint.
+  let @mode = @checkpointMode(@batch.view.dirty, false)
+  let @opening = match [
+    @batch.pending => `batch_${@mode}`
+    @batch.disposition == "refused" => @mode
+    * => "defer"
+  ]
+  let @charge = {
+    checkpoint: @opening,
+    "cache"?: @refreshAllowed(@cache, @batch.balance.cost_usd, 0) ? @cache : null,
+    turn: @batch.turn, totals: @batch.usage.totals, balance: @batch.balance,
+    cost: @batch.journal.cost_usd, latency: @batch.journal.latency_s
+  }
+  let @action = match @batch.disposition [
+    "refused" => { op: "refused" }
+    "empty" => { op: "empty", count: @blanks, retry: @batch.more }
+    * => { op: "accept" }
+  ]
+  => { ...@action, ...@charge, calls: @batch.calls, pending: @batch.pending, disposition: @batch.disposition }
+]
+
+exe @openingPlan(cfg, batch, blanks) = [
+  if @batch.view != null [ => @viewOpening(@cfg, @batch, @blanks) ]
+  let @opening = match [
+    @batch.pending => @checkpoint(@batch, @cfg.model, [], null, null, true, null)
+    @batch.disposition == "refused" => @checkpoint(@batch, @cfg.model, [], null, null, false, null)
+    * => null
+  ]
+  let @accepted = @editTransition("accepted", {}, {})
+  => { ...@batch, accepted: @accepted, "opening"?: @opening }
+]
 
 >> Do not copy the entire working transcript across RPC. A replacement is filled from the frozen
 >> snapshot only after the host has captured local image references during save.
 exe @commitPlan(batch, model, account, state, notices, status, chat, interrupted, fallback) = [
-  let @roles = @batch.reply.output.map(@item.role)
   let @empty = @batch.disposition == "empty"
+  if @batch.view != null [
+    let @plan = @closePlan(@batch.view.dirty, @state.edited, @status, @empty, @batch.more, @chat, @interrupted)
+    => { turn: @batch.turn, line: @plan.line, checkpoint: @plan.mode, route: @plan.route }
+  ]
+  let @roles = @batch.reply.output.map(@item.role)
   let @warnings = @batch.warning ? [...@notices, @batch.warning] : @notices
   let @end = @finishTurn(@state.edited, @state.pending, @roles, @warnings, @status, @empty,
                          @batch.more, @chat, @interrupted)
@@ -18,4 +60,4 @@ exe @commitPlan(batch, model, account, state, notices, status, chat, interrupted
   => { ...@end, records: @records, edit: @edit, ack: @ack }
 ]
 
-export { @commitPlan }
+export { @openingPlan, @commitPlan }

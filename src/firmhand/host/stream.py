@@ -14,7 +14,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .exchange import DISPLAY, STREAM, Exchange, display_event, tool_timeout
+from .exchange import DISPLAY, HOSTED, Exchange, HostedBatch, display_event
 from .history import History, HistoryError, redact_results
 from .sessions import conversation, has_history, native_context, status_facts
 from .stream_history import Recorder, restore
@@ -805,6 +805,7 @@ class StreamTurn(WorkspaceTools):
                       prompts=sum(host.prompt_tail))
         receipt = dict(turn=host.pending_turn, billing=self.billing_facts(), prefix=prefix)
         if host.refusal_details(self.response) is not None:
+            self.calls = []
             self.disposition = "refused"
             return dict(receipt, refused=True)
         incomplete = self.response.get("status") == "incomplete"
@@ -866,18 +867,13 @@ class StreamTurn(WorkspaceTools):
                      incomplete=resp.get("incomplete_details"))
 
     def execute_tool(self, args, number):
-        return self.run_script(self.planner, self.calls[self.index]["call_id"], args, number, self.seconds)
+        return self.run_script(self.planner, self.calls[number - 1]["call_id"], args, number, self.seconds)
 
     def tool_exchange(self, action):
         host = self.host
-        call = self.calls[self.index]
-        key = call.get("call_id")
-        if (type(action.get("turn")) not in (int, float) or action["turn"] != host.meta["turn"]
-                or type(action.get("index")) not in (int, float) or action["index"] != self.index
-                or action.get("id") != key):
-            raise HistoryError("Out-of-order streaming dispatch")
-        slot = dict(turn=host.meta["turn"], index=self.index, id=key)
-        if self.phase == "result":
+        call = self.calls[action["number"] - 1]
+        key = call["call_id"]
+        if action["op"] == "result":
             item = action.get("item")
             output = result_text(host.provider.name, item, key, self.planner.withheld)
             if self.recorder:
@@ -887,29 +883,26 @@ class StreamTurn(WorkspaceTools):
                     raise HistoryError("Invalid streamed tape result")
                 self.recorder.history.result(key, plan)
             host.finish_tool(call, self.tool_args, output, item)
-            self.index += 1
-            return {**slot, **self.after_result()}
+            return {}
         if len(action.keys() & {"args", "error"}) != 1:
             raise HistoryError("Invalid stream tool instruction")
         if "args" in action:
             if call.get("name") != agent.TOOL or not isinstance(action["args"], dict):
                 raise HistoryError("Invalid stream tool")
-            self.seconds = tool_timeout(action.get("timeout"))
+            self.seconds = action["timeout"]
         elif not isinstance(action["error"], str):
             raise HistoryError("Invalid stream tool rejection")
         self.tool_args = action.get("args", {})
         self.tool_status, self.tool_security = "error", {}
         if self.recorder:
             self.recorder.history.call(dict(call_id=key, args=self.tool_args, records=action.get("records")))
-        output = host.start_tool(self.index + 1, call, self.tool_args, action.get("error"), self.execute_tool,
+        output = host.start_tool(action["number"], call, self.tool_args, action.get("error"), self.execute_tool,
                                  abort_on=(Stop, HistoryError))
-        facts = self.planner.tool_facts(key, self.tool_status, output, self.tool_security)
-        self.phase = "result"
-        return dict(slot, ok=True, facts=facts)
+        return self.planner.tool_facts(key, self.tool_status, output, self.tool_security)
 
     def checkpoint(self, action):
         mode = action.get("checkpoint")
-        if action["op"] == "accept":
+        if action["op"] in ("accept", "empty"):
             allowed = ("batch_append", "batch_replace") if self.calls else ("defer",)
         else:
             allowed = ("append", "replace")
@@ -920,6 +913,42 @@ class StreamTurn(WorkspaceTools):
                 raise HistoryError("Cannot append without a recorded prefix")
             if mode in ("append", "replace"):
                 return lambda: self.recorder.save(mode)
+
+    def service(self, name, packet):
+        host = self.host
+        host._check_cancel()
+        if name == "pause" and self.phase == "stream" and type(packet) in (float, int) and 0 <= packet < 3600:
+            host._sleep(packet)
+            return True
+        if name == "request":
+            if not isinstance(packet, dict) or packet.get("op") not in ("stream", "retry", "recover", "resume"):
+                raise HistoryError("Unexpected provider request")
+            return self.apply(packet)
+        if name == "open_batch":
+            if (self.phase != "received" or packet.get("disposition") != self.disposition
+                    or packet["calls"] != [call["call_id"] for call in self.calls]
+                    or packet.get("op") not in ("empty", "refused", "accept")):
+                raise HistoryError("Unexpected response opening")
+            ack = self.apply(packet)
+            if ack.get("ok") is not True:
+                raise HistoryError("Missing response acknowledgement")
+            return {"opened": ack.get("turn")}
+        if name in ("workspace", "save_result"):
+            if not packet["number"]:
+                return {}
+            return self.apply(dict(packet, op="tool" if name == "workspace" else "result"))
+        if name == "turn_facts":
+            self.results_at = None
+            if self.disposition != "empty":
+                host.prepare_stream_checkpoint(self.start, self.calls)
+            return dict(status=status_facts(host), state=dict(edited=host.edited_pending),
+                        notices=[], interrupted=False)
+        if name == "commit":
+            ack = self.apply(dict(packet, op="commit"))
+            if ack.get("ok") is not True:
+                raise HistoryError("Missing checkpoint acknowledgement")
+            return ack
+        raise HistoryError("Unexpected host capability")
 
     def apply(self, action):
         host = self.host
@@ -948,15 +977,13 @@ class StreamTurn(WorkspaceTools):
                         or type(action.get("retry")) is not bool):
                     raise HistoryError("Invalid empty stream acknowledgement")
                 host.items.extend(self.items)
-                error = host.empty_stream(int(count), action["retry"], record)
-                if error:
-                    self.failure = "error", error
-                self.phase = "stream"
+                self.empty = int(count), action["retry"]
+                self.phase = "accepted"
                 return {"ok": True, "turn": host.meta["turn"]}
             self.results_at = len(host.items) + len(self.items)
             self.start = host.accept_stream(self.response, self.items, self.text, self.progress, self.notices)
-            self.index = 0
-            return dict(self.after_result(), turn=host.meta["turn"])
+            self.phase = "accepted"
+            return {"ok": True, "turn": host.meta["turn"]}
         if (self.phase == "failed" and op in ("retry", "recover")) or self.phase == op == "resume":
             if type(action.get("serial")) not in (int, float) or action["serial"] != self.serial:
                 raise HistoryError("Unexpected streaming attempt")
@@ -964,7 +991,9 @@ class StreamTurn(WorkspaceTools):
                 host.flush_notes()
                 return self.attempt()
             return self.retry(action) if op == "retry" else self.recover(action)
-        if op != self.phase or self.failure:
+        if self.phase == "accepted" and op in ("tool", "result"):
+            return self.tool_exchange(action)
+        if (op != self.phase and (self.phase, op) != ("accepted", "commit")) or self.failure:
             raise HistoryError("Unexpected stream operation")
         if op == "stream":
             if self.chain is None:
@@ -975,15 +1004,20 @@ class StreamTurn(WorkspaceTools):
             host._retry_waited = 0.0
             self.refreshed = self.force_refresh = False
             return self.attempt()
-        elif op in ("tool", "result"):
-            return self.tool_exchange(action)
-        elif op == "commit":
+        if op == "commit":
             turn, line = host.meta["turn"], action.get("line")
-            if (type(action.get("turn")) not in (int, float) or action["turn"] != turn
-                    or not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
-                    or line.splitlines() != [line]):
+            if type(action.get("turn")) not in (int, float) or action["turn"] != turn:
                 raise HistoryError("Invalid stream checkpoint")
-            host.commit_stream(self.calls, line, self.checkpoint(action))
+            record = self.checkpoint(action)
+            if self.disposition == "empty":
+                error = host.empty_stream(*self.empty, record)
+                if error:
+                    self.failure = "error", error
+            else:
+                if (not isinstance(line, str) or not line.startswith(f"[harness] turn {turn} | context ")
+                        or line.splitlines() != [line]):
+                    raise HistoryError("Invalid stream checkpoint")
+                host.commit_stream(self.calls, line, record)
             if self.steers:
                 host.steered(self.steers)
                 self.steers = []
@@ -991,30 +1025,24 @@ class StreamTurn(WorkspaceTools):
             return {"ok": True, "turn": turn, "cost": host.meta["cost_usd"]}
         raise HistoryError("Invalid stream receipt")
 
-    def after_result(self):
-        if self.index < len(self.calls):
-            self.phase = "tool"
-            return {"ok": True}
-        self.results_at = None
-        self.host.prepare_stream_checkpoint(self.start, self.calls)
-        self.phase = "commit"
-        return {"ok": True, "status": dict(status_facts(self.host), edited=self.host.edited_pending)}
-
     def run(self):
         host = self.host
         cfg = host.cfg
         rates = host.pricing()
-        payload = dict(max_turns=int(cfg.get("max_turns") or 0), max_cost_usd=float(cfg.get("max_cost_usd") or 0),
+        options = dict(max_turns=int(cfg.get("max_turns") or 0), max_cost_usd=float(cfg.get("max_cost_usd") or 0),
                        provider=host.provider.name, rates=rates,
                        cache_keepalive_s=cfg.get("cache_keepalive_s"),
                        cache_keepalive_max=cfg.get("cache_keepalive_max"),
                        long_above=int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
-                       turn=host.meta["turn"], cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
+                       timeout=cfg.get("bash_timeout_s"),
                        request_max_retries=host._retry_limit("request_max_retries"),
                        stream_max_retries=host._retry_limit("stream_max_retries"),
                        retry_budget_s=cfg.get("retry_budget_s"),
                        reconnect=cfg.get("unbounded_connection_retries", True))
-        exchange = Exchange(self.planner.live, STREAM, lambda _, action: self.apply(action),
+        payload = dict(connection=options, previous={"turn": host.meta["turn"]},
+                       balance={"cost_usd": host.meta["cost_usd"]})
+        callbacks = HostedBatch(self.service, HistoryError)
+        exchange = Exchange(self.planner.live, HOSTED, callbacks,
                             lambda *_: host._check_cancel(), HistoryError)
         host.ws_reader = self.read_ws
         host.native_http = self.native_http if cfg.get("auth") != "google" else None
@@ -1035,15 +1063,17 @@ class StreamTurn(WorkspaceTools):
                 self.chain.close()
         if "error" in frame:
             raise HistoryError("Streaming turn failed in mlld")
-        result = json.loads(frame["result"]["output"])
-        status = result["status"]
-        if result["discard"]:
+        if callbacks.active is not None:
+            raise HistoryError("Incomplete turn exchange")
+        outcome = json.loads(frame["result"]["output"])
+        status = outcome["status"]
+        if outcome["discard"]:
             host.discard_prompts()
-        if self.failure and status == "failed":
+        if self.failure and status in ("unaccepted", "refused", "empty"):
             return self.failure
         if status in ("stopped_max_turns", "stopped_max_cost"):
             key = "max_turns" if status == "stopped_max_turns" else "max_cost_usd"
             return status, f"{key}={cfg[key]} reached"
-        if status != "replied" or self.phase != "stream":
+        if status != "done" or self.phase != "stream":
             raise HistoryError("Unexpected streaming result")
-        return status, self.text
+        return "replied", self.text

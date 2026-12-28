@@ -9,7 +9,7 @@ import pytest
 
 import fakes
 from firmhand.host import driver as run
-from firmhand.host.exchange import CONSOLE, STREAM, Exchange
+from firmhand.host.exchange import DISPLAY, HOSTED, Exchange
 from .support import chat, terminal_client
 
 
@@ -134,7 +134,7 @@ def test_check_rejects_older_live_protocol(monkeypatch):
     assert request.call_args.kwargs["hostModules"] == {}
 
 
-@pytest.mark.parametrize("api", [CONSOLE, STREAM])
+@pytest.mark.parametrize("api", [HOSTED, DISPLAY])
 def test_unknown_host_modules_requires_upgrade_without_replaying(api):
     live = Mock(cwd=".")
     error = {"code": "INVALID_REQUEST", "message": "unknown process/execute param 'hostModules'"}
@@ -165,7 +165,8 @@ def exchange_events(api, service, frames):
     return live.request.call_args_list[1:]
 
 
-@pytest.mark.parametrize("api, name, arg", [(CONSOLE, "pause", "seconds"), (STREAM, "exchange", "action")])
+@pytest.mark.parametrize("api, name, arg", [(HOSTED, "pause", "seconds"), (HOSTED, "request", "action"),
+                                       (DISPLAY, "sending", "wire")])
 def test_host_call_is_bound_to_request_and_declared_signature(api, name, arg):
     service = Mock(return_value=True)
     frame = dict(type="host:call", module=api.module, function=name, requestId=7, callId="hc-1", args={arg: 0.2})
@@ -184,7 +185,7 @@ def test_host_call_is_bound_to_request_and_declared_signature(api, name, arg):
     service.assert_called_once_with(name, 0.2)
 
 
-@pytest.mark.parametrize("api, slot", [(CONSOLE, "workspace"), (STREAM, "action")])
+@pytest.mark.parametrize("api, slot", [(HOSTED, "workspace"), (DISPLAY, "action")])
 def test_state_writes_and_questions_cannot_invoke_host_services(api, slot):
     service = Mock()
     write = dict(type="state:write", write=dict(path=slot, value={}))

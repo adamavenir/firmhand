@@ -120,7 +120,7 @@ def test_committed_replies_reset_retry_state_but_not_prompt_limit(client):
     assert client.script == ["must not send"] and client.meta["model_calls"] == 3
     assert [a["attempt"] for a, _ in client.actions if a["op"] == "retry"] == [1, 1, 1]
     assert [a["count"] for a, _ in client.actions if a["op"] == "empty"] == [1, 1]
-    assert [a["turn"] for a, _ in client.actions if a["op"] == "commit"] == [2]
+    assert [a["turn"] for a, _ in client.actions if a["op"] == "commit"] == [1, 2, 3]
 
 
 def test_request_retries_reset_after_stream_failure_without_spending_turns(client):
@@ -815,19 +815,20 @@ def test_mismatched_recovery_acknowledgement_stops_before_retry(client, monkeypa
     assert len(client.sends) == 1 and not client.waits
 
 
-@pytest.mark.parametrize("phase", ["tool", "result"])
-@pytest.mark.parametrize("fault", ["missing", "index", "id", "turn"])
-def test_tool_receipt_must_match_before_next_dispatch(client, monkeypatch, fault, phase):
-    apply = stream.StreamTurn.apply
+@pytest.mark.parametrize("phase,key", [("workspace", "call_id"), ("save_result", "saved")])
+@pytest.mark.parametrize("fault", ["missing", "number", "id", "turn"])
+def test_tool_receipt_must_match_before_next_dispatch(client, monkeypatch, fault, phase, key):
+    callback = stream.HostedBatch.__call__
     ran = []
 
-    def corrupt(self, action):
-        receipt = apply(self, action)
-        if action["op"] == phase and not action["index"]:
-            return {"ok": True} if fault == "missing" else {**receipt, fault: -1}
+    def corrupt(self, name, packet):
+        receipt = callback(self, name, packet)
+        if name == phase and packet["number"] == 1:
+            field = key if fault == "id" else fault
+            return {"ok": True} if fault == "missing" else {**receipt, field: -1}
         return receipt
 
-    monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
+    monkeypatch.setattr(stream.HostedBatch, "__call__", corrupt)
     client.execute_script = lambda args, k, *a, **kw: ran.append(k) or "ok"
     calls = [fakes.call("mlld", i, source="show 1") for i in (1, 2)]
     client.script = [{"status": "completed", "output": calls}, "unexpected"]
@@ -876,7 +877,7 @@ def test_mixed_tool_output_is_withheld_before_formatting_and_on_replay(client, t
     finally:
         client.close()
     marker = "[withheld: secret]"
-    facts, = [r["facts"] for a, r in client.actions if a["op"] == "tool"]
+    facts, = [r for a, r in client.actions if a["op"] == "tool"]
     assert facts["withheld"] and facts["output"] is None
     assert "outside line" not in str(client.actions) and "inside line" not in str(client.actions)
     for items in (client.sends[1], fakes.transcript(client.h)):
@@ -962,11 +963,11 @@ def test_stream_dispatch_preserves_rejected_slot_between_valid_scripts(client):
     assert client.run_turn() == ("replied", "done")
     assert ran == [(1, 1), (3, 3)]
     tools = [a for a, _ in client.actions if a["op"] == "tool"]
-    assert [a["index"] for a in tools] == [0, 1, 2]
-    assert set(tools[1]) == {"op", "turn", "index", "id", "error", "records"}
+    assert [a["number"] for a in tools] == [1, 2, 3]
+    assert set(tools[1]) == {"op", "turn", "number", "call_id", "error", "records"}
     assert "cut off before this call was complete" in tools[1]["error"]
     results = [a for a, _ in client.actions if a["op"] == "result"]
-    assert all(set(a) == {"op", "turn", "index", "id", "item", "plan"} for a in results)
+    assert all(set(a) == {"op", "turn", "number", "item", "plan"} for a in results)
     assert [a["item"]["call_id"] for a in results] == [call["call_id"] for call in calls]
     assert [a["item"]["output"] for a in results] == ["result 1", tools[1]["error"], "result 3"]
     assert [i for i in client.sends[1] if i.get("type") == "function_call_output"] == [a["item"] for a in results]
@@ -980,7 +981,7 @@ def test_stream_dispatch_stops_at_workspace_boundary(client, monkeypatch, fault)
     def intercept(self, action):
         receipt = apply(self, action)
         if action["op"] == "tool" and fault != "cancel":
-            return {**receipt, "facts": {**receipt["facts"], fault: None}}
+            return {**receipt, fault: None}
         if action["op"] == "result" and fault == "cancel":
             client.cancel()
         return receipt

@@ -229,10 +229,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `hosted-agent.mld`, `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.
-- The terminal and headless driver bind `@firmhand/driver` to the `hosted-agent.mld` execute
-  request only. `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `open_batch(wire)`, `workspace(intent)`,
-  `save_result(packet)`, `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result` with untrusted
-  results. The host accepts SDK calls only on a Copilot connection.
+- All hosted clients bind `@firmhand/driver` to the `hosted-agent.mld` execute
+  request only. `request(action)`, `pause(seconds)`, `repair(reason)`, `sdk_request(body)`, `open_batch(wire)`,
+  `workspace(intent)`, `save_result(packet)`, `turn_facts(turn)` and `commit(plan)` use `host:call` and `host:result`
+  with untrusted results. The host accepts SDK calls only on a Copilot connection.
   One-shot UI requests cannot pause, repair context or dispatch tools.
   Workspace scripts run in a separate process without these bindings.
   An interpreter rejecting `hostModules` stops the execution. The host never replays it to switch protocols.
@@ -473,18 +473,17 @@ checked again under the session lock. Only the current transcript transfers, nev
 Journal-based titles and suggestions cannot follow a transfer, since the journal can contain removed text.
 Switching models on the same account or refreshing a subscription token needs no confirmation.
 
-`hosted-stream.mld` binds only `@firmhand/stream.exchange(action)` for one execution. Results
-are untrusted.
-`loop.mld` runs the same request, open, dispatch and commit sequence for all clients. Only a committed response
-advances the turn count. A retry carries the current request budget, never the previous turn’s action.
-`stream-adapter.mld` maps each workspace slot to a `tool` operation and each save to a `result` operation.
-Only validated arguments or an error cross the first boundary; only the formatted item crosses the second.
-Both acknowledgements must match the turn, position and provider call ID before another script can start or
-the checkpoint can be committed. The last result (or accept for a reply
-without tools) returns status facts after the host checks for transcript edits. The loop formats the status line
-and waits for a matching turn acknowledgement before making another request. `StreamTurn` validates each operation
-against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
-partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
+`hosted-agent.mld` runs the same request, open, dispatch and commit sequence for every hosted client.
+`HostedBatch` checks that the opening contains unique ordered call IDs. Slot zero checks steering; each
+one-based `workspace` call requires a matching `save_result` before the next script. Both acknowledgements
+identify the turn, slot and call. An accepted reply (including an empty one) ends with `turn_facts` and
+`commit`. Refusals save usage only at opening. A retry carries the current request budget, never the
+previous turn’s action. Only the console can ask for a real follow-up.
+
+For private provider views, `request(action)` returns the decision and measurements rather than the raw
+response or replay history. `turn.mld` projects the same checkpoint lifecycle onto the local tape writer,
+which already has the signed rows. `StreamTurn` streams deltas directly to the UI and checks the planned
+IDs against the private response before billing. Credentials, raw streams and image bytes stay local.
 `hosted-display.mld` runs the same `@apiComplete` as the console for
 Responses, Chat Completions and Anthropic Messages, including buffered HTTP. The host supplies visible items and
 wire settings to a tape-free interpreter with a secret scoped to the validated endpoint. Before sending, mlld
