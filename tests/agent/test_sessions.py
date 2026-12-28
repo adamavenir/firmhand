@@ -181,6 +181,9 @@ def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
 
 
 def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch, capsys):
+    # Even an explicit enclosing project should not own these conversations.
+    config = tmp_path / "mlld-config.json"
+    config.write_text("{}")
     server, store = launch
     monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
     image = tmp_path / "workspace" / "example.gif"
@@ -204,6 +207,11 @@ def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "argv", ["firmhand", "--fork", parent.name, "--turn", "1"])
     assert run.main() == 0
     child = root / capsys.readouterr().out.strip()
+    for folder in (parent, child):
+        assert json.loads((folder / "mlld-config.json").read_text()) == {}
+        assert list((folder / ".llm/tapes/history").glob("*.tape.jsonl"))
+    assert not (tmp_path / ".llm/tapes/history").exists()
+    assert config.read_text() == "{}"
     assert child != parent and child.is_dir()
     assert fakes.meta(child)["turn"] == fakes.meta(child)["tool_calls"] == 1
     assert fakes.meta(child)["input_tokens"] == 1000
