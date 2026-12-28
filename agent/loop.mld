@@ -13,7 +13,7 @@ import { @settings } from "./settings.mld"
 import { @retryPlan, @providerCode } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
 import { @commitPlan } from "./turn.mld"
-import { @advance, @userItem, @recoveryNotes } from "./transcript.mld"
+import { @advance, @userItem, @recoveryNotes, @turnRoute } from "./transcript.mld"
 import { @checkpoint } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
@@ -163,9 +163,11 @@ exe @request(start, cfg, harness, services, prior, balance) = [
     let @expired = @problem.http == 401 || @problem.status == "login_rejected"
     if @expired && !@prior.refreshed [
       if @canRenew [ => { stop: @renew(@prior) } ]
-      if @remote && @problem.refreshable [
+      if @remote && @problem.refreshable && !@prior.retries.refreshed [
         let @refresh = { op: "retry", serial: @reply.serial, layer: "refresh" }
-        => { retry: { ...@prior, action: @refresh, refreshed: true, retries: { ...@prior.retries, request: null } } }
+        >> A fresh connection manager supplies credentials per request. Process restarts use @renew instead.
+        let @retries = { ...@prior.retries, request: null, refreshed: true }
+        => { retry: { ...@prior, action: @refresh, retries: @retries } }
       ]
     ]
     let @plan = @retryPlan(@cfg, @problem, @prior.retries ?? {}, @now.parseTime())
@@ -227,7 +229,7 @@ exe @openBatch(start, cfg, prior, response, durable, services) = [
   => @ack
 ]
 
-exe @hostCommit(batch, cfg, items, results, services) = [
+exe @hostCommit(batch, cfg, services) = [
   let @turn = @batch.turn
   >> Read edit flags only after every tool result is durable. The host retains the rollback buffer.
   let @facts = @services.turn_facts(@turn)
@@ -235,36 +237,45 @@ exe @hostCommit(batch, cfg, items, results, services) = [
   let @checkpointPlan = @commitPlan(@batch, @cfg.model, null, @facts.state, @facts.notices, @facts.status,
                                     @cfg.chat, @facts.interrupted, null)
   let @saved = @services.commit(@checkpointPlan)
-  if @saved.turn != @turn => bail "Unexpected checkpoint acknowledgement"
-  let @more = @batch.more
   let @route = @checkpointPlan.route
-  if @route == "stop" [ => { turn: @saved.turn, route: "stop" } ]
-  let @message = @route == "prompt" ? @prompt() : null
-  if !@more && @message == null [ => { turn: @saved.turn, route: "stop" } ]
-  let @ack = @more ? @saved : @bridge.ack
-  if @ack.turn != @turn => bail "Unexpected follow-up context"
-  >> Steering arrives at a tool boundary, after every requested call has an outcome.
-  let @messages = @more ? (@ack.steer ?? []) : [@message]
-  let @context = @advance(@items, @batch.reply.output, @results.items, @ack, @messages)
-  => { turn: @saved.turn, state: { items: @context }, newPrompt: @messages.length > 0, route: @route }
+  => { turn: @saved.turn, route: @route, receipt: @saved, update: @checkpointPlan.update }
+]
+
+>> Do not read another prompt until the common commit gate has verified this turn. While the prompt
+>> is open the user can replace a previously appended prefix with an offline edit.
+exe @followUp(saved, response, results) = [
+  let @ask = @saved.route == "prompt"
+  let @message = @ask ? @prompt() : null
+  if @ask && @message == null [ => { route: "stop" } ]
+  let @ack = @ask ? @bridge.ack : @saved.receipt
+  if @ack.turn != @saved.turn => bail "Unexpected follow-up context"
+  let @replace = @ack.replace.isArray() && @ack.append == null
+  let @append = @ack.append.isArray() && @ack.replace == null
+  if !@replace && !@append => bail "Expected one transcript update"
+  if !@ask && @replace != (@saved.update == "replace") => bail "Wrong transcript update"
+  let @messages = @ask ? [@message] : (@ack.steer ?? [])
+  let @context = @advance(@response.items, @response.batch.reply.output, @results.items, @ack, @messages)
+  => { route: "continue", state: { items: @context }, newPrompt: @messages.length > 0 }
 ]
 
 exe @directCommit(start, prior, batch, response, tools, durable) = [
   let @answers = @prior.answers ?? []
   let @final = @batch.disposition == "final"
   let @accepted = @final ? [...@answers, @batch.entry.text] : @answers
-  let @next = @start.questions[@accepted.length]
-  let @blank = @batch.disposition == "empty" && @batch.more
+  let @empty = @batch.disposition == "empty"
+  let @more = @batch.more && (@durable || @empty)
+  let @route = @turnRoute(@more, @final, @empty, false)
+  let @next = @route == "prompt" ? @start.questions[@accepted.length] : null
   let @items = @response.items
   let @updated = @durable ? @batchMeta(@prior, @batch) : null
   let @results = @tools.items
-  let @follow = @final ? [@next] : []
+  let @follow = @next != null ? [@next] : []
   let @protected = @tools.withheld ?? @prior.withheld
   let @history = match [
-    @durable => @endBatch(@start, @batch, @items, @results, @updated, @prior, @protected, @final ? @next : null)
+    @durable => @endBatch(@start, @batch, @items, @results, @updated, @prior, @protected, @next)
     * => { items: @advance(@items, @batch.reply.output ?? [], @results, { append: [] }, @follow) }
   ]
-  if (@batch.more && (@durable || @blank)) || (@final && @next != null) [
+  if @route == "continue" || @next != null [
     let @working = { ...@history, withheld: @protected, answers: @accepted }
     => { turn: @history.meta.turn ?? @batch.turn, state: @working, newPrompt: @final, route: "continue" }
   ]
@@ -290,14 +301,14 @@ exe @commitBatch(start, cfg, prior, batch, response, opened, results, durable, s
   let @saved = match [
     @services.exchange != null => @streamCommit(@batch, @opened, @results, @services.exchange)
     @start.standalone => @directCommit(@start, @prior, @batch, @response, @results, @durable)
-    * => @hostCommit(@batch, @cfg, @response.items, @results, @services)
+    * => @hostCommit(@batch, @cfg, @services)
   ]
   if @saved.turn != @batch.turn => bail "Unexpected checkpoint acknowledgement"
+  if @saved.receipt != null && @saved.route != "stop" [ => @followUp(@saved, @response, @results) ]
   => @saved
 ]
 
 exe @turns(start, cfg, harness, services) = [
-  let @timeout = @start.standalone ? @start.options.bash_timeout_s : @start.host.timeout
   let @result = loop(endless) [
     >> Turn and usage are session-wide. The turn limit and login retry belong to one user prompt.
     let @prior = @input ?? @start.checkpoint ?? @start.previous
@@ -313,12 +324,10 @@ exe @turns(start, cfg, harness, services) = [
     let @empty = @batch.disposition == "empty"
     let @opened = @openBatch(@start, @cfg, @prior, @response, @harness != null, @services)
     if @opened.stop => done @opened.stop
-    >> Plain file invocation validates calls but has no workspace binding. Only the llm harness can run them.
     let @direct = @harness == null ? null : {
       harness: @harness, save: @start.save, withheld: @prior.withheld, limit: @start.options.tool_output_max_chars
     }
-    let @calls = @start.standalone && !@direct ? [] : @response.calls
-    let @results = @dispatch(@turn, @calls, @timeout, @services, @direct, @response.cache)
+    let @results = @dispatch(@turn, @response.calls, @cfg.timeout, @services, @direct, @response.cache)
     let @paid = @settled(@batch, @results.cache)
     let @saved = @commitBatch(@start, @cfg, @prior, @paid, @response, @opened, @results, @harness != null, @services)
     if @saved.stop => done @saved.stop
@@ -330,7 +339,7 @@ exe @turns(start, cfg, harness, services) = [
     if !@delay => done { status: "empty", usage: @paid.usage, balance: @paid.balance }
     >> A committed response consumes a turn and clears request retries. Only a new prompt resets the limit.
     let @next = @saved.cost != null ? { ...@paid.balance, cost_usd: @saved.cost } : @paid.balance
-    let @refreshed = !@saved.newPrompt && @services.exchange == null && @prior.refreshed
+    let @refreshed = !@saved.newPrompt && @prior.refreshed
     continue {
       ...@saved.state, turn: @turn, totals: @paid.usage.totals, balance: @next,
       keepalive_off: @prior.keepalive_off || @results.cache.off,
@@ -343,11 +352,12 @@ exe @turns(start, cfg, harness, services) = [
 
 exe @drive(start, harness, services) = [
   let @cfg = @settings(@start.options, @start.prices, @start.host)
-  => @turns(@start, @cfg, @harness, @services)
+  let @timeout = @start.standalone ? @start.options.bash_timeout_s : @start.host.timeout
+  => @turns(@start, { ...@cfg, timeout: @timeout }, @harness, @services)
 ]
 
 exe @streamTurn(cfg, services) = [
-  let @start = { host: { timeout: @cfg.timeout }, balance: { cost_usd: @cfg.cost }, previous: { turn: @cfg.turn } }
+  let @start = { balance: { cost_usd: @cfg.cost }, previous: { turn: @cfg.turn } }
   let @result = @turns(@start, @cfg, null, @services)
   >> A refusal or empty reply consumed its input. A failed request never accepted it.
   let @discard = @result.status == "unaccepted" || @result.status == "stopped_max_cost"

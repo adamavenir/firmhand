@@ -36,7 +36,8 @@ exe @runTool(direct, request, hidden, services, cache) = [
 
 exe @dispatch(turn, calls, timeout, services, direct, warming = null) = [
   let @initial = { items: [], cache: @warming, withheld: @direct.withheld ?? [] }
-  if !@calls.length [ => @initial ]
+  >> Plain file invocation validates scripts but has neither a workspace harness nor a host runner.
+  if !@calls.length || (@direct == null && @services == null) [ => @initial ]
   >> Steering can arrive while the model is responding, before the first tool starts.
   let @first = @direct ? { turn: @turn, number: 0 } : @services.workspace({ turn: @turn, number: 0 })
   let @results = loop(endless) [

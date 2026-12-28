@@ -504,3 +504,27 @@ def test_pre_dispatch_failure_is_not_recorded_as_success(launch, tmp_path, monke
     failed, = [e for e in history_events(directory) if e["type"] == "tool_failed"]
     assert reason in failed["payload"]["error"]
     assert any(i.get("output") == failed["payload"]["error"] for i in server.requests[1]["input"])
+
+
+@pytest.mark.parametrize("fault", ["missing", "both", "wrong_shape"])
+def test_checkpoint_requires_one_transcript_update_before_continuing(launch, monkeypatch, fault):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Should not send")]]
+    monkeypatch.setattr(run.Driver, "tool_mlld", Mock(return_value="Done."))
+    accept = run.Driver.accept
+
+    def corrupt(self, batch, plan):
+        transition = accept(self, batch, plan)
+        if transition:
+            route, ack = transition
+            if fault == "both":
+                ack["replace"] = []
+            else:
+                del ack["append"]
+                if fault == "wrong_shape":
+                    ack["replace"] = "not an array"
+            return route, ack
+
+    monkeypatch.setattr(run.Driver, "accept", corrupt)
+    assert run.main() == 1
+    assert len(server.requests) == 1

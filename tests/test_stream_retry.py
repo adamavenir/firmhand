@@ -1434,3 +1434,20 @@ def test_stream_gateway_account_switch_requires_confirmation_and_valid_file(clie
     with pytest.raises(auth.NeedLogin, match="Repair transcript"):
         client.submit("third")
     assert len(client.sends) == 2
+
+
+def test_fresh_credentials_after_checkpoint_do_not_reset_prompt_limit(client):
+    client.cfg.update(max_turns=2)
+    credentials = []
+
+    def get_credentials(force):
+        credentials.append(force)
+        return None, "chatgpt"
+
+    client.credentials = get_credentials
+    expired = providers.HTTPStatusError(401, "expired")
+    tool = {"status": "completed", "output": [fakes.call("unknown", 1)]}
+    client.script = [expired, tool, expired, tool, "must not send"]
+    assert client.run_turn()[0] == "stopped_max_turns"
+    assert client.script == ["must not send"] and client.meta["turn"] == 2
+    assert credentials == [False, True, False, True]
