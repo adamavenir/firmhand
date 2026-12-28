@@ -1,4 +1,4 @@
-"""Destination pins for clients that use a working transcript instead of a native conversation tape."""
+"""Bind interactive submissions and background requests to the authorized account."""
 from __future__ import annotations
 
 import json
@@ -28,6 +28,28 @@ def fingerprint(cfg, session_id, kind, identity):
     base = str(cfg.get("api_base") or "").rstrip("/")
     data = [session_id, cfg.get("provider") or providers.RESPONSES, base, account, kind, identity]
     return agent.sha(json.dumps(data).encode())
+
+
+def base_tag(session, plan, account):
+    service = "chatgpt" if plan else "provider"
+    return agent.sha(f"firmhand:{service}:{session}:{account}".encode())
+
+
+def history_tag(host, kind, subject):
+    cfg = host.cfg
+    key = host.history_key
+    if not key:
+        return None
+    if kind not in ("chatgpt", "copilot"):
+        base = str(cfg.get("api_base") or "").rstrip("/")
+        subject = agent.sha(json.dumps([host.provider.name, base, subject]).encode())
+    tag = base_tag(key, kind == "chatgpt", subject)
+    accounts = cfg.get("accounts")
+    if accounts is None and not cfg.get("gateway"):
+        return tag
+    with host.private_planner() as planner:
+        route = planner.pure("gateway.mld", "gatewayKey", model=str(cfg.get("model") or ""), accounts=accounts or {})
+        return planner.pure("gateway.mld", "gatewayTag", base=tag, route=route)
 
 
 def matches_auxiliary(link, expected):
@@ -106,9 +128,11 @@ class Destination:
         old = host.meta.get("stream_account")
         kind, subject = identity(host)
         tag = fingerprint(host.cfg, host.meta["session_id"], kind, subject)
+        history = history_tag(host, kind, subject)
+        same = bool(not old and history and history == host.last_account)
         pending, self.pending = self.pending, None
         self.approved = None
-        if old != tag and (old or host.items or host.edited_pending or host.meta["turn"]):
+        if not same and old != tag and (old or host.items or host.edited_pending or host.meta["turn"]):
             current = working_hash(host)
             binding = (tag, old, current)
             if not pending or pending != (answer, binding):
@@ -125,7 +149,7 @@ class Destination:
             self.approved = binding
         elif answer is not None:
             raise auth.NeedLogin(CHANGED)
-        self.tag = tag
+        self.tag, self.history, self.same = tag, history, same
         self.prepared = True
 
     def commit(self, host):
@@ -135,7 +159,9 @@ class Destination:
         approval, self.approved = self.approved, None
         old = host.meta.get("stream_account")
         disk = agent.read_json(host.state_dir / "meta.json", {})
-        if not self.tag or disk.get("stream_account") != old:
+        if (not self.tag or disk.get("stream_account") != old
+                or (disk and disk.get("transcript_sha") != host.meta.get("transcript_sha"))
+                or disk.get("turn", 0) != host.meta["turn"]):
             raise auth.NeedLogin(CHANGED)
         if approval:
             current = fingerprint(host.cfg, host.meta["session_id"], *identity(host))
@@ -143,7 +169,7 @@ class Destination:
                 raise auth.NeedLogin(CHANGED)
             host.transfer_context()
             host.meta["stream_transferred"] = True
-        elif old != self.tag and (old or host.items or host.edited_pending or host.meta["turn"]):
+        elif not self.same and old != self.tag and (old or host.items or host.edited_pending or host.meta["turn"]):
             raise auth.NeedLogin(CHANGED)
         host.meta["stream_account"] = self.tag
         if old != self.tag:

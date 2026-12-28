@@ -1,0 +1,78 @@
+import { @chatMessages, @chatOutput } from "./providers/chat.mld"
+import { @anthropicView, @outputItem } from "./providers/anthropic.mld"
+import { @userItem, @developer } from "./transcript.mld"
+import { @userRecord, @checkpoint } from "./recording.mld"
+
+>> The editable file can use the provider's image and tool syntax. Tape entries always use the same
+>> representation as terminal and standalone, before any wire-only call ID rewriting or cache marking.
+exe @inputPart(part) = [
+  if @part.type == "text" [ => { type: "input_text", text: @part.text } ]
+  if @part.type == "image_url" [
+    let @url = @part.image_url
+    => { type: "input_image", image_url: @url.url ?? @url, "detail"?: @url.detail }
+  ]
+  if @part.type == "image" [
+    let @src = @part.source
+    let @url = @src.url ?? `data:${@src.media_type};base64,${@src.data}`
+    => { type: "input_image", image_url: @url }
+  ]
+  => @part
+]
+
+exe @result(id, text) = [ => { type: "function_call_output", call_id: @id, output: @text } ]
+
+exe @normalize(row, claude) = [
+  let @content = @row.content ?? ""
+  if @row.role == "tool" [ => [@result(@row.tool_call_id, @content)] ]
+  if @row.role == "assistant" [
+    if !@claude [ => @chatOutput(@row) ]
+    let @blocks = @content.isString() ? [{ type: "text", text: @content }] : @content
+    => @blocks.map(@outputItem(@item))
+  ]
+  let @system = @row.role == "system" || @row.role == "developer"
+  if @content.isString() [ => [@system ? @developer(@content) : @userItem(@content, [])] ]
+  let @tools = @content.filter(@item.type == "tool_result")
+  let @results = for @block in @tools => @result(@block.tool_use_id, @block.content)
+  let @parts = @content.filter(@item.type != "tool_result").map(@inputPart(@item))
+  if @results.length && !@parts.length [ => @results ]
+  => [...@results, { type: "message", role: @system ? "developer" : "user", content: @parts }]
+]
+
+exe @canonical(provider, items) = [
+  if !@provider || @provider == "openai-responses" || @items == null [ => @items ]
+  if !["openai-chat", "copilot", "anthropic"].includes(@provider) [ bail "Unknown transcript format" ]
+  => @items.map(@normalize(@item, @provider == "anthropic")).flat()
+]
+
+exe @view(provider, items) = [
+  if @items == null || @provider == "openai-responses" [ => @items ]
+  if @provider == "anthropic" [ => @anthropicView(@items) ]
+  => @chatMessages(@items, { send: true })
+]
+
+exe @projectContext(provider, items, rollback) = [
+  => { items: @view(@provider, @items), rollback: @view(@provider, @rollback) }
+]
+
+>> A recorded prompt must be a submission, never text inferred from a replacement or an edited tool result.
+exe @promptRecord(row) = [
+  let @parts = @row.content
+  let @text = @parts.isString() ? @parts : @parts.filter(@item.type == "input_text").map(@item.text).join("")
+  let @images = @parts.isString() ? [] : @parts.filter(@item.type == "input_image")
+  => @userRecord(@text, @images)
+]
+
+exe @streamRecords(provider, batch, prompts, output, notes, snapshot, account, rollback, pending, hidden, digest) = [
+  let @users = @canonical(@provider, @prompts).map(@promptRecord(@item)).flat()
+  let @reply = { output: @canonical(@provider, @output), status: "completed" }
+  let @turn = @output.length ? { ...@batch, reply: @reply } : @batch
+  let @rows = @canonical(@provider, @snapshot)
+  let @extra = @canonical(@provider, @notes)
+  let @saved = @canonical(@provider, @rollback)
+  let @records = @checkpoint(@turn, @batch.selection.model || @provider, @extra, @rows, @account, @pending, @saved)
+  let @last = @records.at(-1)
+  let @data = { ...@last["data"], "withheld"?: @hidden.length ? @hidden : null, "view_sha"?: @digest }
+  => [...@users, ...@records.slice(0, -1), { ...@last, data: @data }]
+]
+
+export { @canonical, @projectContext, @streamRecords }

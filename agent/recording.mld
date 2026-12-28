@@ -27,7 +27,8 @@ exe @submission(messages, prefix, initial, restart, state, followup) = [
   let @items = for @entry in @entries => @userItem(@entry.text, @entry.images)
   let @records = for @entry in @entries => @userRecord(@entry.text, @entry.images)
   let @title = @initial && !@restart ? @promptTitle(@messages[0].text) : null
-  let @journal = for @entry in @entries if !@initial || @entries.length > 1 [
+  let @visible = @initial && @entries.length == 1 ? [] : @entries
+  let @journal = for @entry in @visible [
     => { kind: "user", text: @entry.text, images: @entry.images.length }
   ]
   let @edit = @editTransition("submit", @state, { followup: @followup, restart: @initial && @restart })
@@ -78,4 +79,4 @@ exe @checkpoint(batch, model, notes, replacement, account, pending, rollback) = 
   => [@assistant(@batch, @model), @end]
 ]
 
-export { @submission, @callRecord, @resultRecord, @checkpoint }
+export { @userRecord, @submission, @callRecord, @resultRecord, @checkpoint }

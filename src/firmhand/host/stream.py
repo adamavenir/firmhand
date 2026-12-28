@@ -14,8 +14,10 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .driver import Driver, display_event, host_call, native_context, status_facts, supports_host_modules, tool_timeout
+from .driver import (Driver, conversation, display_event, has_history, host_call, native_context, status_facts,
+                     supports_host_modules, tool_timeout)
 from .history import History, HistoryError, redact_results
+from .stream_history import Recorder, restore
 from .transfer import Destination
 
 STREAM_MODULE = "@firmhand/stream"
@@ -86,6 +88,42 @@ class StreamingClient(agent.StreamHost):
         self.withheld = set()
         self.rollback = None
         self.offline_notice = None
+
+        info = agent.read_json(self.h / "session.json", {})
+        self.history_key = info.get("history_session", self.h.name) if info.get("id") == self.h.name else None
+        self.last_account = self.recovery = None
+        self.committed_sha = None
+        self.recorded_length = None
+
+    @contextlib.contextmanager
+    def _session_lock(self):
+        with super()._session_lock():
+            before = self.transcript_sha
+            self.submission_account = None
+            try:
+                yield
+            except (agent.Cancelled, KeyboardInterrupt):
+                self.save_revision(before)
+                raise
+            else:
+                self.save_revision(before)
+
+    def save_revision(self, previous):
+        # A rewind, shared shell result, cancelled draft or failed edit can change the working copy
+        # without a provider completion. The writer is closed here but the session lock is still held.
+        if not self.history_key or not self.transcript_sha:
+            return
+        if not self.meta["turn"] or self.meta.get("transcript_sha") != self.transcript_sha:
+            return
+        # Never bind a local edit to a destination merely proposed by a preflight or cancelled prompt.
+        account = self.submission_account or self.last_account
+        if account == self.last_account and self.transcript_sha in (previous, self.committed_sha):
+            return
+        with pinned_project(AGENT_DIR), conversation(interpreter(), self.h) as history:
+            Recorder(self, history, account).revise()
+
+    def redact(self, items):
+        return redact_results(items, self.withheld)
 
     def _cache_keepalive(self):
         plan = self.cache_plan
@@ -176,6 +214,7 @@ class StreamingClient(agent.StreamHost):
         if not self.destination.prepared:
             self.destination.authorize(self, None)
         self.destination.commit(self)
+        self.submission_account = self.destination.history
 
     def credentials(self, force_refresh=False):
         if self.cfg.get("auth") == "google":
@@ -191,7 +230,7 @@ class StreamingClient(agent.StreamHost):
                               transfer=True, unfinished=False, saved=self.edited_pending)
         if plan["edit"]["rollback"] != "clear":
             raise HistoryError("Cannot transfer transcript fallback")
-        self.rollback = self._last_wire = None
+        self.rollback = self._last_wire = self.recorded_length = None
         self.edited_pending = False
         self.save_transcript()
 
@@ -200,7 +239,14 @@ class StreamingClient(agent.StreamHost):
             return native_context(interpreter(), cwd, **options)
 
     def restore_transcript(self, raw):
-        keys = self.meta.get("stream_withheld", [])
+        self.committed_sha = self.transcript_sha = self.meta.get("transcript_sha", "")
+        self.recorded_length = self.rollback = self.offline_notice = None
+        if self.history_key and has_history(self.h):
+            if not self.state_loaded:
+                self.load_config()
+            with pinned_project(AGENT_DIR):
+                return restore(self, interpreter(), raw)
+        keys = self.meta.get("stream_withheld") or []
         if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
             raise HistoryError("Invalid protected tool IDs")
         self.withheld.update(keys)
@@ -247,6 +293,10 @@ class StreamingClient(agent.StreamHost):
         if self.withheld:
             self.meta["stream_withheld"] = sorted(self.withheld)
             self.items = redact_results(self.items, self.withheld)
+        if self.history_key:
+            self.meta["transcript_view"] = self.provider.name
+            self.meta.pop("draft_prefix", None)
+            self.meta.pop("draft_turn", None)
         super().save_transcript(good)
         if not self.edited_pending:
             self.rollback = None
@@ -373,10 +423,16 @@ class StreamingClient(agent.StreamHost):
         return self.items[:cut], self.rollback[:before] if before is not None else None, note
 
     def save_prefix(self, items, rollback, notice):
-        self.items, self.rollback, self.offline_notice = items, rollback, notice
-        self.edited_pending = rollback is not None
-        self.rollback_at = len(items)
-        self.save_transcript()
+        with self._session_lock():
+            disk = agent.read_json(self.state_dir / "meta.json", {})
+            if disk and disk.get("transcript_sha") != self.meta.get("transcript_sha"):
+                raise HistoryError("The session changed before rewind")
+            self.recorded_length = None
+            self.items, self.rollback, self.offline_notice = items, rollback, notice
+            self.edited_pending = rollback is not None
+            self.rollback_at = len(items)
+            self.save_transcript()
+            self.save_meta()
 
     def strip_rejected(self, kind):
         with self.private_planner() as edits:
@@ -408,7 +464,12 @@ class StreamingClient(agent.StreamHost):
 
     def load_transcript_if_edited(self, when="before the call", *, raw=None):
         def merge(before, items, tail, tokens, when):
+            self.recorded_length = None
             with self.private_planner() as edits:
+                if self.history_key and not self.meta.get("transcript_view"):
+                    provider = self.cfg["provider"]
+                    items = edits.pure("session-view.mld", "projectContext", provider=provider,
+                                       items=self.redact(items), rollback=None)["items"]
                 fallback = self.edited_pending and self.rollback is not None
                 state = dict(edited=self.edited_pending, pending=False, fallback=fallback)
                 edited, plan = edits.merge_edit(before, items, tail, tokens, when, state=state, transfer=False)
@@ -428,7 +489,12 @@ class StreamingClient(agent.StreamHost):
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:
             planner.withheld = self.withheld
             try:
-                return StreamTurn(self, planner).run()
+                turn = StreamTurn(self, planner)
+                if self.history_key:
+                    with conversation(interpreter(), self.h) as tape:
+                        turn.recorder = Recorder(self, tape, self.destination.history)
+                        return turn.run()
+                return turn.run()
             finally:
                 self.prompt_tail.clear()
 
@@ -437,6 +503,7 @@ class StreamTurn:
     def __init__(self, host, planner):
         self.host = host
         self.planner = planner
+        self.recorder = None
         self.phase = "stream"
         self.failure = None
         self.serial = 0
@@ -642,6 +709,7 @@ class StreamTurn:
             if note is not None and (not isinstance(note, str) or not note.startswith("[harness] ")):
                 raise HistoryError("Invalid streaming recovery note")
             if host.apply_stream_repair(kind, error, note):
+                host.recorded_length = None
                 self.phase = "resume"
                 return {"serial": self.serial, "repaired": kind}
         self.failure = host.stream_failure(status, error)
@@ -719,7 +787,6 @@ class StreamTurn:
             raise HistoryError("Invalid streaming charge")
         host.meta["turn"], host.pending_turn = host.pending_turn, None
         host.begin_response()
-        host.prompt_tail.clear()
         host.meta.update({k: int(v) for k, v in totals.items()})
         host.meta.update(balance)
         host.context_est = None
@@ -755,6 +822,12 @@ class StreamTurn:
         if self.phase == "result":
             item = action.get("item")
             output = result_text(host.provider.name, item, key, self.planner.withheld)
+            if self.recorder:
+                plan = action.get("plan")
+                if (not isinstance(plan, dict) or not isinstance(plan.get("item"), dict)
+                        or plan["item"].get("output") != output):
+                    raise HistoryError("Invalid streamed tape result")
+                self.recorder.history.result(key, plan)
             host.finish_tool(call, self.tool_args, output, item)
             self.index += 1
             return {**slot, **self.after_result()}
@@ -768,6 +841,8 @@ class StreamTurn:
             raise HistoryError("Invalid stream tool rejection")
         self.tool_args = action.get("args", {})
         self.tool_status, self.tool_security = "error", {}
+        if self.recorder:
+            self.recorder.history.call(dict(call_id=key, args=self.tool_args, records=action.get("records")))
         output = host.start_tool(self.index + 1, call, self.tool_args, action.get("error"), self.execute_tool)
         facts = self.planner.tool_facts(key, self.tool_status, output, self.tool_security)
         self.phase = "result"
@@ -784,10 +859,15 @@ class StreamTurn:
             if op != expected:
                 raise HistoryError("Unexpected stream disposition")
             self.charge(action)
+            if self.recorder:
+                self.recorder.begin(self, action)
+            host.prompt_tail.clear()
             host.cache_plan = action.get("cache")
             if op == "refused":
                 self.failure = "stopped_refusal", host.handle_refusal(self.response)
                 host.save_transcript()
+                if self.recorder:
+                    self.recorder.save()
                 host.save_meta()
                 self.phase = "stopped"
                 return {"ok": True}
@@ -797,6 +877,9 @@ class StreamTurn:
                         or type(action.get("retry")) is not bool):
                     raise HistoryError("Invalid empty stream acknowledgement")
                 host.items.extend(self.items)
+                if self.recorder:
+                    host.save_transcript()
+                    self.recorder.save()
                 error = host.empty_stream(int(count), action["retry"])
                 if error:
                     self.failure = "error", error
@@ -833,6 +916,8 @@ class StreamTurn:
                     or line.splitlines() != [line]):
                 raise HistoryError("Invalid stream checkpoint")
             host.commit_stream(self.calls, line)
+            if self.recorder:
+                self.recorder.save()
             if self.steers:
                 host.steered(self.steers)
                 self.steers = []
@@ -905,6 +990,8 @@ class StreamTurn:
             # A tool_end observer may stop us after the row was saved but before the callback advanced its index.
             if self.results_at is not None and len(host.items) >= self.results_at:
                 host.items.extend(self.stopped[len(host.items) - self.results_at:])
+                if self.recorder:
+                    self.recorder.save(interrupted=True)
             raise
         finally:
             host.provider_post = None

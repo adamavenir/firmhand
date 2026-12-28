@@ -1,3 +1,4 @@
+import { @canonical } from "./session-view.mld"
 import { @mergeEdit, @editTransition } from "./edits.mld"
 import { @developer, @recoveryNotes, @recoverInput } from "./transcript.mld"
 import { @retain } from "./response.mld"
@@ -12,7 +13,7 @@ exe @redact(items, hidden) = [
   => @clean
 ]
 
-exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback, draft = null) = [
+exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback, draft = null, view = null) = [
   let @original = [...@before, ...@tail]
   let @prior = { items: @original, rollback: @fallback, notices: [], changed: false }
   let @wire = @read(@draft)
@@ -27,9 +28,9 @@ exe @loadEdit(read, before, tail, hidden, tokens, between, transfer, fallback, d
     let @warning = { kind: "invalid", detail: 'expected {"items": [ {...}, ... ]}' }
     => { ...@prior, notices: [@warning] }
   ]
-  let @clean = @redact(@items, @hidden)
-  let @state = { pending: false, fallback: @fallback != null }
-  let @merged = @mergeEdit(@before, @clean, @tail, @tokens, @between, @state, @transfer)
+  let @clean = @redact(@canonical(@view, @items), @hidden)
+  let @editState = { pending: false, fallback: @fallback != null }
+  let @merged = @mergeEdit(@before, @clean, @tail, @tokens, @between, @editState, @transfer)
   let @rollback = match @merged.edit.rollback [ "capture" => @original; "clear" => null; * => @fallback ]
   if @change.draft [ => { items: @merged.items, rollback: @rollback, notices: [], draft: true } ]
   let @notice = { kind: "edit", before: @before.length, after: @items.length, tail: @tail.length }

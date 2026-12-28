@@ -24,14 +24,14 @@ exe @toolId(id) = [
   => `${@prefix}_${@hash.sha256(@id, 12)}`
 ]
 
-exe @toBlocks(it) = [
+exe @toBlocks(it, raw) = [
   if @it.type == "function_call_output" [
-    => [{ type: "tool_result", tool_use_id: @toolId(@it.call_id), content: @it.output }]
+    => [{ type: "tool_result", tool_use_id: @raw ? @it.call_id : @toolId(@it.call_id), content: @it.output }]
   ]
   if @it.type == "function_call" [
     let @parsed = try @it.arguments | @parse.strict
     let @args = @parsed.ok && @parsed.value.isObject() ? @parsed.value : {}
-    => [{ type: "tool_use", id: @toolId(@it.call_id), name: @it.name, input: @args }]
+    => [{ type: "tool_use", id: @raw ? @it.call_id : @toolId(@it.call_id), name: @it.name, input: @args }]
   ]
   let @thinking = @it.vendor.anthropic
   if @thinking.type == "thinking" && @thinking.signature [ => [@thinking] ]
@@ -41,14 +41,14 @@ exe @toBlocks(it) = [
   => @content.map(@part(@item)).filter(@item.type != "text" || @item.text)
 ]
 
-exe @append(messages, it, system) = [
+exe @append(messages, it, system, raw) = [
   if @it.type == "reasoning" [ => @messages ]
   let @end = @messages.length - 1
   let @last = @messages[@end]
   if @system && @it.role == "developer" && @last.role == "user" [
     => [...@messages, { role: "system", content: @inputText(@it.content) }]
   ]
-  let @blocks = @toBlocks(@it)
+  let @blocks = @toBlocks(@it, @raw)
   if !@blocks [ => @messages ]
   let @assistant = @it.role == "assistant" || @it.type == "function_call"
   let @role = @assistant ? "assistant" : "user"
@@ -148,7 +148,7 @@ exe @anthropicBody(cfg, items) = [
   let @system = @new || @name.match(/^claude-(opus-5|opus-4-8|sonnet-5-5|haiku-5-5|fable-5|mythos)/)
   let @messages = match [
     @cfg.provider_history => @nativeMessages(@items, @system)
-    * => @cache(@items.reduce(@append(@acc, @item, @system), []))
+    * => @cache(@items.reduce(@append(@acc, @item, @system, false), []))
   ]
   let @tool = @mlldTool(@cfg.user)
   let @schema = {
@@ -323,4 +323,6 @@ exe @assembleAnthropic(body, diagnostic = false) = [
   => @readAnthropic(null, @blocks, @diagnostic, false)
 ]
 
-export { @streamRequest, @partialUse, @assembleAnthropic, @anthropicBody, @readAnthropic }
+exe @anthropicView(items) = @items.reduce(@append(@acc, @item, true, true), [])
+
+export { @anthropicView, @outputItem, @streamRequest, @partialUse, @assembleAnthropic, @anthropicBody, @readAnthropic }

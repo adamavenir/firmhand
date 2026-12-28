@@ -19,14 +19,15 @@ exe @streamWorkspace(exchange, intent) = [
   if @intent.number == 0 [ => @intent ]
   let @args = { args: @intent.args, timeout: @intent.timeout }
   let @instruction = @intent.error != null ? { error: @intent.error } : @args
-  let @ran = @toolExchange(@exchange, @intent, @intent.call_id, { op: "tool", ...@instruction })
+  let @action = { op: "tool", records: @intent.records, ...@instruction }
+  let @ran = @toolExchange(@exchange, @intent, @intent.call_id, @action)
   => @ran.facts
 ]
 
 exe @streamSave(exchange, packet, provider) = [
   let @item = @packet.plan.item
   let @row = @resultItem(@provider, @item.call_id, @item.output)
-  let @saved = @toolExchange(@exchange, @packet, @item.call_id, { op: "result", item: @row })
+  let @saved = @toolExchange(@exchange, @packet, @item.call_id, { op: "result", item: @row, plan: @packet.plan })
   => { turn: @saved.turn, number: @packet.number, status: @saved.status }
 ]
 

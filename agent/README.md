@@ -444,10 +444,13 @@ against Python reference behavior using loopback fake providers and a mocked Cop
 
 ### Streaming clients
 
-Web, desktop and ACP enter `loop.mld` through `host.stream.StreamingClient`. The client keeps its original
-editable, provider-shaped history and branch/rewind format, not a terminal tape. The live interpreter is required
-for these clients too. It runs from the pinned agent project, distinct from the workspace script runner. For local
-tests the workspace runner can be a fake, but the loop itself needs the real interpreter.
+Web, desktop and ACP enter `loop.mld` through `host.stream.StreamingClient`. Sessions use the same private
+conversation tape as the console and standalone launcher. `session-view.mld` converts between canonical tape
+items and provider-shaped editing views. An unchanged `transcript.json` can be reused when its digest matches
+the checkpoint; a missing file is reconstructed from the tape. Rewinds and shared shell context update the
+current checkpoint without spending a turn. Earlier events remain on the private tape, not in the next request.
+The human journal and file snapshots are separate from model context. Older streaming sessions without a tape
+are adopted on their next completed response; adoption does not invent events for earlier turns.
 
 `edits.mld` merges changes to the working transcript and selects when to capture or retain a rollback buffer.
 The host stores the unedited prefix and completed batch in `.state/transcript.last_good.json`, extending it with

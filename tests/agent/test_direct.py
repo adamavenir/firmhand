@@ -337,6 +337,31 @@ def test_standalone_hosted_round_trip(standalone, tmp_path):
     assert len({r["prompt_cache_key"] for r in server.requests}) == 1
 
 
+def test_streaming_to_standalone_and_back(standalone, tmp_path):
+    from firmhand import session
+    from firmhand.host.stream import StreamingClient
+
+    server, invoke = standalone
+    home = tmp_path / ".firmhand"
+    home.mkdir(exist_ok=True)
+    cfg = dict(provider="openai-responses", auth="none", api_base=server.url, model="local")
+    (home / "config.json").write_text(json.dumps(cfg))
+    folder = session.create(Path.cwd(), interactive=True)
+    server.script.append([fakes.say("from web")])
+    with contextlib.closing(StreamingClient(folder)) as client:
+        client.start()
+        assert client.submit("first") == ("replied", "from web")
+    reply = invoke([fakes.say("from standalone")], resume=folder.name)
+    assert reply["usage"]["totals"]["model_calls"] == 2
+    assert "from web" in str(server.requests[-1]["input"])
+    server.script.append([fakes.say("done")])
+    with contextlib.closing(StreamingClient(folder)) as client:
+        client.start()
+        assert client.submit("again") == ("replied", "done")
+    assert "from standalone" in str(server.requests[-1]["input"])
+    assert len({r["prompt_cache_key"] for r in server.requests}) == 1
+
+
 def test_standalone_resume_guards(standalone, tmp_path):
     server, invoke = standalone
     sid = invoke([fakes.say("First")])["session"]

@@ -22,7 +22,9 @@ exe @openSession(start, input, save, read, image) = [
   let @cache = @input.meta.session_id ?? @start.host.id
   let @prior = @saved.previous ?? { turn: 0 }
   let @meta = {
-    ...@input.meta, session_id: @cache, turn: @prior.turn, t0: @input.meta.t0 ?? @now.parseTime().seconds,
+    ...@input.meta, transcript_view: null, stream_account: null, stream_withheld: [],
+    stream_transferred: @input.transfer || @input.meta.stream_transferred == true,
+    session_id: @cache, turn: @prior.turn, t0: @input.meta.t0 ?? @now.parseTime().seconds,
     tool_calls: @saved.meta.tool_calls ?? @input.meta.tool_calls ?? 0, status: "running", finish_summary: null,
     auth: @start.host.connection.directKey ? "api_key" : "none"
   }
@@ -34,7 +36,7 @@ exe @openSession(start, input, save, read, image) = [
   let @draft = @saved.replace_pending && @meta.draft_turn == @prior.turn ? @meta.draft_prefix : null
   let @edit = match [
     @saved => @loadEdit(@read, @prefix, @tail, @hidden, @meta.last_context_tokens, true, @input.transfer, @fallback,
-                        @draft)
+                        @draft, @input.meta.transcript_view)
     * => { items: [], notices: [] }
   ]
   let @frozen = @edit.changed ? @images(@edit.items, @image, false, @start.options.image_max_bytes) : @edit.items

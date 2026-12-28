@@ -100,7 +100,7 @@ exe @resume(snapshot, data, totals, pending, latest, unfinished) = [
   => {
     items: @snapshot.items, withheld: @snapshot.withheld, account_tag: @data.account_tag, selection: @data.selection,
     turn: @data.turn, previous: { turn: @data.turn, totals: @totals }, meta: @meta,
-    recovery: @repair, "rollback"?: @data.rollback,
+    "view_sha"?: @data.view_sha, recovery: @repair, "rollback"?: @data.rollback,
     tail_count: @tail, saved_len: @snapshot.items.length - @tail,
     fork_turn: @latest.payload.data.turn ?? 0, unfinished: @pending || @unfinished, replace_pending: @unfinished
   }
@@ -117,6 +117,13 @@ exe @context(base, end, query, through, replies) = [
   => [...@prefix, ...@parts.flat(), ...@end.payload.data.notes]
 ]
 
+>> A branch seeded from a context-only snapshot has no native conversation until its first submission.
+exe @readConversation(query, through) = [
+  let @messages = @history.select({ ...@query, type: "message" })
+  if !@messages.length [ => { events: [] } ]
+  => @history.conversation({ ...@query, conversation: "main", "through"?: @through })
+]
+
 exe @restore(session, turn, branchName, recovering, source) = [
   let @query = { host: "firmhand", session: @session }
   let @marks = @history.select({ ...@query, type: "firmhand.context" })
@@ -126,11 +133,11 @@ exe @restore(session, turn, branchName, recovering, source) = [
   let @end = match [
     @pending => @batch
     @turn == null => @latest
-    * => @marks.find(@item.payload.data.turn == @turn)
+    * => @marks.filter(@item.payload.data.turn == @turn).at(-1)
   ]
   if !@end [ => { status: "missing" } ]
   let @through = `${@end.session_id}/${@end.id}`
-  let @conversation = @history.conversation({ ...@query, conversation: "main", through: @through })
+  let @conversation = @readConversation(@query, @through)
   let @replies = @conversation.events.filter(@item.type == "assistant_turn")
   >> A replacement already includes its own turn and all the notes for it.
   let @candidates = @pending ? [...@marks, @batch] : @marks
@@ -151,7 +158,10 @@ exe @restore(session, turn, branchName, recovering, source) = [
   let @hidden = for @event in @conversation.events if @event.payload.result_withheld == "secret" [
     => @event.payload.tool_use_id
   ]
-  let @baseState = { items: @rebuilt, withheld: @hidden }
+  >> Adopted histories may have protected IDs older than the first native tool_result.
+  let @extra = @candidates.map(@item.payload.data.withheld ?? []).flat()
+  let @keys = [...@hidden, ...@extra]
+  let @baseState = { items: @rebuilt, withheld: @keys.unique() }
   let @snapshot = @pending ? @recover(@query, @data, @tail, @baseState) : @baseState
   => @resume(@snapshot, @data, @counters(@data.usage), @pending, @latest, @unfinished)
 ]
@@ -185,7 +195,7 @@ exe @display(event, replies, next) = [
 
 exe @timeline(session) = [
   let @query = { host: "firmhand", session: @session }
-  let @conversation = @history.conversation({ ...@query, conversation: "main" })
+  let @conversation = @readConversation(@query, null)
   let @replies = @conversation.events.filter(@item.type == "assistant_turn")
   let @events = @history.select(@query)
   let @rows = for @event in @events => @display(@event, @replies, @events.at(@mx.for.index + 1))

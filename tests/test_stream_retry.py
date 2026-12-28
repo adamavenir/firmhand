@@ -897,10 +897,10 @@ def test_stream_dispatch_preserves_rejected_slot_between_valid_scripts(client):
     assert ran == [(1, 1), (3, 3)]
     tools = [a for a, _ in client.actions if a["op"] == "tool"]
     assert [a["index"] for a in tools] == [0, 1, 2]
-    assert set(tools[1]) == {"op", "turn", "index", "id", "error"}
+    assert set(tools[1]) == {"op", "turn", "index", "id", "error", "records"}
     assert "cut off before this call was complete" in tools[1]["error"]
     results = [a for a, _ in client.actions if a["op"] == "result"]
-    assert all(set(a) == {"op", "turn", "index", "id", "item"} for a in results)
+    assert all(set(a) == {"op", "turn", "index", "id", "item", "plan"} for a in results)
     assert [a["item"]["call_id"] for a in results] == [call["call_id"] for call in calls]
     assert [a["item"]["output"] for a in results] == ["result 1", tools[1]["error"], "result 3"]
     assert [i for i in client.sends[1] if i.get("type") == "function_call_output"] == [a["item"] for a in results]

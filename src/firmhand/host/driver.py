@@ -23,6 +23,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, providers
 from . import AGENT_DIR, pinned_project, project
 from .connection import Connection, SetupNeeded, Stop
 from .history import History, HistoryError
+from .transfer import base_tag
 from .workspace import Project
 
 HOST_MODULE = "@firmhand/driver"
@@ -214,9 +215,7 @@ class Driver:
 
     def base_tag(self, history):
         # Native forks keep the tape key. Unrelated sessions should not carry a shared account identifier.
-        if self.link:
-            return agent.sha(f"firmhand:provider:{history.session}:{self.account}".encode())
-        return agent.sha(f"firmhand:chatgpt:{history.session}:{self.account}".encode())
+        return base_tag(history.session, not self.link, self.account)
 
     def load_state(self):
         if self.followup is None and not self.resume_prompt:
@@ -301,7 +300,12 @@ class Driver:
             self.apply_edit(edit, (), saved, transfer=transfer)
             if restored["replace_pending"] and meta.get("draft_turn") == restored["turn"]:
                 self.restore_draft(meta.get("draft_prefix"), transfer)
-            self.load_transcript_if_edited(when="between turns", transfer=transfer)
+            self.load_transcript_if_edited(when="between turns", transfer=transfer,
+                                           view=meta.get("transcript_view"))
+            if transfer:
+                self.host.meta["stream_transferred"] = True
+            # A live browser overlays metadata on sync. Explicit nulls invalidate its previous account and view.
+            self.host.meta.update(transcript_view=None, stream_account=None, stream_withheld=[])
             if plan["convert"]:
                 context = self.history.pure("resume.mld", "convertContext", items=self.host.items,
                                             fallback=self.rollback)
@@ -354,8 +358,11 @@ class Driver:
             self.replace_pending = plan["pending"]
         return plan.get("replace", False)
 
-    def load_transcript_if_edited(self, when, *, transfer=False):
+    def load_transcript_if_edited(self, when, *, transfer=False, view=None):
         def merge(before, items, tail, tokens, when):
+            if view:
+                items = self.history.pure("session-view.mld", "canonical", provider=view,
+                                          items=self.history.redact(items))
             edited, plan = self.history.merge_edit(before, items, tail, tokens, when,
                                                    state=self.edit_state(), transfer=transfer)
             self.apply_edit(plan["edit"], (), transfer=transfer)
