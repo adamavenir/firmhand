@@ -3,9 +3,12 @@ import base64
 import contextlib
 import re
 import uuid
+from functools import partial
 from pathlib import Path
 
 from firmhand.runtime import mlldlive
+
+from .connection import Stop
 
 
 class Project(mlldlive.HostSession):
@@ -97,4 +100,29 @@ class Project(mlldlive.HostSession):
         if (result.get("error") or {}).get("code") != "INVALID_REQUEST":
             with project.opened():
                 project.record(key, result)
+        return result
+
+
+class WorkspaceTools:
+    """Shared execution boundary for console and streaming turns."""
+
+    def run_script(self, history, call_id, args, number, seconds):
+        return self.host.execute_script(args, number, self.dispatch, partial(history.tool_output, call_id),
+                                        seconds=seconds, blocked=self.blocked)
+
+    def blocked(self, reason):
+        self.tool_status = "blocked"
+        return reason
+
+    def dispatch(self, live, args, cmd, timeout, write):
+        self.host._check_cancel()
+        try:
+            result = Project.execute(self.host, live, args, cmd, timeout, write)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            self.host._check_cancel()
+            raise Stop("Cannot verify or update workspace policy history; check mlld and the project tape.") from exc
+        if (result.get("error") or {}).get("code") == "INVALID_REQUEST":
+            raise Stop("Model-authored workspace sessions require mlld with host_session.author support.")
+        self.tool_security = result.get("security") or {}
+        self.tool_status = result["status"]
         return result

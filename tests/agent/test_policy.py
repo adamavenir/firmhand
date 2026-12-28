@@ -9,6 +9,7 @@ import pytest
 
 import fakes
 from firmhand.host import driver as run
+from firmhand.host.workspace import Project
 from .support import history_events
 
 
@@ -53,7 +54,7 @@ export { @rules }
     with monkeypatch.context() as patch:
         # Only the original driver knows how to write the pre-migration policy store.
         patch.setattr(run.agent, "SessionHost", run.agent.Agent)
-        patch.setattr(run.Project, "execute", run.agent.Agent._run_mlld)
+        patch.setattr(Project, "execute", run.agent.Agent._run_mlld)
         assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["mlld_store"]

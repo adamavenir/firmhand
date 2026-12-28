@@ -304,12 +304,13 @@ The hosted runner still uses live `process` to capture stderr and output before 
 currently loses those effects ([mlld #726](https://github.com/mlld-lang/mlld/issues/726)). Replaying a script
 for missing diagnostics could repeat writes.
 
-In an mlld project, the normal write gate and the workspace script share a file-backed policy session.
+All hosted clients use `Project.execute` in `host/workspace.py`. In an mlld project, the normal write gate
+and the workspace script share a file-backed policy session, even when resuming through a different client.
 The host closes its handle before a model-authored launch and reopens it to record the result labels.
 mlld writes native run records under the project’s `.llm/tapes/firmhand/`; these may contain commands and
 outputs. Keep them private and preserve them for resumes and forks. Previous classification-only policy
-records migrate on first use. A missing or invalid policy tape stops execution; an unsupported launcher is
-never retried as human-authored. Outside projects the existing standalone mode still applies.
+records migrate on first use. A missing or invalid policy tape or a failed result recording stops the batch;
+an unsupported launcher is never retried as human-authored. Outside projects the existing standalone mode still applies.
 
 `transcript.json` is editable working context, not a deletion mechanism. A separate, credential-free mlld process
 records the session under `.llm/tapes/history/` in the session directory, never the workspace. It records the initial

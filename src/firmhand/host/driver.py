@@ -26,7 +26,7 @@ from .exchange import CONSOLE, INCOMPATIBLE, Exchange, display_event, expected_a
 from .history import History, HistoryError
 from .sessions import SESSION_ID, conversation, has_history, native_context, pending_prefix, resume, status_facts
 from .transfer import base_tag
-from .workspace import Project
+from .workspace import WorkspaceTools
 
 
 def workspace_slot(batch, number, packet):
@@ -71,7 +71,7 @@ def attach_images(ack, messages):
         ack["images"] = [[agent.image_part(data) for data in message.images] for message in messages]
 
 
-class Driver:
+class Driver(WorkspaceTools):
     def __init__(self, directory, store, *, followup=None, initial=None, pins=None, allow_account_change=False,
                  cwd=None, diagnostic=False):
         self.cwd = cwd or Path.cwd()
@@ -322,26 +322,7 @@ class Driver:
         self.host.cfg["provider"] = providers.RESPONSES
 
     def tool_mlld(self, args, number):
-        return self.host.execute_script(args, number, self.dispatch, self.render_result,
-                                        seconds=self.tool_timeout, blocked=self.blocked)
-
-    def blocked(self, reason):
-        self.tool_status = "blocked"
-        return reason
-
-    def render_result(self, text, limit, path, rc, duration, timeout, security):
-        return self.history.tool_output(self.tool_id, text, limit, path, rc, duration, timeout, security)
-
-    def dispatch(self, live, args, cmd, timeout, write):
-        try:
-            result = Project.execute(self.host, live, args, cmd, timeout, write)
-        except (OSError, RuntimeError, ValueError) as exc:
-            raise Stop("Cannot verify or update workspace policy history; check mlld and the project tape.") from exc
-        if (result.get("error") or {}).get("code") == "INVALID_REQUEST":
-            raise Stop("Model-authored workspace sessions require mlld with host_session.author support.")
-        self.tool_security = result.get("security") or {}
-        self.tool_status = result["status"]
-        return result
+        return self.run_script(self.history, self.tool_id, args, number, self.tool_timeout)
 
     def show_session(self, turn):
         cfg = self.host.cfg

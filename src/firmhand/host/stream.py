@@ -19,6 +19,7 @@ from .history import History, HistoryError, redact_results
 from .sessions import conversation, has_history, native_context, status_facts
 from .stream_history import Recorder, restore
 from .transfer import Destination
+from .workspace import WorkspaceTools
 
 
 def interpreter():
@@ -522,7 +523,7 @@ class StreamingClient(agent.StreamHost):
                 self.prompt_tail.clear()
 
 
-class StreamTurn:
+class StreamTurn(WorkspaceTools):
     def __init__(self, host, planner):
         self.host = host
         self.planner = planner
@@ -865,20 +866,7 @@ class StreamTurn:
                      incomplete=resp.get("incomplete_details"))
 
     def execute_tool(self, args, number):
-        def dispatch(*fields):
-            result = self.host._run_mlld(*fields)
-            self.tool_status = result["status"]
-            self.tool_security = result.get("security") or {}
-            return result
-
-        def blocked(reason):
-            self.tool_status = "blocked"
-            return reason
-
-        def render(*fields):
-            return self.planner.tool_output(self.calls[self.index]["call_id"], *fields)
-
-        return self.host.execute_script(args, number, dispatch, render, seconds=self.seconds, blocked=blocked)
+        return self.run_script(self.planner, self.calls[self.index]["call_id"], args, number, self.seconds)
 
     def tool_exchange(self, action):
         host = self.host
@@ -913,7 +901,8 @@ class StreamTurn:
         self.tool_status, self.tool_security = "error", {}
         if self.recorder:
             self.recorder.history.call(dict(call_id=key, args=self.tool_args, records=action.get("records")))
-        output = host.start_tool(self.index + 1, call, self.tool_args, action.get("error"), self.execute_tool)
+        output = host.start_tool(self.index + 1, call, self.tool_args, action.get("error"), self.execute_tool,
+                                 abort_on=(Stop, HistoryError))
         facts = self.planner.tool_facts(key, self.tool_status, output, self.tool_security)
         self.phase = "result"
         return dict(slot, ok=True, facts=facts)

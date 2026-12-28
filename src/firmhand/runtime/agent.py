@@ -957,8 +957,12 @@ class SessionHost:
         tail = f"[killed after {timeout}s timeout]" if killed else f"[exit {rc}, {dur:.1f}s{marks}{labels}]"
         return (shown.rstrip("\n") + "\n" if shown.strip() else "") + tail
 
+    def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
+        return None
+
     def process_script(self, live: _mlldlive.LiveMlld, cmd: str, timeout: int, write: Callable[[str], None],
-                       *, on_wait: Callable | None = None, **options: Any) -> dict[str, Any]:
+                       **options: Any) -> dict[str, Any]:
+        on_wait = self._cache_keepalive()
         with self._cancel_lock:
             self._check_cancel()
             # The virtual path anchors relative loads in the workdir, not the session log directory.
@@ -1398,49 +1402,6 @@ class StreamHost(SessionHost):
         return dict(input_tokens=inp, cached_tokens=cached, cache_write_tokens=written,
                     output_tokens=out, reasoning_tokens=reasoning)
 
-    def _run_mlld(self, live: _mlldlive.LiveMlld, args: dict[str, Any], cmd: str, timeout: int,
-                  write: Callable[[str], None]) -> dict[str, Any]:
-        self._check_cancel()
-        host = self._mlld_host(live)
-        if host:
-            call_id, check = host.check(args)
-            if check.get("verdict") != "allow":
-                verdict = check.get("verdict")
-                reason = "requires approval" if verdict == "ask" else "denied"
-                write(f"{TOOL}: project policy {reason}; the script was not run\n")
-                denial = {"verdict": verdict, "check": check.get("check")}
-                return {"status": "denied", "denials": [denial]}
-        result = self.process_script(live, cmd, timeout, write, on_wait=self._cache_keepalive())
-        if host and not self._cancel.is_set():
-            # A hard timeout may have ended the connection that owned the check.
-            live.host_session(host.session, host.parent, host.store).record(call_id, result)
-        return result
-
-    def _mlld_host(self, live: _mlldlive.LiveMlld) -> _mlldlive.HostSession | None:
-        enabled = self.cfg.get("mlld_host_session")
-        if enabled is None:
-            cwd = Path(live.cwd).resolve()
-            enabled = "mlld_session" in self.meta or "mlld_parent_session" in self.meta or any(
-                (folder / "mlld-config.json").is_file() for folder in (cwd, *cwd.parents))
-        if not isinstance(enabled, bool):
-            raise ValueError("mlld_host_session must be true, false or null")
-        if not enabled:
-            return None
-        current, parent = self.meta.get("mlld_session"), self.meta.get("mlld_parent_session")
-        store = _mlldlive.TapeStore(self.state_dir / "mlld.jsonl", bool(self.meta.get("mlld_store")))
-        if not store.required and (current or parent):
-            store.migrate(live, current or parent)
-            self.meta["mlld_store"] = True
-            self.save_meta()
-        host = live.host_session(current or uuid.uuid4().hex, parent, store)
-        if not current:
-            self.meta.update(mlld_session=host.session, mlld_store=True)
-            self.save_meta()
-        return host
-
-    def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
-        return None
-
     def _read_cache(self, done: threading.Event, deadline: float, refresh: Callable) -> tuple | None:
         # Only the command's owner updates the session. A stalled request must never delay killing the process.
         wire = self._last_wire
@@ -1648,7 +1609,7 @@ class StreamHost(SessionHost):
             self.journal("input_transformations", entries=resp["input_transformations"])
         return response_start
 
-    def start_tool(self, k, call, args, result, execute):
+    def start_tool(self, k, call, args, result, execute, *, abort_on=()):
         self._check_cancel()
         name = call.get("name")
         m = self.meta
@@ -1664,7 +1625,8 @@ class StreamHost(SessionHost):
                     result = execute(args, k)
                 else:
                     result = f"unknown tool {name}"
-            except Cancelled:
+            except (Cancelled, *abort_on):
+                # A failed policy or history check cannot be acknowledged as an ordinary tool result.
                 raise
             except Exception as exc:  # noqa: BLE001  -- a tool error is the model's to see, not a crash
                 result = f"{name}: the tool call failed ({exc.__class__.__name__}: {exc})"
@@ -1762,6 +1724,46 @@ class Agent(StreamHost):
 
     def tool_mlld(self, args: dict[str, Any], k: int) -> str:
         return self.execute_script(args, k, self._run_mlld)
+
+    def _run_mlld(self, live: _mlldlive.LiveMlld, args: dict[str, Any], cmd: str, timeout: int,
+                  write: Callable[[str], None]) -> dict[str, Any]:
+        self._check_cancel()
+        host = self._mlld_host(live)
+        if host:
+            call_id, check = host.check(args)
+            if check.get("verdict") != "allow":
+                verdict = check.get("verdict")
+                reason = "requires approval" if verdict == "ask" else "denied"
+                write(f"{TOOL}: project policy {reason}; the script was not run\n")
+                denial = {"verdict": verdict, "check": check.get("check")}
+                return {"status": "denied", "denials": [denial]}
+        result = self.process_script(live, cmd, timeout, write)
+        if host and not self._cancel.is_set():
+            # A hard timeout may have ended the connection that owned the check.
+            live.host_session(host.session, host.parent, host.store).record(call_id, result)
+        return result
+
+    def _mlld_host(self, live: _mlldlive.LiveMlld) -> _mlldlive.HostSession | None:
+        enabled = self.cfg.get("mlld_host_session")
+        if enabled is None:
+            cwd = Path(live.cwd).resolve()
+            enabled = "mlld_session" in self.meta or "mlld_parent_session" in self.meta or any(
+                (folder / "mlld-config.json").is_file() for folder in (cwd, *cwd.parents))
+        if not isinstance(enabled, bool):
+            raise ValueError("mlld_host_session must be true, false or null")
+        if not enabled:
+            return None
+        current, parent = self.meta.get("mlld_session"), self.meta.get("mlld_parent_session")
+        store = _mlldlive.TapeStore(self.state_dir / "mlld.jsonl", bool(self.meta.get("mlld_store")))
+        if not store.required and (current or parent):
+            store.migrate(live, current or parent)
+            self.meta["mlld_store"] = True
+            self.save_meta()
+        host = live.host_session(current or uuid.uuid4().hex, parent, store)
+        if not current:
+            self.meta.update(mlld_session=host.session, mlld_store=True)
+            self.save_meta()
+        return host
 
     def strip_rejected(self, kind):
         if kind == "images":

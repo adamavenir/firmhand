@@ -1,6 +1,7 @@
 """Native tape interoperability between the interactive server and the console."""
 import contextlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import fake_providers as api
 import fakes
 from firmhand import session
 from firmhand.host import driver, sessions, stream
+from firmhand.host.workspace import Project
 
 from .support import configure_api, replay_screen
 
@@ -106,10 +108,10 @@ def test_interrupted_batch_resume(shared_session, monkeypatch):
         web.execute_script = lambda *a, **kw: "first result"
         original = web.start_tool
 
-        def disconnect(*args):
+        def disconnect(*args, **kwargs):
             if web.meta["tool_calls"]:
                 raise stream.HistoryError("lost callback")
-            return original(*args)
+            return original(*args, **kwargs)
 
         monkeypatch.setattr(web, "start_tool", disconnect)
         with pytest.raises(stream.HistoryError, match="lost callback"):
@@ -339,3 +341,136 @@ def test_browser_branch_can_resume_in_console_before_first_send(shared_session, 
     sent = str(server.requests[-1]["input"])
     assert sent.count("first answer") == 1 and sent.count("second answer") == int(whole)
     assert "continued" not in str(replay_screen(folder)["items"])
+
+
+def policy_workspace(operation):
+    Path("mlld-config.json").write_text('{"policy":{"import":["./rules.mld"]}}')
+    Path("rules.mld").write_text("""policy @rules = {
+  * { llm: { influence_from: [.untrusted] } }
+  .influenced { deny: [OP] }
+}
+export { @rules }
+""".replace("OP", operation))
+
+
+@pytest.mark.parametrize("first,second", [("web", "web"), ("web", "console"), ("console", "web")])
+@pytest.mark.parametrize("operation", [".op:cmd", ".op:tool:w"])
+def test_workspace_influence_survives_client_changes(shared_session, first, second, operation):
+    server, folder = shared_session
+    policy_workspace(operation)
+    server.script = [[fakes.call("mlld", 1, source='const .untrusted @x = "orchid"\nshow @x')],
+                     [fakes.say("First")], [fakes.call("mlld", 2, source="run cmd { touch unexpected }")],
+                     [fakes.say("Second")]]
+    for index, client in enumerate((first, second)):
+        if client == "console":
+            args = ["--resume", folder.name] if index else []
+            assert driver.main([*args, "-p", "private question"]) == 0
+            if not index:
+                folder, = [path for path in folder.parent.iterdir() if path != folder and path.is_dir()]
+        else:
+            with contextlib.closing(stream.StreamingClient(folder)) as web:
+                web.start()
+                assert web.submit("private question")[0] == "replied"
+        meta = fakes.meta(folder)
+        if not index:
+            key = meta["mlld_session"]
+        assert meta["mlld_session"] == key and not meta["mlld_store"]
+    assert not Path("unexpected").exists()
+    outputs = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert outputs[0].startswith("orchid")
+    assert (".influenced" if operation == ".op:cmd" else "project policy denied") in outputs[1]
+    files = list(Path(".llm/tapes/firmhand").glob("*.tape.jsonl"))
+    authors = [json.loads(f.read_text().splitlines()[0])["payload"]["host"].get("author") for f in files]
+    assert authors.count("model") == (2 if operation == ".op:cmd" else 1)
+    assert all("private question" not in path.read_text() for path in files)
+
+
+def test_missing_workspace_policy_history_stops_stream_batch(shared_session):
+    server, folder = shared_session
+    policy_workspace(".op:tool:w")
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("First")],
+                     [fakes.call("mlld", n, source="run cmd { touch unexpected }") for n in (2, 3)],
+                     [fakes.say("Unexpected")]]
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        assert web.submit("first")[0] == "replied"
+        shutil.rmtree(".llm/tapes/firmhand")
+        with pytest.raises(driver.Stop, match="policy history"):
+            web.submit("second")
+    assert not Path("unexpected").exists() and len(server.requests) == 3
+    assert web.meta["tool_calls"] == 2
+
+
+@pytest.mark.parametrize("failure", ["author", "record"])
+def test_workspace_protocol_failure_stops_before_next_slot(shared_session, monkeypatch, failure):
+    server, folder = shared_session
+    policy_workspace(".op:cmd")
+    server.script = [[fakes.call("mlld", n, source=f"show {n}") for n in (1, 2)], [fakes.say("Unexpected")]]
+    calls = []
+
+    def fail_record(*args):
+        raise RuntimeError("private diagnostic")
+
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        original = web.process_script
+
+        def process(live, cmd, timeout, write, **options):
+            calls.append((cmd, options["host_session"]["author"]))
+            if failure == "author":
+                return dict(status="error", error=dict(code="INVALID_REQUEST"))
+            return original(live, cmd, timeout, write, **options)
+
+        monkeypatch.setattr(web, "process_script", process)
+        monkeypatch.setattr(Project, "record", fail_record)
+        message = "host_session.author" if failure == "author" else "policy history"
+        with pytest.raises(driver.Stop, match=message):
+            web.submit("first")
+    assert calls == [("show 1", "model")] and len(server.requests) == 1
+
+
+def test_web_migrates_existing_policy_influence(shared_session, monkeypatch):
+    server, folder = shared_session
+    policy_workspace(".op:cmd")
+    server.script = [[fakes.call("mlld", 1, source='const .untrusted @x = "orchid"\nshow @x')],
+                     [fakes.say("First")], [fakes.call("mlld", 2, source="run cmd { touch unexpected }")],
+                     [fakes.say("Second")]]
+    with contextlib.closing(stream.StreamingClient(folder)) as web, monkeypatch.context() as patch:
+        web.start()
+        patch.setattr(web, "_mlld_host", driver.agent.Agent._mlld_host.__get__(web), raising=False)
+        patch.setattr(Project, "execute", driver.agent.Agent._run_mlld)
+        assert web.submit("first")[0] == "replied"
+    assert fakes.meta(folder)["mlld_store"]
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        assert web.submit("second")[0] == "replied"
+    assert not fakes.meta(folder)["mlld_store"] and not Path("unexpected").exists()
+    assert ".influenced" in str(server.requests[-1]["input"])
+
+
+def test_stream_cancellation_releases_project_session(shared_session, monkeypatch):
+    server, folder = shared_session
+    policy_workspace(".op:cmd")
+    script = 'show "ready"\nrun cmd { sleep 8 }\nrun cmd { touch unexpected }'
+    server.script = [[fakes.call("mlld", 1, source=script),
+                      fakes.call("mlld", 2, source="run cmd { touch unexpected }")],
+                     [fakes.call("mlld", 3, source='show "resumed"')], [fakes.say("Done")]]
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        original = web.process_script
+
+        def process(live, cmd, timeout, write, **options):
+            def stop(text):
+                write(text)
+                if "ready" in text:
+                    web.cancel()
+            return original(live, cmd, timeout, stop, **options)
+
+        monkeypatch.setattr(web, "process_script", process)
+        with pytest.raises(stream.agent.Cancelled):
+            web.submit("run")
+        assert web.meta["tool_calls"] == 1
+        key = web.meta["mlld_session"]
+        assert web.submit("continue") == ("replied", "Done")
+        assert web.meta["mlld_session"] == key
+    assert "resumed" in str(server.requests[-1]["input"]) and not Path("unexpected").exists()

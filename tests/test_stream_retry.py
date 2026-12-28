@@ -43,7 +43,8 @@ def client(tmp_path, monkeypatch):
 
 
 def test_stream_host_has_no_legacy_agent_fallback(client):
-    for name in ("account", "receive_stream", "tool_mlld", "compact_context", "call_model", "_summary_request"):
+    for name in ("account", "receive_stream", "tool_mlld", "_run_mlld", "_mlld_host",
+                 "compact_context", "call_model", "_summary_request"):
         assert not hasattr(client, name), name
 
 
@@ -891,11 +892,11 @@ def test_stream_formatter_clips_public_windows_and_formats_hook_errors(client, m
     client.cfg.update(tool_output_max_chars=4)
     client.pre_bash_hook = lambda source: "local rule" if source == "show 2" else None
 
-    def run(live, args, cmd, timeout, write):
+    def run(live, cmd, timeout, write):
         write("🍎abcdef🍏\n")
         return dict(status="ok", denials=[], security=dict(untrusted=True, labels=[".example"]))
 
-    monkeypatch.setattr(client, "_run_mlld", run)
+    monkeypatch.setattr(client, "process_script", run)
     calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
     client.script = [{"status": "completed", "output": calls}, "done"]
     try:
@@ -929,7 +930,7 @@ def test_stream_rejects_replaced_withheld_marker_before_next_call(client, monkey
     ran = []
     apply = stream.StreamTurn.apply
 
-    def run(live, args, cmd, timeout, write):
+    def run(live, cmd, timeout, write):
         ran.append(cmd)
         return dict(status="ok", denials=[], security={"labels": [".secret:local"]})
 
@@ -939,7 +940,7 @@ def test_stream_rejects_replaced_withheld_marker_before_next_call(client, monkey
             action = {**action, "item": {**action["item"], "output": "unexpected replacement"}}
         return apply(self, action)
 
-    monkeypatch.setattr(client, "_run_mlld", run)
+    monkeypatch.setattr(client, "process_script", run)
     monkeypatch.setattr(stream.StreamTurn, "apply", corrupt)
     calls = [fakes.call("mlld", i, source=f"show {i}") for i in (1, 2)]
     client.script = [{"status": "completed", "output": calls}, "unexpected"]
@@ -1208,7 +1209,7 @@ def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provid
     def protected(*args):
         return dict(status="ok", denials=[], security={"labels": [".secret:local"]})
 
-    monkeypatch.setattr(client, "_run_mlld", protected)
+    monkeypatch.setattr(client, "process_script", protected)
     assert client.run_turn()[0] == "stopped_max_turns"
     assert "[withheld: secret]" in str(fakes.transcript(client.h))
     adapter = providers.PROVIDERS[provider]()
@@ -1230,7 +1231,7 @@ def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provid
     assert fresh.start()
     assert fresh.items == [masked, public]
     monkeypatch.setattr(fresh.provider, "send", client.provider.send)
-    monkeypatch.setattr(fresh, "_run_mlld", lambda *args: dict(status="ok", denials=[], security={}))
+    monkeypatch.setattr(fresh, "process_script", lambda *args: dict(status="ok", denials=[], security={}))
     client.script = [{"status": "completed", "output": [call]}, "done"]
     assert fresh.run_turn() == ("replied", "done")
     assert "replaced private result" not in str(client.sends)

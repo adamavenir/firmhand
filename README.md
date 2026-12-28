@@ -67,8 +67,9 @@ process group and starts a new server for the next request.
 
 ### Policy across scripts
 
-With `mlld-config.json` in the workspace or an ancestor, Firmhand keeps a model-authored policy session under
-`.llm/tapes/firmhand/` in that project. Keep these tapes private: they can contain commands and output. Branches
+With `mlld-config.json` in the workspace or an ancestor, the terminal, headless CLI, web, desktop and ACP
+share the same model-authored policy session when continuing a conversation. The project stores it under
+`.llm/tapes/firmhand/`. Keep these tapes private: they can contain commands and output. Branches
 inherit parent influence. Missing expected history stops execution rather than resetting policy. This is separate
 from the conversation tape in each session folder. Editing `transcript.json` changes working context, not history.
 

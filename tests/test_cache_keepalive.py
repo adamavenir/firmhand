@@ -264,17 +264,19 @@ def test_streaming_refresh_uses_native_billing(tmp_path, monkeypatch, installed_
         srv.keepalive_usage.update(cache_read_input_tokens=400, cache_creation_input_tokens=595)
     h = claude(tmp_path, srv.url, monkeypatch, cache_keepalive_s=0 if mode == "disabled" else 0.15,
                mlld_bin=installed_mlld, max_cost_usd=0.00552 if mode == "limit" else None, cache_keepalive_max=2)
+    if mode in ("hit", "changed"):
+        (tmp_path / "work/mlld-config.json").write_text("{}")
     client = stream.StreamingClient(h)
     client.log_to_stderr = False
     if mode == "changed":
-        original = client._run_mlld
+        original = client.process_script
 
-        def changed(*args):
+        def changed(*args, **kwargs):
             with monkeypatch.context() as patch:
                 patch.setenv("FH_ANTHROPIC_KEY", "different-test-account")
-                return original(*args)
+                return original(*args, **kwargs)
 
-        monkeypatch.setattr(client, "_run_mlld", changed)
+        monkeypatch.setattr(client, "process_script", changed)
     try:
         client.start()
         status, _ = client.run_turn()
