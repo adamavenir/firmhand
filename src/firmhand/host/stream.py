@@ -1003,7 +1003,7 @@ class StreamTurn:
                        cache_keepalive_s=cfg.get("cache_keepalive_s"),
                        cache_keepalive_max=cfg.get("cache_keepalive_max"),
                        long_above=int(rates.get("long_above") or agent.LONG_CONTEXT_ABOVE),
-                       cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
+                       turn=host.meta["turn"], cost=host.meta["cost_usd"], timeout=cfg.get("bash_timeout_s"),
                        request_max_retries=host._retry_limit("request_max_retries"),
                        stream_max_retries=host._retry_limit("stream_max_retries"),
                        retry_budget_s=cfg.get("retry_budget_s"),

@@ -497,7 +497,7 @@ response cap applies. Older interpreters, WebSocket steering and Vertex keep the
 Copilot emits progress only until the SDK's final managed-policy check succeeds. The host
 delivers the joined answer once after mlld validates the message chunks; no provisional text enters the UI.
 `retry.mld` classifies provider codes for the native and callback transports.
-Only codes listed in `catalog.json` cross the live exchange, never raw error bodies. `stream-retry.mld` references
+Only codes listed in `catalog.json` cross the live exchange, never raw error bodies. `loop.mld` references
 the failed attempt for each retry or recovery; it cannot restage a turn or run a tool. Request retries reuse
 credentials, whereas stream retries reset the request count. After request exhaustion, lost
 connections can wait for the network (5, 10, 20, 40, then 60 seconds), subject to the configured wait budget.
@@ -505,7 +505,7 @@ WebSocket streams can fall back once to HTTPS. When retries stop, mlld selects a
 applicable repairs (restore an edit, pair missing results, strip images or strip reasoning). The host performs
 at most one successful repair in the provider-shaped history. A new turn requires a matching acknowledgement.
 The client owns credentials, cancellable waits and local diagnostics.
-Neither loop requests automatic summaries. A context overflow ends the turn with `context_full` and leaves
+The loop never requests automatic summaries. A context overflow ends the turn with `context_full` and leaves
 history available for inspection and editing, even when an older session enabled compaction.
 Titles and suggestions use an isolated, tool-free invocation of the native provider loop with no session or tape.
 

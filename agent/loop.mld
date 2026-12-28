@@ -1,5 +1,5 @@
 import { @warming, @settled } from "./warm.mld"
-import { @streamRequest, @streamOpen, @streamCommit } from "./stream-adapter.mld"
+import { @received, @streamOpen, @streamCommit } from "./stream-adapter.mld"
 import { @turnLimit } from "./usage.mld"
 import { @dispatch } from "./dispatch.mld"
 import { @images } from "./images.mld"
@@ -10,10 +10,10 @@ import { @sdkBody, @sdkReply } from "./providers/copilot.mld"
 import { @complete, @digest, @failure } from "./providers/openai.mld"
 import { @apiComplete } from "./providers/completion.mld"
 import { @settings } from "./settings.mld"
-import { @retryPlan } from "./retry.mld"
+import { @retryPlan, @providerCode } from "./retry.mld"
 import { @responsePlan } from "./response.mld"
 import { @commitPlan } from "./turn.mld"
-import { @advance, @userItem, @turnRoute } from "./transcript.mld"
+import { @advance, @userItem, @turnRoute, @recoveryNotes } from "./transcript.mld"
 import { @checkpoint } from "./recording.mld"
 import { @prepareTool } from "./tools.mld"
 
@@ -30,15 +30,15 @@ exe @prompt() = match ask "Next message" [
 ]
 
 exe @copilot(cfg, items, services) = [
-  let @request = @sdkBody(@cfg, @items)
+  let @body = @sdkBody(@cfg, @items)
   >> Invalid edited history follows the same repair path as a rejected SDK import, without opening a session.
-  if @request == null [ => @failure("Invalid Copilot transcript", 400, null) ]
+  if @body == null [ => @failure("Invalid Copilot transcript", 400, null) ]
 
   let @startTime = @now.parseTime()
-  let @received = @services.sdk_request(@request)
+  let @sdkResult = @services.sdk_request(@body)
   let @end = @now.parseTime()
   let @elapsed = @end.seconds - @startTime.seconds + (@end.nanos - @startTime.nanos) / 1000000000
-  let @reply = @sdkReply(@received)
+  let @reply = @sdkReply(@sdkResult)
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
@@ -73,11 +73,71 @@ exe @renew(prior) = [
   => { status: "refresh", checkpoint: @saved }
 ]
 
->> An attempt stops, retries this turn, or produces one billable batch.
-exe @nativeRequest(start, cfg, harness, services, prior, balance) = [
+>> A validation error can name several parts. Stop at the first repair that actually changed history.
+exe @recovery(failure, serial) = [
+  let @stop = { op: "recover", serial: @serial, repairs: [], status: "error" }
+  let @http = @failure.http
+  if @http == 400 && @failure.effort [ => @stop ]
+  if @failure.overflow [ => { ...@stop, status: "context_full" } ]
+  let @image = @failure.image || ((@http == 400 || @http == 422) && @failure.vision)
+  let @candidates = [
+    @failure.edit ? "edit" : null,
+    @http == 400 && @failure.unpaired ? "pairs" : null,
+    @image && [200, 400, 422].includes(@http) ? "images" : null,
+    @http == 400 && @failure.reasoning ? "reasoning" : null
+  ]
+  let @status = match [
+    @failure.usage => "stopped_usage_limit"
+    @failure.context => "context_full"
+    * => "error"
+  ]
+  let @repairs = @candidates.filter(@item != null)
+  => { ...@stop, repairs: @repairs, notes: @recoveryNotes(@http), status: @status }
+]
+
+exe @recover(failure, serial, exchange) = [
+  let @action = @recovery(@failure, @serial)
+  let @ack = @exchange(@action)
+  if @ack.serial != @serial => bail "Unexpected streaming recovery acknowledgement"
+  if !@ack.failed && !@action.repairs.includes(@ack.repaired) => bail "Unexpected streaming repair"
+  => @ack
+]
+
+>> Keep provider errors and editable history in the process that owns the connection.
+exe @failureFacts(result) = [
+  let @facts = @result.failure
+  let @category = @providerCode(@facts.code)
+  => {
+    ...@facts, permanent: @category.permanent, capacity: @category.capacity, rate: @category.status == "rate_limit",
+    usage: @facts.usage || @category.status == "usage_limit",
+    overflow: @facts.overflow || @category.status == "context_full"
+  }
+]
+
+exe @recoverRequest(start, prior, items, turn, attempt, failure, services, harness) = [
+  if @services.exchange != null [
+    let @ack = @recover(@failure, @attempt.serial, @services.exchange)
+    if @ack.failed [ => null ]
+    => { ...@prior, action: { op: "resume", serial: @attempt.serial } }
+  ]
+  if !@failure.repair [ => null ]
+  if @harness != null [
+    let @fixed = @repairEdit(@items, @prior, @failure.repair)
+    if @fixed [ @persist(@start.save, { items: @fixed.items }) ]
+    => @fixed
+  ]
+  if @start.standalone [ => null ]
+  let @fix = @services.repair({ turn: @turn, ...@failure.repair })
+  if @fix && @fix.turn == @turn && @fix.changed == true [ => { ...@prior, items: @fix.items } ]
+  => null
+]
+
+>> Retry only this request. A repair or credential rotation must not reset the prompt's wait budget.
+exe @request(start, cfg, harness, services, prior, balance) = [
+  let @remote = @services.exchange != null
   let @turn = (@prior.turn ?? 0) + 1
   >> A persistent chat or slow tool can outlive the access token acquired when this process started.
-  let @canRenew = !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
+  let @canRenew = !@remote && !@cfg.provider && !@cfg.auxiliary && !@prior.refreshed
   if @canRenew && @start.refresh_at != null [
     let @clock = @now.parseTime()
     if @clock.seconds >= @start.refresh_at [ => { stop: @renew(@prior) } ]
@@ -86,6 +146,7 @@ exe @nativeRequest(start, cfg, harness, services, prior, balance) = [
   let @display = @cfg.interactive ? { turn: @turn } : null
   let @options = { ...@cfg, no_options: @prior.no_options, display: @display }
   let @reply = match [
+    @remote => @services.exchange(@prior.action ?? { op: "stream" })
     @cfg.provider == "copilot" => @copilot(@cfg, @items, @services)
     @harness != null => @apiComplete(@options, @images(@items, @start.image, true, null))
     @cfg.provider => @apiComplete(@options, @items)
@@ -95,32 +156,39 @@ exe @nativeRequest(start, cfg, harness, services, prior, balance) = [
   if @reply.status == "unsupported_options" && !@prior.no_options [
     => { retry: { ...@prior, no_options: true } }
   ]
-  if @canRenew && (@reply.http == 401 || @reply.status == "login_rejected") [ => { stop: @renew(@prior) } ]
-  let @failed = @reply.status != "completed" && @reply.status != "incomplete"
-  if @failed && @harness != null && @reply.repair [
-    let @fixed = @repairEdit(@items, @prior, @reply.repair)
-    if @fixed [
-      @persist(@start.save, { items: @fixed.items })
-      => { retry: @fixed }
+  let @failed = @remote ? @reply.failure != null : !["completed", "incomplete"].includes(@reply.status)
+  if @reply.failed [ => { stop: { status: "unaccepted" } } ]
+  if @failed [
+    let @problem = @remote ? @failureFacts(@reply) : @reply
+    let @expired = @problem.http == 401 || @problem.status == "login_rejected"
+    if @expired && !@prior.refreshed [
+      if @canRenew [ => { stop: @renew(@prior) } ]
+      if @remote && @problem.refreshable [
+        let @refresh = { op: "retry", serial: @reply.serial, layer: "refresh" }
+        => { retry: { ...@prior, action: @refresh, refreshed: true, retries: { ...@prior.retries, request: null } } }
+      ]
     ]
+    let @plan = @retryPlan(@cfg, @problem, @prior.retries ?? {}, @now.parseTime())
+    if !@plan [
+      let @fix = @recoverRequest(@start, @prior, @items, @turn, @reply, @problem, @services, @harness)
+      if @fix [ => { retry: @fix } ]
+      => { stop: @remote ? { status: "unaccepted" } : @reply }
+    ]
+    let @next = { ...@prior, retries: @plan.state }
+    if @remote [
+      let @action = { op: "retry", serial: @reply.serial, ...@plan.action }
+      => { retry: { ...@next, action: @action } }
+    ]
+    if !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
+    if @plan.event.wait_s > 0 [
+      let @wait = @waitForRetry(@plan.event.wait_s, @services)
+      if !@wait [ => { stop: @reply } ]
+    ]
+    => { retry: @next }
   ]
-  let @fix = match [
-    @failed && !@start.standalone && @reply.repair => @services.repair({ turn: @turn, ...@reply.repair })
-    * => null
-  ]
-  if @fix && @fix.turn == @turn && @fix.changed == true [
-    => { retry: { ...@prior, items: @fix.items } }
-  ]
-  let @plan = @failed ? @retryPlan(@cfg, @reply, @prior.retries ?? {}, @now.parseTime()) : null
-  if @failed && !@plan [ => { stop: @reply } ]
-  if @plan && !@start.standalone [ @bridge.set({ retry: @plan.event }) ]
-  if @plan && @plan.event.wait_s > 0 [
-    let @wait = @waitForRetry(@plan.event.wait_s, @services)
-    if !@wait [ => { stop: @reply } ]
-  ]
-  if @plan [
-    >> Retry only this request. No new turn, checkpoint, tool batch or usage entry until a real reply.
-    => { retry: { ...@prior, retries: @plan.state } }
+  if @remote [
+    if @reply.turn != @turn => bail "Unexpected response turn"
+    => @received(@cfg, @reply, @prior)
   ]
   let @response = @responsePlan(@reply, @cfg, @prior.totals, @balance, @start.request, @prior.blanks)
   let @selection = { model: @cfg.model, effort: @cfg.effort }
@@ -212,10 +280,7 @@ exe @turns(start, cfg, harness, services, streaming) = [
     let @balance = @prior.balance ?? @start.balance
     let @limit = @turnLimit(@cfg, @spent, @balance.cost_usd)
     if @limit => done { status: @limit }
-    let @response = match [
-      @streaming => @streamRequest(@cfg, @services, @prior)
-      * => @nativeRequest(@start, @cfg, @harness, @services, @prior, @balance)
-    ]
+    let @response = @request(@start, @cfg, @harness, @services, @prior, @balance)
     if @response.stop => done @response.stop
     if @response.retry => continue @response.retry
     let @batch = @response.batch
@@ -253,11 +318,12 @@ exe @turns(start, cfg, harness, services, streaming) = [
     if !@delay => done { status: "empty", usage: @paid.usage, balance: @paid.balance }
     >> A committed response consumes a turn and clears request retries. Only a new prompt resets the limit.
     let @next = @saved.cost != null ? { ...@paid.balance, cost_usd: @saved.cost } : @paid.balance
+    let @refreshed = !@saved.newPrompt && @services.exchange == null && @prior.refreshed
     continue {
       ...@saved.state, turn: @turn, totals: @paid.usage.totals, balance: @next,
       keepalive_off: @prior.keepalive_off || @results.cache.off,
       no_options: @prior.no_options, blanks: @saved.newPrompt ? 0 : @response.blanks,
-      turns: @saved.newPrompt ? 0 : @spent + 1, refreshed: !@saved.newPrompt && @prior.refreshed
+      turns: @saved.newPrompt ? 0 : @spent + 1, refreshed: @refreshed
     }
   ]
   => @result
@@ -269,7 +335,7 @@ exe @drive(start, harness, services) = [
 ]
 
 exe @streamTurn(cfg, services) = [
-  let @start = { host: { timeout: @cfg.timeout }, balance: { cost_usd: @cfg.cost } }
+  let @start = { host: { timeout: @cfg.timeout }, balance: { cost_usd: @cfg.cost }, previous: { turn: @cfg.turn } }
   let @result = @turns(@start, @cfg, null, @services, true)
   >> A refusal or empty reply consumed its input. A failed request never accepted it.
   let @discard = @result.status == "unaccepted" || @result.status == "stopped_max_cost"

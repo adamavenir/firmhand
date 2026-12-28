@@ -1,5 +1,4 @@
 import { @cachePlan, @refreshAllowed } from "./keepalive.mld"
-import { @streamAttempt } from "./stream-retry.mld"
 import { @account } from "./usage.mld"
 import { @completion } from "./response.mld"
 import { @checkpointMode, @statusLine, @resultItem } from "./transcript.mld"
@@ -32,10 +31,7 @@ exe @streamSave(exchange, packet, provider) = [
 ]
 
 >> Only disposition, calls and billing measurements leave the private provider interpreter.
-exe @streamRequest(cfg, services, prior) = [
-  let @reply = @streamAttempt(@cfg, @services.exchange, @prior)
-  if @reply.retry [ => @reply ]
-  if @reply.failed [ => { stop: { status: "unaccepted" } } ]
+exe @received(cfg, reply, prior) = [
   >> A cache refresh can charge the session between checkpoints.
   let @facts = @reply.billing
   let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
@@ -93,4 +89,4 @@ exe @streamCommit(batch, opened, results, exchange) = [
   => { cost: @saved.cost }
 ]
 
-export { @streamWorkspace, @streamSave, @streamRequest, @streamOpen, @streamCommit }
+export { @streamWorkspace, @streamSave, @received, @streamOpen, @streamCommit }
