@@ -505,13 +505,95 @@ def test_ambiguous_400_never_replays_pending_edit_fallback(client, monkeypatch, 
     assert client.submit("first try")[0] == "error"
     assert len(client.sends) == 1 and recovery(client)[0]["repairs"] == []
     fresh = resume_stream(client, monkeypatch)
-    assert fresh.edited_pending and "original" in str(fresh.rollback)
+    assert fresh.edited_pending and "original" in str(fresh.rollback) and "first try" not in str(fresh.rollback)
     client.script = ["done"]
     assert fresh.submit("try again") == ("replied", "done")
     assert "rejected edit" in str(client.sends[1]) and "original" not in str(client.sends)
+    assert "first try" not in str(client.sends[1])
+
+
+@pytest.mark.parametrize("status,body", [("error", "bad setting"), ("context_full", "maximum context length"),
+                                         ("stopped_usage_limit", "usage limit reached")])
+def test_failed_prompt_is_only_in_human_history(client, monkeypatch, status, body):
+    from firmhand import control
+
+    client.before_submit()
+    client.add_user_context("accepted context")
+    client.queue_message("queued in failed request")
+    error = providers.HTTPStatusError(400, body)
+    if status == "stopped_usage_limit":
+        error = providers.StreamFailure(agent.USAGE_LIMIT_CODE, "{}", 1)
+    client.script = [error, "done"]
+    assert client.submit("abandoned prompt")[0] == status
+    for rows in (client.items, fakes.transcript(client.h),
+                 agent.read_json(client.state_dir / "transcript.last_good.json", {})["items"]):
+        assert "accepted context" in str(rows)
+        assert "abandoned prompt" not in str(rows) and "queued in failed request" not in str(rows)
+    assert [e["text"] for e in control.history(client.h) if e["type"] == "user"] == [
+        "abandoned prompt", "queued in failed request"]
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.submit("different prompt") == ("replied", "done")
+    original, next_request = map(str, client.sends)
+    assert "abandoned prompt" in original and "queued in failed request" in original
+    assert "different prompt" in next_request and "accepted context" in next_request
+    assert "abandoned prompt" not in next_request and "queued in failed request" not in next_request
+
+
+def test_failed_continuation_preserves_tool_exchange_not_queued_input(client):
+    def run(*args, **kwargs):
+        client.queue_message("never accepted")
+        return "completed result"
+
+    client.execute_script = run
+    client.script = [dict(status="completed", output=[fakes.call("mlld", 1, source="show 1")]),
+                     providers.HTTPStatusError(400, "bad setting"), "done"]
+    assert client.submit("accepted prompt")[0] == "error"
+    assert client.submit("new task") == ("replied", "done")
+    assert "never accepted" in str(client.sends[1]) and "never accepted" not in str(client.sends[2])
+    for text in ("accepted prompt", "completed result", "new task"):
+        assert str(client.sends[2]).count(text) == 1
+
+
+def test_failed_follow_up_after_edit_repair_keeps_restored_history(client):
+    client.before_submit()
+    client.add_user_context("accepted context")
+    agent.write_json(client.h / "transcript.json", [{"role": "user", "content": "bad prefix"}])
+    client.script = [providers.HTTPStatusError(422, "messages[1].content: invalid type"),
+                     providers.HTTPStatusError(400, "bad setting"), "done"]
+    assert client.submit("abandoned prompt")[0] == "error"
+    assert "accepted context" in str(client.sends[1]) and "abandoned prompt" in str(client.sends[1])
+    assert client.submit("new task") == ("replied", "done")
+    assert "accepted context" in str(client.sends[2]) and "abandoned prompt" not in str(client.sends[2])
+
+
+def test_failed_prompt_after_reasoning_strip_preserves_rollback(client, monkeypatch):
+    client.before_submit()
+    client.add_user_context("previous question")
+    edit = [{"type": "reasoning", "id": "rs1"}, {"role": "user", "content": "edited question"}]
+    agent.write_json(client.h / "transcript.json", edit)
+    client.script = [providers.HTTPStatusError(400, "encrypted reasoning rejected"),
+                     providers.HTTPStatusError(400, "bad setting"),
+                     providers.HTTPStatusError(422, "messages[1].content: invalid type"), "done"]
+    assert client.submit("abandoned prompt")[0] == "error"
+    fresh = resume_stream(client, monkeypatch)
+    assert fresh.submit("new prompt") == ("replied", "done")
+    assert len(client.sends) == 4 and "abandoned prompt" not in str(client.sends[2:])
+    assert "previous question" in str(client.sends[-1]) and "new prompt" in str(client.sends[-1])
+
+
+def test_cost_limit_before_first_attempt_does_not_queue_an_instruction(client):
+    client.cfg.update(max_cost_usd=1)
+    client.meta["cost_usd"] = 1
+    client.script = ["done"]
+    assert client.submit("unaffordable")[0] == "stopped_max_cost"
+    assert not client.sends
+    client.cfg.update(max_cost_usd=2)
+    assert client.submit("replacement") == ("replied", "done")
+    assert "unaffordable" not in str(client.sends) and "replacement" in str(client.sends)
 
 
 def test_image_rejection_does_not_restore_removed_text(client):
+
     pending_edit(client)
     image = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}
     client.items.append({"role": "user", "content": [image]})

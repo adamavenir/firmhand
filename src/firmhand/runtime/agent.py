@@ -1555,6 +1555,9 @@ class StreamHost(SessionHost):
             self.save_transcript()
             self.save_meta()  # A context-only save must not look like an offline edit on restart.
 
+    def append_prompt(self, text: str, images: list[dict[str, Any]]) -> None:
+        self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
+
     def before_submit(self) -> None:
         """Host checks that require the session lock and the latest working transcript."""
 
@@ -1572,7 +1575,7 @@ class StreamHost(SessionHost):
                 self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
                 self.before_submit()
                 self.flush_notes()
-                self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
+                self.append_prompt(text, images or [])
                 self.journal("user", text=text, images=len(images or []))
                 self.meta["status"] = "running"
                 self.save_transcript()
@@ -1609,7 +1612,7 @@ class StreamHost(SessionHost):
             self.save_transcript()
         self.flush_notes()
         for text, images in self.take_pending():
-            self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
+            self.append_prompt(text, images)
             self.journal("user", text=text, queued=True, images=len(images))
             self.observe("delivered", text=text, images=images)
 

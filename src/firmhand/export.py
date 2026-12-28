@@ -93,6 +93,17 @@ def timeline(d: Path) -> Iterator[dict[str, Any]]:
     changes, step, turn_end. A rewind (Esc Esc) takes back everything from the message it went back before."""
     out: list[dict[str, Any]] = []
     for e in _timeline(d):
+        if e["kind"] == "unaccepted":
+            # A failed request may include several queued messages. Their journal entries (including images)
+            # still belong to the person, but none may be used to construct another model request.
+            left = e["count"]
+            for entry in reversed(out):
+                if entry["kind"] == "user":
+                    entry["unaccepted"] = True
+                    left -= 1
+                    if not left:
+                        break
+            continue
         if e["kind"] != "rewind":
             out.append(e)
             continue
@@ -155,6 +166,8 @@ def _timeline(d: Path) -> Iterator[dict[str, Any]]:
             yield {"kind": "rewind", "users": ev.get("users")}
         elif kind == "refusal":
             yield {"kind": "refusal", "details": ev.get("details")}
+        elif kind == "unaccepted" and type(ev.get("count")) is int and ev["count"] > 0:
+            yield {"kind": kind, "count": ev["count"]}
         elif kind == "turn_end":
             yield {"kind": "turn_end", "status": ev.get("status"), "summary": ev.get("summary", ""),
                    "ts": ev.get("ts")}

@@ -80,6 +80,7 @@ class StreamingClient(agent.StreamHost):
     def __init__(self, root=agent.H):
         super().__init__(root)
         self.destination = Destination()
+        self.prompt_tail = []
         self.sdk_display = None
         self.cache_plan = None
         self.withheld = set()
@@ -139,6 +140,40 @@ class StreamingClient(agent.StreamHost):
             self.journal(**receipt["entry"])
 
         return tick
+
+    def append_prompt(self, text, images):
+        super().append_prompt(text, images)
+        self.prompt_tail.append(True)
+
+    def append_note(self, text):
+        before = len(self.items)
+        if self.edited_pending and self.rollback is not None:
+            # Removing reasoning may have shortened the prefix before this repair note. Mirror the note too.
+            self.rollback_at = min(self.rollback_at, before)
+        super().append_note(text)
+        if self.prompt_tail and len(self.items) > before:
+            self.prompt_tail.append(False)
+
+    def discard_prompts(self):
+        # Prefix repairs can move the pending inputs, and Chat notes are themselves user rows. Track the
+        # appended suffix, never match by text or role: an identical earlier prompt may already be accepted.
+        if not self.prompt_tail:
+            return
+        copies = [self.items]
+        if self.edited_pending and self.rollback is not None:
+            copies.append(self.rollback)
+        slots = [i - len(self.prompt_tail) for i, prompt in enumerate(self.prompt_tail) if prompt]
+        for rows in copies:
+            if len(rows) < len(self.prompt_tail) or any(rows[i].get("role") != "user" for i in slots):
+                raise HistoryError("Invalid pending prompt boundary")
+        for rows in copies:
+            for i in slots:
+                del rows[i]
+        self.rollback_at = len(self.items)
+        self.prompt_tail.clear()
+        self.save_transcript()
+        self.journal("unaccepted", count=len(slots))
+        self.save_meta()
 
     def before_submit(self):
         if not self.destination.prepared:
@@ -381,7 +416,10 @@ class StreamingClient(agent.StreamHost):
             self.before_submit()
         with pinned_project(AGENT_DIR), contextlib.closing(History(interpreter(), project())) as planner:
             planner.withheld = self.withheld
-            return StreamTurn(self, planner).run()
+            try:
+                return StreamTurn(self, planner).run()
+            finally:
+                self.prompt_tail.clear()
 
 
 class StreamTurn:
@@ -673,6 +711,7 @@ class StreamTurn:
             raise HistoryError("Invalid streaming charge")
         host.meta["turn"], host.pending_turn = host.pending_turn, None
         host.begin_response()
+        host.prompt_tail.clear()
         host.meta.update({k: int(v) for k, v in totals.items()})
         host.meta.update(balance)
         host.context_est = None
@@ -867,7 +906,10 @@ class StreamTurn:
                 self.chain.close()
         if "error" in frame or pending is not None:
             raise HistoryError("Streaming turn failed in mlld")
-        status = json.loads(frame["result"]["output"])["status"]
+        result = json.loads(frame["result"]["output"])
+        status = result["status"]
+        if result["discard"]:
+            host.discard_prompts()
         if self.failure and status == "failed":
             return self.failure
         if status in ("stopped_max_turns", "stopped_max_cost"):

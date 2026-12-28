@@ -52,7 +52,8 @@ exe @streamTurn(cfg, services) = [
     let @limit = @turnLimit(@cfg, @prior.turns, @prior.cost)
     if @limit => done @limit
     let @reply = @requestStream(@cfg, @exchange)
-    if @reply.failed => done "failed"
+    >> A completed refusal or empty reply consumed its input. A failed request never accepted it.
+    if @reply.failed => done "unaccepted"
     >> A cache refresh can charge the session between checkpoints.
     let @facts = @reply.billing
     let @bill = @account(@facts.previous, @facts.tokens, @cfg, @facts, @facts.balance, null)
@@ -77,7 +78,8 @@ exe @streamTurn(cfg, services) = [
     if @turnRoute(@plan.more, false, false, false) == "stop" => done "replied"
     continue { turns: @turns, cost: @committed.cost, blanks: 0 }
   ]
-  => { status: @result }
+  let @discard = @result == "unaccepted" || @result == "stopped_max_cost"
+  => { status: @result == "unaccepted" ? "failed" : @result, discard: @discard }
 ]
 
 export { @streamTurn, @streamWorkspace, @streamSave }

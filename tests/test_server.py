@@ -1743,6 +1743,53 @@ def test_rejected_edit_after_rewind_or_branch_respects_selected_reply(project, m
         assert ("later answer" in request) == (operation == "whole")
 
 
+@pytest.mark.parametrize("retry", [True, False])
+def test_unaccepted_prompt_is_only_resent_by_try_again(project, monkeypatch, retry):
+    from firmhand import suggestions
+    from firmhand.runtime import providers
+
+    session.save_setting("api_base", "https://example.invalid/v1")
+    session.set_trust(project.hub.cwd, True)
+    ctl = project.hub.create(project.hub.cwd)
+    at = f"/api/sessions/{ctl.dir.name}"
+    sent = []
+
+    def send(client, *_):
+        sent.append(str(client.items))
+        if len(sent) == 1:
+            raise providers.HTTPStatusError(400, "bad setting")
+        return {"status": "completed", "output": [say("accepted answer")]}
+
+    monkeypatch.setattr(ctl.agent.provider, "send", send)
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\nqueued").decode()
+    message = {"text": "abandoned question", "images": [{"name": "dot.png", "data": png}]}
+    assert project.request(at + "/message", message)[0] == 200
+    ctl.worker.join(10)
+    history = project.request(at)[1]["history"]
+    assert history[0]["text"] == "abandoned question" and history[-1]["status"] == "error"
+    if retry:
+        status, back = project.request(at + "/rewind", {"n": 0, "what": "conversation"})
+        assert status == 200 and back["pictures"] == ["0001.png"]
+        next_message = {"text": back["text"], "pictures": back["pictures"]}
+    else:
+        next_message = {"text": "new question"}
+    assert project.request(at + "/message", next_message)[0] == 200
+    ctl.worker.join(10)
+    assert len(sent) == 2 and sent[1].count("<context>") == sent[1].count(next_message["text"]) == 1
+    assert sent[1].count("abandoned question") == sent[1].count("input_image") == int(retry)
+    assert len(ctl.asked()) == (1 if retry else 2)
+    auxiliary = []
+    monkeypatch.setattr("firmhand.host.driver.auxiliary", lambda cfg, prompt, text, **kw: auxiliary.append(text))
+    monkeypatch.setattr(ctl.suggestions, "request", lambda turn, cfg, entries, **kw:
+                        auxiliary.append(suggestions.context(entries)))
+    ctl.agent.cfg["next_question"] = True
+    ctl.name()
+    ctl.suggest(ctl.suggestion_turn)
+    assert len(auxiliary) == 2
+    for text in auxiliary:
+        assert next_message["text"] in text and ("abandoned question" in text) == retry
+
+
 def test_stream_transfer_binds_confirmation_and_never_retries_hidden_history(project, monkeypatch):
     from firmhand.runtime import agent, providers
 

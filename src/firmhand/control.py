@@ -89,7 +89,7 @@ def edit_event(data: dict[str, Any], you: bool) -> dict[str, Any]:
             "tokens_before": before, "tokens_after": after}
 
 
-def history(d: Path) -> list[dict[str, Any]]:
+def history(d: Path, *, accepted_only: bool = False) -> list[dict[str, Any]]:
     """The session so far as the events an interface shows, from its journal. "at" is when each happened, where the
     journal says: how long a turn took is read from it."""
     out: list[dict[str, Any]] = []
@@ -102,6 +102,8 @@ def history(d: Path) -> list[dict[str, Any]]:
         if ev.get("kind") == "user" and int(ev.get("images") or 0):
             pictures[ev.get("ts")] = [p.name for p in (next(stored, None) for _ in range(int(ev["images"]))) if p]
     for e in export.timeline(d):
+        if accepted_only and e.get("unaccepted"):
+            continue
         k = e["kind"]
         if k == "user":
             entry = {"type": "user", "text": e["text"], "queued": bool(e.get("queued")), "images": e.get("images", 0),
@@ -350,7 +352,8 @@ class Controller:
             if meta.get("stream_transferred") or not meta.get("stream_account"):
                 return self.suggestions.cached(turn)
             expected = meta["session_id"], meta["stream_account"]
-            return self.suggestions.request(turn, self.agent.cfg, history(self.dir), expected=expected)
+            entries = history(self.dir, accepted_only=True)
+            return self.suggestions.request(turn, self.agent.cfg, entries, expected=expected)
 
     def publish_suggestion(self, result: dict[str, Any]) -> None:
         with self.lock:
@@ -739,6 +742,9 @@ class Controller:
         finally:
             self.agent.tools_gate = None
         ready.wait()
+        if not self.agent.items and not self.agent.meta["turn"]:
+            # The first request never carried its context to an accepted response.
+            self.fresh = True
         self.report_changes(snap.get("commit"))
         elapsed_s = round(time.time() - t0, 1)
         self.emit({"type": "turn_end", "status": status, "summary": summary if status != "replied" else "",
@@ -910,10 +916,15 @@ class Controller:
 
     def context_prefix(self, record, shown, n):
         # The journal counts submissions, while each provider also stores notes, tools and results.
+        # Unaccepted prompts have no transcript row. Cut at the next accepted submission (or the end), not
+        # an earlier identical prompt. Journal indices, including failed attempts, still own the file snapshots.
+        while n < len(shown) and shown[n].get("unaccepted"):
+            n += 1
+            record = None
         snippet, occurrence = "", None
         if n < len(shown):
-            firsts = [(e["text"].strip().splitlines() or [""])[0] for e in shown]
-            occurrence = firsts[:n].count(firsts[n])
+            firsts = [(e["text"].strip().splitlines() or [""])[0] for e in shown[:n + 1] if not e.get("unaccepted")]
+            occurrence = firsts[:-1].count(firsts[-1])
             snippet = shown[n]["text"].strip()[:200]
 
         def matches(items):

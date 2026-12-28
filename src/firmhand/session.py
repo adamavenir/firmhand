@@ -794,7 +794,7 @@ def auto_title(d: Path, *, expected=None) -> str | None:
     from firmhand.host.driver import auxiliary
     if json.loads((d / "session.json").read_text(encoding="utf-8")).get("title"):
         return None
-    entries = list(export.timeline(d))
+    entries = [e for e in export.timeline(d) if not e.get("unaccepted")]
     asked = next((e["text"] for e in entries if e["kind"] == "user" and not e.get("queued")), "").strip()
     said = next((e["text"] for e in entries if e["kind"] == "assistant"), "").strip()
     if not asked:
