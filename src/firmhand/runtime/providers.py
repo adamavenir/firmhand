@@ -329,6 +329,10 @@ class Responses:
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         cfg = agent.cfg
+        native = getattr(agent, "native_http", None)
+        steer = self.steerable(agent)
+        if native and not steer:
+            return native(token, kind)
         build = getattr(agent, "provider_request", None)
         body = build(kind)[0] if build else self.body(agent, kind == "chatgpt")
         headers = {"Content-Type": "application/json"}
@@ -340,7 +344,7 @@ class Responses:
             headers["session_id"] = str(uuid.UUID(agent.meta["session_id"]))
         url = str(cfg["api_base"]).rstrip("/") + "/responses"
         agent.sending(body, "input")
-        if self.steerable(agent):
+        if steer:
             ws = _wsclient()
             try:
                 return self.send_ws(agent, url, headers, body)
@@ -354,6 +358,8 @@ class Responses:
                 agent.fallback_http(f"WebSocket connection failed ({exc}).")
         agent._last_transport = "http"
         agent._response_started = False
+        if native:
+            return native(token, kind, traced=body)
         out = _post(agent, url, headers, body, lambda resp: read_stream(resp, agent._on_stream))
         # read_stream returns only a completed or incomplete response; a service that ignored "stream" (or a JSON
         # route) answers with one object, which must be one too.
@@ -704,9 +710,6 @@ def _hook_httpx_sockets(client: Any, tracker: _SocketTracker) -> None:
 
 def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], read_stream: Any) -> dict[str, Any]:
     """POST a JSON body; read a stream when one was asked for (the ChatGPT route sends no Content-Type), else JSON."""
-    post = getattr(agent, "provider_post", None)
-    if post and body.get("stream"):
-        return post(url, headers, body)
     req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
     if not req.has_header("User-agent"):
         req.add_header("User-Agent", agent.user_agent)
@@ -1070,6 +1073,8 @@ class Chat:
         if not agent.cfg.get("api_base"):
             raise HTTPStatusError(400, json.dumps({"error": {"message": "openai-chat needs api_base, e.g. "
                                                              "https://openrouter.ai/api/v1"}}))
+        if getattr(agent, "native_http", None):
+            return agent.native_http(token, kind)
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -1542,16 +1547,13 @@ class Anthropic:
             params["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
         return params
 
-    def post(self, agent: Any, token: str, body: dict[str, Any], **options: Any) -> dict[str, Any]:
-        url = str(agent.cfg.get("api_base") or self.api_base).rstrip("/") + "/v1/messages"
-        headers = {"Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
-        return agent.provider_post(url, headers, body, **options)
-
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         if not token:
             env = key_env(agent.cfg, self)
             need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
+        if getattr(agent, "native_http", None):
+            return agent.native_http(token, kind)
         build = getattr(agent, "provider_request", None)
         if build:
             params, points = build(kind)
@@ -1561,10 +1563,7 @@ class Anthropic:
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         started = time.monotonic()  # generation time counts against the cache lifetime
-        if getattr(agent, "provider_post", None) and agent.cfg.get("auth") != "google":
-            data = self.post(agent, token, dict(wire, stream=True))
-        else:
-            data = self._sdk_stream(agent, token, wire)
+        data = self._sdk_stream(agent, token, wire)
         if not data.get("stop_reason"):
             # The SDK assembles whatever arrived: a stream cut before message_delta/message_stop (a dropped connection,
             # a proxy that closes cleanly on an upstream failure) yields a message with no stop reason, often a thinking

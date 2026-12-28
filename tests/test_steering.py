@@ -72,6 +72,19 @@ def test_a_service_without_websocket_mode_is_used_over_http(tmp_path):
     assert len(srv.http) == 2 and agent._ws_off
 
 
+def test_streaming_websocket_fallback_traces_each_http_body_once(tmp_path, monkeypatch):
+    srv = FakeResponsesWS([[say("Over HTTP.")], [say("Still HTTP.")]], refuse=404)
+    try:
+        _, client = streaming_client(tmp_path, srv)
+        traced = []
+        monkeypatch.setattr(client, "sending", lambda body, key: traced.append(body))
+        assert client.submit("hi") == ("replied", "Over HTTP.")
+        assert client.submit("again") == ("replied", "Still HTTP.")
+        assert client._ws_off and len(traced) == 2 and traced == srv.http
+    finally:
+        srv.close()
+
+
 def test_steering_is_on_by_default_only_for_gpt_6_at_openai_and_an_interface(tmp_path):
     from firmhand.runtime import providers
     h = make_session(tmp_path, "https://api.openai.com/v1", model="gpt-6.1-sol")

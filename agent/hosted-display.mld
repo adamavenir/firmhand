@@ -1,0 +1,5 @@
+import { @sending } from @firmhand/provider
+import { @displayPost } from "./providers/transport.mld"
+
+const @result = @displayPost(@input.sdk, @sending)
+=> @result

@@ -1,4 +1,0 @@
-import { @displayPost } from "./providers/transport.mld"
-
-const @result = @displayPost(@input.sdk)
-=> @result

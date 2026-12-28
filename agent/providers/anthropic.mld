@@ -177,6 +177,11 @@ exe @streamRequest(cfg, items) = [
   => { body: @params, points: @nativePoints(@params.messages, @cfg.request_ends) }
 ]
 
+exe @markedBody(request) = [
+  let @messages = for @msg in @request.body.messages => @marked(@msg, @request.points, @mx.for.index, false)
+  => { ...@request.body, messages: @messages, stream: true }
+]
+
 exe @outputItem(block) = [
   if @block.type == "tool_use" [
     let @args = @block.input | @pretty
@@ -191,7 +196,7 @@ exe @partialUse(content, stop) = [
   => @stop != "tool_use" && @stop != "refusal" && @content.some(@item.type == "tool_use")
 ]
 
-exe @message(data) = [
+exe @message(data, wire = false) = [
   if @data.error [ => @failure(@data, null, null) ]
   let @stop = @data.stop_reason
   if !@stop || !@data.content.isArray() [ => { status: "interrupted" } ]
@@ -205,6 +210,15 @@ exe @message(data) = [
     input_tokens: (@u.input_tokens ?? 0) + @read + @write, output_tokens: @u.output_tokens ?? 0,
     input_tokens_details: { cached_tokens: @read, cache_write_tokens: @write }
   }
+  if @wire [
+    let @details = { reason: @stop, "stop_details"?: @data.stop_details }
+    => {
+      status: @cut ? "incomplete" : "completed", model: @data.model, usage: @usage, stop_reason: @stop,
+      output: @data.content, input_transformations: @data.input_transformations,
+      refusal: @refused ? (@data.stop_details ?? { type: "refusal" }) : null,
+      incomplete_details: @cut || @refused ? @details : null
+    }
+  ]
   => {
     status: @cut ? "incomplete" : "completed", model: @data.model, usage: @usage,
     output: @refused ? [] : @data.content.map(@outputItem(@item)),
@@ -292,8 +306,7 @@ exe @finishStream(state, diagnostic, live) = [
   let @data = { model: @state.model, content: @state.content, usage: @state.usage,
                 stop_reason: @state.stop, stop_details: @state.details, input_transformations: @state.transformations }
   if @live [ @display(@live, "response.completed") ]
-  if @live.wire [ => { status: "completed", message: @data } ]
-  let @reply = @message(@data)
+  let @reply = @message(@data, @live.wire)
   if !@diagnostic [ => @reply ]
   let @counts = { completed: @reply.status == "completed" ? 1 : 0,
                   items: @reply.output.length, count: @state.count + 1 }
@@ -317,12 +330,13 @@ exe @readAnthropic(stream, blocks, diagnostic, live) = [
   => @reply
 ]
 
-exe @assembleAnthropic(body, diagnostic = false) = [
-  if @body.isObject() [ => @message(@body) ]
+exe @assembleAnthropic(body, diagnostic = false, wire = false) = [
+  if @body.isObject() [ => @message(@body, @wire) ]
   let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
-  => @readAnthropic(null, @blocks, @diagnostic, false)
+  => @readAnthropic(null, @blocks, @diagnostic, null)
 ]
 
 exe @anthropicView(items) = @items.reduce(@append(@acc, @item, true, true), [])
 
-export { @anthropicView, @outputItem, @streamRequest, @partialUse, @assembleAnthropic, @anthropicBody, @readAnthropic }
+export { @anthropicView, @outputItem, @streamRequest, @markedBody, @partialUse, @assembleAnthropic,
+         @anthropicBody, @readAnthropic }

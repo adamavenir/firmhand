@@ -1378,7 +1378,7 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
     if legacy:
         monkeypatch.setattr(stream, "supports_host_modules", lambda live: False)
     probes, executions, results, receipts, posts = [], [], [], [], []
-    status_requests, checkpoints = [], []
+    status_requests, checkpoints, preflight = [], [], []
     request = mlldlive.LiveMlld.request
 
     def observe(self, method, **params):
@@ -1388,11 +1388,17 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         if method == "process" and params.get("hostModules") == {}:
             probes.append(req.id)
         if method == "execute" and params["filepath"].endswith("display.mld"):
+            assert params["hostModules"] == {"@firmhand/provider": {"sending": ["wire"]}}
+            preflight.append((self, req.id))
             posts.append((params["payload"]["provider"], params["tape"]))
         if method == "execute" and params["filepath"].endswith("stream.mld"):
             executions.append((req.id, params.get("hostModules")))
         if method == "host:result":
-            results.append((params["requestId"], params["callId"], params["labels"]))
+            if (self, params["requestId"]) in preflight:
+                assert params["value"] is True and params["labels"] == [".untrusted"]
+                preflight.remove((self, params["requestId"]))
+            else:
+                results.append((params["requestId"], params["callId"], params["labels"]))
         if method in ("state:update", "ask:answer"):
             receipts.append(params.get("path", "answer"))
         return req
@@ -1430,7 +1436,7 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
         if bindings is not None:
             assert posts == [("openai-responses", False)]
             assert not legacy and bindings == {"@firmhand/stream": {"exchange": ["action"]}}
-            assert not receipts and len(results) == len(actions)
+            assert not preflight and not receipts and len(results) == len(actions)
             assert len({call_id for _, call_id, _ in results}) == len(actions)
             assert all(rid == request_id and labels == [".untrusted"] for rid, _, labels in results)
         else:

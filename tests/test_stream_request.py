@@ -8,6 +8,7 @@ from fakes import FakeResponses, call, make_session, say
 from firmhand import copilot_bridge
 from firmhand.runtime import copilot, providers
 from firmhand.runtime.agent import Cancelled
+from firmhand.host import stream as adapter
 from firmhand.host.history import History, HistoryError
 from firmhand.host.stream import StreamingClient
 from firmhand.runtime.calltrace import mark_cache_points
@@ -58,6 +59,66 @@ def test_streaming_http_uses_mlld_for_the_traced_request(tmp_path, monkeypatch):
         assert type(srv.requests[0]["max_output_tokens"]) is int
     finally:
         srv.close()
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
+def test_native_http_never_round_trips_through_python_wire_adapters(tmp_path, monkeypatch, provider):
+    server = {
+        providers.RESPONSES: lambda: FakeResponses([[say("done")]]),
+        providers.CHAT: lambda: FakeChat([("error", 400, {"error": {"message": "unsupported stream_options"}}),
+                                          ("json", {"content": "done"})]),
+        providers.ANTHROPIC: lambda: FakeAnthropic([[text("done")]]),
+    }[provider]()
+    try:
+        monkeypatch.setenv("FH_TEST_PROVIDER", "fake")
+        root = make_session(tmp_path, server.url, provider=provider, model="test", api_key_env="FH_TEST_PROVIDER",
+                            stream=provider != providers.RESPONSES)
+        client = StreamingClient(root)
+        client.start()
+        probe = adapter.supports_host_modules
+
+        def guard(live):
+            if not probe(live):
+                pytest.skip("needs request-scoped provider callbacks")
+            return True
+
+        def legacy(*args, **kwargs):
+            pytest.fail("HTTP provider left the native request lifecycle")
+
+        monkeypatch.setattr(adapter, "supports_host_modules", guard)
+        monkeypatch.setattr(client, "provider_request", legacy)
+        monkeypatch.setattr(providers, "_post", legacy)
+        monkeypatch.setattr(providers.Chat, "from_json", legacy)
+        monkeypatch.setattr(providers.Anthropic, "_sdk_stream", legacy)
+        monkeypatch.setattr(providers.Anthropic, "usage", legacy)
+        traced = []
+        monkeypatch.setattr(client, "sending", lambda body, *args: traced.append(body))
+        assert client.submit("hello") == ("replied", "done")
+        assert len(traced) == len(server.requests) == (2 if provider == providers.CHAT else 1)
+        if provider != providers.ANTHROPIC:
+            assert traced == server.requests
+        if provider == providers.CHAT:
+            assert client._no_stream_options and "stream_options" not in traced[1]
+    finally:
+        server.close()
+
+
+def test_http_deployment_mismatch_aborts_before_post(tmp_path, monkeypatch):
+    server = FakeResponses([])
+    try:
+        client = responses(tmp_path, server.url)
+        original = client.request_inputs
+
+        def misroute(kind):
+            cfg, items = original(kind)
+            return dict(cfg, accounts={"gw-": "team-b"}), items
+
+        monkeypatch.setattr(client, "request_inputs", misroute)
+        with pytest.raises(HistoryError, match="destination"):
+            client.run_turn()
+        assert not server.requests
+    finally:
+        server.close()
 
 
 def test_mismatched_request_route_stops_before_send(tmp_path, monkeypatch):

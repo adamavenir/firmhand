@@ -14,7 +14,7 @@ from firmhand.runtime import agent, auth, imagefiles, mlldlive, progress, provid
 
 from . import AGENT_DIR, pinned_project, project
 from .connection import Stop, endpoint, provider_project
-from .exchange import STREAM, Exchange, display_event, supports_host_modules, tool_timeout
+from .exchange import DISPLAY, STREAM, Exchange, display_event, supports_host_modules, tool_timeout
 from .history import History, HistoryError, redact_results
 from .sessions import conversation, has_history, native_context, status_facts
 from .stream_history import Recorder, restore
@@ -145,8 +145,8 @@ class StreamingClient(agent.StreamHost):
             facts = dict(cfg=cfg, plan=plan, bill=bill)
 
             def read(token, wire, tracker):
-                if self.provider_post and self.cfg.get("auth") != "google":
-                    return self.provider.post(self, token, wire, cache=facts, done=done, deadline=deadline)
+                if self.native_http:
+                    return self.native_http(token, None, cache=facts, prefix=wire, done=done, deadline=deadline)
                 try:
                     usage = self.provider.keepalive(self, token, wire, tracker)
                     result = {"tokens": self.token_counts(usage)}
@@ -319,8 +319,8 @@ class StreamingClient(agent.StreamHost):
             edits.withheld = self.withheld
             yield edits
 
-    def provider_request(self, kind):
-        # Only wire options and the visible history go to the no-effects planner, never the credential or rollback.
+    def request_inputs(self, kind):
+        # Only the visible history goes to the provider process, never the rollback copy.
         cfg = self.cfg
         limit = cfg.get("max_output_tokens")
         options = dict(model=str(cfg.get("model") or ""), accounts=cfg.get("accounts"), user=self.user,
@@ -333,21 +333,28 @@ class StreamingClient(agent.StreamHost):
                        parallel_tool_calls=bool(cfg.get("parallel_tool_calls", True)),
                        max_output_tokens=int(limit) if limit and kind != "chatgpt" else None)
         items = imagefiles.outgoing(self, self.provider.name)
-        module, function = "providers/openai.mld", "body"
         if self.provider.name == providers.CHAT:
-            module, function = "providers/chat.mld", "chatBody"
             providers.validate_chat_extra(cfg.get("request_extra"))
             options.update(hostname=urlsplit(cfg["api_base"]).hostname or "", effort=cfg.get("reasoning_effort"),
                            request_extra=cfg.get("request_extra"), send_reasoning=cfg.get("send_reasoning", "auto"),
                            no_options=getattr(self, "_no_stream_options", False))
         elif self.provider.name == providers.ANTHROPIC:
-            module, function = "providers/anthropic.mld", "streamRequest"
             options.update(request_ends=self.request_ends)
             items = self.provider.materialize_images(items, cfg.get("workdir") or "/app")
         elif self.provider.name == providers.COPILOT:
-            module, function = "providers/copilot.mld", "sdkBody"
             options = dict(model=cfg["model"], prompt=self.prompt, user=self.user, provider_history=True,
                            effort=cfg.get("reasoning_effort"))
+        return options, items
+
+    def provider_request(self, kind):
+        # SDKs, WebSocket steering and older interpreters still need a body for their own transport.
+        options, items = self.request_inputs(kind)
+        module, function = {
+            providers.RESPONSES: ("providers/openai.mld", "body"),
+            providers.CHAT: ("providers/chat.mld", "chatBody"),
+            providers.ANTHROPIC: ("providers/anthropic.mld", "streamRequest"),
+            providers.COPILOT: ("providers/copilot.mld", "sdkBody"),
+        }[self.provider.name]
         with self.private_planner() as planner:
             planner.on_wait = lambda *_: self._check_cancel()
             body = planner.pure(module, function, cfg=options, items=items)
@@ -355,15 +362,18 @@ class StreamingClient(agent.StreamHost):
         points = None
         if self.provider.name == providers.ANTHROPIC:
             points, body = body["points"], body["body"]
-        model = cfg["model"]
+        self.check_request(body)
+        return body, points
+
+    def check_request(self, body):
+        model = self.cfg["model"]
         if self.provider.name == providers.COPILOT:
             if body is None:
                 raise providers.HTTPStatusError(400, "Invalid Copilot transcript; check tool calls and inline images.")
         else:
-            model = providers.deployment(model, cfg.get("accounts"))
+            model = providers.deployment(model, self.cfg.get("accounts"))
         if not isinstance(body, dict) or body.get("model") != model:
             raise HistoryError("Invalid provider request destination")
-        return body, points
 
     def restore_sdk_window(self):
         self.sdk_display = None
@@ -521,25 +531,48 @@ class StreamTurn:
             chain.close()
         return response
 
-    def provider_post(self, url, headers, body, *, cache=None, done=None, deadline=None):
+    def native_http(self, key, kind, *, traced=None, cache=None, prefix=None, done=None, deadline=None):
         host = self.host
+        provider = host.provider.name
+        base = str(host.cfg.get("api_base") or host.provider.api_base).rstrip("/")
         try:
-            target = endpoint(url)
+            target = endpoint(base)
         except (ValueError, Stop) as exc:
             raise agent.ModelError(0, "Invalid provider endpoint.") from exc
         # Keep the credential out of the planner, workspace and all live RPCs, including on refresh.
         env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}
-        key = headers.get("x-api-key") or headers.get("Authorization", "").removeprefix("Bearer ")
         if key:
             env["FIRMHAND_NEXT_ACCESS"] = key
-        allowed = ("Content-Type", "session_id", "x-session-id", "anthropic-version")
-        public = {k: v for k, v in headers.items() if k in allowed}
-        public["User-Agent"] = host.user_agent
-        payload = dict(provider=host.provider.name, url=url, headers=public, body=body, keyed=bool(key),
-                       idle=round(1000 * providers.response_timeout(host)))
-
         if cache:
-            payload["cache"] = cache
+            host.check_request(prefix)
+            cfg, items = dict(provider=provider), None
+        else:
+            cfg, items = host.request_inputs(kind)
+        cfg.update(base=base, keyed=bool(key), user_agent=host.user_agent,
+                   stream_idle_timeout_ms=round(1000 * providers.response_timeout(host)),
+                   cache_keepalive_s=0 if host._keepalive_off else host.cfg.get("cache_keepalive_s"))
+        payload = dict(provider=provider, cfg=cfg, items=items, cache=cache, prefix=prefix)
+        sent = None
+
+        def sending(_, wire):
+            nonlocal sent
+            record = json.loads(wire)
+            body = record["body"]
+            host.check_request(body)
+            retry = record.get("no_options") is True
+            if cache or (sent is not None and (provider != providers.CHAT or not retry or host._no_stream_options)):
+                raise HistoryError("Unexpected provider request")
+            if provider == providers.CHAT:
+                host._no_stream_options = retry
+            if traced is not None:
+                if body != traced:
+                    raise HistoryError("WebSocket fallback request changed")
+            elif provider == providers.ANTHROPIC:
+                host.sending(body, "messages", record["points"])
+            else:
+                host.sending(body, "messages" if provider == providers.CHAT else "input")
+            sent = time.monotonic()
+            return True
 
         # mlld enforces the byte-idle limit. Pings can keep that socket alive without advancing the reply.
         limit = providers.stall_timeout(host)
@@ -552,11 +585,9 @@ class StreamTurn:
             if last is not None and time.monotonic() - last > limit:
                 raise providers.StreamStalled(f"only keep-alives and no reply data for {limit:g} s")
 
-        def receive(frame):
+        def receive(write, _):
             nonlocal last
-            if frame["type"] != "state:write":
-                return
-            _, event, data = display_event(frame["write"])
+            _, event, data = display_event(write)
             last = time.monotonic()
             host._response_started = True
             if event != "activity":
@@ -565,18 +596,25 @@ class StreamTurn:
         with provider_project(project(), *target) as root:
             with contextlib.closing(mlldlive.LiveMlld(self.planner.live.argv, str(root), env, os.devnull)) as live:
                 check()
-                req = live.request("execute", filepath=str(root / "display.mld"), payload=payload, state={}, tape=False)
-                frame = req.wait(float("inf"), receive, check)
+                exchange = Exchange(live, DISPLAY, True, sending, check, HistoryError)
+                frame = exchange.execute(payload, state={}, write=receive)
         host._check_cancel()
         if "error" in frame:
             raise HistoryError("Provider request failed in mlld")
         result = json.loads(frame["result"]["output"])
         if cache:
             return result
+        if sent is None:
+            raise HistoryError("Missing provider request acknowledgement")
         # A gateway may quote its incoming headers in an error. Never pass the credential into call tracing.
         if result.get("http") and key and key in str(result["body"]):
             result["body"] = "Provider rejected the request (details withheld)."
-        return self.provider_result(result)
+        reply = self.provider_result(result)
+        if provider == providers.ANTHROPIC:
+            host._cache_t0 = sent
+            host.request_ends = result["ends"]
+            host._last_wire = result.get("prefix")
+        return reply
 
     def provider_result(self, result):
         after = result.get("after")
@@ -584,11 +622,9 @@ class StreamTurn:
             error = result["body"]
             detail = error if isinstance(error, str) else json.dumps(error)
             raise providers.HTTPStatusError(int(result["http"]), detail, after)
-        if "body" in result:
-            return result["body"]
         reply = result["reply"]
         if reply.get("status") in ("completed", "incomplete"):
-            return reply["message"] if self.host.provider.name == providers.ANTHROPIC else reply
+            return reply
         if reply.get("status") == "interrupted":
             raise providers.StreamInterrupted("the stream ended before a complete reply")
         if reply.get("status") == "network":
@@ -958,7 +994,7 @@ class StreamTurn:
         exchange = Exchange(self.planner.live, STREAM, native, lambda _, action: self.apply(action),
                             lambda *_: host._check_cancel(), HistoryError)
         host.ws_reader = self.read_ws
-        host.provider_post = self.provider_post if native else None
+        host.native_http = self.native_http if native and cfg.get("auth") != "google" else None
         try:
             frame = exchange.execute(payload)
         except (agent.Cancelled, KeyboardInterrupt):
@@ -969,7 +1005,7 @@ class StreamTurn:
                     self.recorder.save("replace", interrupted=True)
             raise
         finally:
-            host.provider_post = None
+            host.native_http = None
             host.pending_turn = None
             host.ws_reader = None
             if self.chain is not None:

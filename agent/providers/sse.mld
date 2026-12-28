@@ -44,7 +44,7 @@ exe @readBlock(stream) = [
   => @block
 ]
 
-exe @streamResult(opened, cfg, reader) = [
+exe @streamResult(opened, cfg, reader, buffered = false) = [
   if !@opened.ok [
     >> Older 2.2 interpreters reject the method before connecting. Never resubmit a POST after a transport failure.
     if @opened.error.message.startsWith("Unknown @http method 'stream'") [ => null ]
@@ -52,7 +52,8 @@ exe @streamResult(opened, cfg, reader) = [
   ]
   let @stream = @opened.value
   let @type = (@stream.headers["content-type"] ?? "").toLowerCase()
-  if !@stream.ok || @type.includes("application/json") [
+  let @asJson = @type.includes("application/json") || (@buffered && !@type.includes("event-stream"))
+  if !@stream.ok || @asJson [
     let @raw = try @stream.text()
     if !@raw.ok [ => { ok: true, reply: { status: "interrupted" } } ]
     let @parsed = try @raw.value | @parse.strict

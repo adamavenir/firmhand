@@ -480,13 +480,16 @@ without tools) returns status facts after the host checks for transcript edits. 
 and waits for a matching turn acknowledgement before making another request. `StreamTurn` validates each operation
 against the open response, and streams deltas directly to the UI before acknowledging the request. This keeps
 partial answers and cancellation working without sending credentials, raw streams or image bytes through the callback.
-On interpreters with host modules, `display.mld` reads Responses, Chat Completions and Anthropic Messages
-HTTP streams with the same native reducers as the terminal. Each POST runs in a separate, tape-free interpreter
-with a secret scoped to the validated endpoint. Only text, provider summaries and block boundaries go to the UI;
+On interpreters with host modules, `hosted-display.mld` runs the same `@apiComplete` as the console for
+Responses, Chat Completions and Anthropic Messages, including buffered HTTP. The host supplies visible items and
+wire settings to a tape-free interpreter with a secret scoped to the validated endpoint. Before sending, mlld
+waits for `@firmhand/provider.sending(wire)` to validate the deployment and record the uncredentialed request.
+A Chat gateway rejecting `stream_options` gets one rebuilt request with its own acknowledgement.
+Only text, provider summaries and block boundaries go to the UI;
 private tool fragments count as activity but are not displayed. Stopping a reply keeps the text already shown.
 A late refusal cannot retract displayed deltas, but discards the response before tool dispatch. The native 5 MiB
-response cap applies. Older interpreters, WebSocket steering, Vertex and non-streaming HTTP requests keep their
-previous transports. Copilot emits progress only until the SDK's final managed-policy check succeeds. The host
+response cap applies. Older interpreters, WebSocket steering and Vertex keep their previous transports.
+Copilot emits progress only until the SDK's final managed-policy check succeeds. The host
 delivers the joined answer once after mlld validates the message chunks; no provisional text enters the UI.
 `retry.mld` classifies provider codes for the native and callback transports.
 Only codes listed in `catalog.json` cross the live exchange, never raw error bodies. `stream-retry.mld` references

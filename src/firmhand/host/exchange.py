@@ -29,6 +29,7 @@ LEGACY_RECEIPTS = {
     "commit": ("Turn receipt", "saved"),
 }
 CONSOLE = Interface("agent.mld", HOST_MODULE, HOST_FUNCTIONS, LEGACY_RECEIPTS)
+DISPLAY = Interface("display.mld", "@firmhand/provider", {"sending": ["wire"]}, {})
 STREAM = Interface("stream.mld", "@firmhand/stream", {"exchange": ["action"]},
                    {"action": ("Stream receipt", "receipt")})
 
@@ -89,6 +90,8 @@ class Exchange:
         options = {}
         if self.native:
             options["hostModules"] = {api.module: api.functions}
+        if state is not None:
+            options["state"] = state
         if prompt is not None or not self.native:
             options.update(asks="host", askTimeoutMs=86_400_000, state=state or {})
         req = self.live.request("execute", filepath=str(Path(self.live.cwd) / entry), payload=payload,

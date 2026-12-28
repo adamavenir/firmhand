@@ -332,15 +332,22 @@ exe @readChat(stream, blocks, diagnostic, live) = [
   => @reply
 ]
 
-exe @assembleChat(body, diagnostic = false) = [
+exe @assembleChat(body, diagnostic = false, wire = false) = [
   if @body.isObject() [
     if @body.error [ => @failure(@body, null, null) ]
     let @choice = @body.choices[0]
     if !@choice.message.isObject() || @choice.finish_reason == null [ => { status: "interrupted" } ]
-    => @chatReply(@choice.message, @choice.finish_reason, @body.model, @body.usage)
+    let @msg = @choice.message
+    let @reply = @chatReply(@msg, @choice.finish_reason, @body.model, @body.usage)
+    if !@wire || @reply.status == "interrupted" [ => @reply ]
+    let @output = {
+      role: "assistant", content: @msg.content ?? "", "tool_calls"?: @msg.tool_calls,
+      "reasoning_content"?: @msg.reasoning_content ?? @msg.reasoning, "reasoning_details"?: @msg.reasoning_details
+    }
+    => { ...@reply, output: @reply.refusal ? {} : @output }
   ]
   let @blocks = @body.replaceAll("\r\n", "\n").split("\n\n")
-  => @readChat(null, @blocks, @diagnostic, false)
+  => @readChat(null, @blocks, @diagnostic, null)
 ]
 
 export { @chatIds, @chatBody, @assembleChat, @readChat, @chatMessages, @chatOutput }

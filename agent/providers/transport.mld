@@ -1,9 +1,9 @@
 import { @cacheReceipt } from "../keepalive.mld"
 import { @streamResult } from "./sse.mld"
-import { @partialUse, @anthropicBody, @assembleAnthropic, @readAnthropic } from "./anthropic.mld"
+import { @streamRequest, @markedBody, @anthropicBody, @assembleAnthropic, @readAnthropic } from "./anthropic.mld"
 import { @chatBody, @assembleChat, @readChat } from "./chat.mld"
 import { @retryAfter, @transportFailure } from "../retry.mld"
-import { @partialCalls, @body, @assemble, @failure, @readEvents } from "./openai.mld"
+import { @body, @assemble, @failure, @readEvents } from "./openai.mld"
 
 secret @directKey = { from: "env:OPENAI_API_KEY", as: "OPENAI_API_KEY", for: ["api.openai.com"] }
 
@@ -30,7 +30,8 @@ exe @openStream(cfg, url, options) = [
 ]
 
 exe @send(cfg, url, options) = [
-  if @options.body.stream [
+  >> The live HTTP handle enforces the configured byte-idle limit even for a single buffered JSON reply.
+  if @options.body.stream || @cfg.provider_history [
     let @post = { ...@options, idleTimeout: @cfg.stream_idle_timeout_ms ?? 300000 }
     let @opened = try @openStream(@cfg, @url, @post)
     let @reader = match @cfg.provider [
@@ -38,7 +39,7 @@ exe @send(cfg, url, options) = [
       "openai-chat" => @readChat
       * => @readEvents
     ]
-    let @result = @streamResult(@opened, @cfg, @reader)
+    let @result = @streamResult(@opened, @cfg, @reader, !@options.body.stream)
     if @result != null [ => @result ]
   ]
   if @cfg.provider == "anthropic" && @cfg.directKey [
@@ -52,8 +53,8 @@ exe @send(cfg, url, options) = [
   => @http.request(@url, @options) using secret:api with { timeout: 300000 }
 ]
 
-exe @apiComplete(cfg, items) = [
-  let @id = @cfg.session.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")
+exe @route(cfg) = [
+  let @id = (@cfg.session ?? "").replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5")
   let @chat = @cfg.provider == "openai-chat"
   let @claude = @cfg.provider == "anthropic"
   let @extra = match [
@@ -62,33 +63,66 @@ exe @apiComplete(cfg, items) = [
     !@chat && @cfg.prompt_cache_key => { session_id: @id }
     * => {}
   ]
-  let @headers = { "Content-Type": "application/json", ...@extra }
-  let @requestBody = match [
-    @claude => @anthropicBody(@cfg, @items)
-    @chat => @chatBody(@cfg, @items)
-    * => @body(@cfg, @items)
-  ]
-  let @options = { method: "POST", headers: @headers, body: @requestBody }
+  let @headers = { "Content-Type": "application/json", ...@extra, "User-Agent"?: @cfg.user_agent }
   let @url = match [
     @claude => `${@cfg.base}/v1/messages`
     @chat => `${@cfg.base}/chat/completions`
     * => `${@cfg.base}/responses`
   ]
+  => { url: @url, headers: @headers }
+]
+
+exe @decoded(cfg, r) = [
+  if @r.reply [ => @r.reply ]
+  let @wire = @cfg.provider_history
+  if @wire && !@r.body.isObject() [ => { status: "interrupted" } ]
+  if @cfg.provider == "anthropic" [ => @assembleAnthropic(@r.body, @cfg.diagnostic, @wire) ]
+  if @cfg.provider == "openai-chat" [ => @assembleChat(@r.body, @cfg.diagnostic, @wire) ]
+  if @wire && @r.body.error [ => @failure(@r.body, null, null) ]
+  if @wire [
+    let @finished = @r.body.status == "completed" || @r.body.status == "incomplete"
+    if !@finished || !(@r.body.output ?? []).isArray() [ => { status: "interrupted" } ]
+  ]
+  => @assemble(@r.body, @cfg.diagnostic)
+]
+
+exe @apiComplete(cfg, items, trace = null) = [
+  let @chat = @cfg.provider == "openai-chat"
+  let @claude = @cfg.provider == "anthropic"
+  let @target = @route(@cfg)
+  let @url = @target.url
+  let @request = match [
+    @claude && @cfg.provider_history => @streamRequest(@cfg, @items)
+    @claude => { body: @anthropicBody(@cfg, @items) }
+    @chat => { body: @chatBody(@cfg, @items) }
+    * => { body: @body(@cfg, @items) }
+  ]
+  if @trace != null [
+    >> The host checks the deployment before every POST. Preserve integer fields across host:call.
+    let @record = { ...@request, no_options: @cfg.no_options ?? false } | @pretty
+    let @ready = @trace(@record)
+    if @ready != true => bail "Request not acknowledged"
+  ]
+  let @post = @claude && @cfg.provider_history ? @markedBody(@request) : @request.body
+  let @options = { method: "POST", headers: @target.headers, body: @post }
   let @start = @now.parseTime()
   let @sent = try @send(@cfg, @url, @options)
   let @end = @now.parseTime()
-  if !@sent.ok [ => @transportFailure(@sent.error) ]
-  let @r = @sent.value
-  if @chat && @r.status == 400 && @options.body.stream_options && !@cfg.no_options [
+  let @r = @sent.ok ? @sent.value : { ok: true, reply: @transportFailure(@sent.error) }
+  if @chat && @r.status == 400 && @post.stream_options && !@cfg.no_options [
     let @error = @r.body | @pretty
     if @error.includes("stream_options") [ => { status: "unsupported_options", http: 400 } ]
   ]
-  if !@r.ok [ => @failure(@r.body, @r.status, @retryAfter(@r.headers["retry-after"], @end)) ]
-  let @reply = match [
-    @r.reply => @r.reply
-    @claude => @assembleAnthropic(@r.body, @cfg.diagnostic)
-    @chat => @assembleChat(@r.body, @cfg.diagnostic)
-    * => @assemble(@r.body, @cfg.diagnostic)
+  let @after = @retryAfter(@r.retryAfter ?? @r.headers["retry-after"], @end)
+  if !@r.ok [
+    if @cfg.provider_history [ => { http: @r.status, body: @r.body, after: @after } ]
+    => @failure(@r.body, @r.status, @after)
+  ]
+  let @reply = @decoded(@cfg, @r)
+  if @cfg.provider_history [
+    let @freeze = @claude && @cfg.cache_keepalive_s && @reply.stop_reason == "tool_use"
+    let @ends = @claude ? @cfg.request_ends.concat([@post.messages.length]).slice(-3) : null
+    => { reply: @reply, after: @after, "prefix"?: @freeze ? @post : null, "ends"?: @ends }
   ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @warm = @claude && @cfg.cache_keepalive_s && @reply.status == "completed"
@@ -115,39 +149,21 @@ exe @refresh(cfg, prefix) = [
                  cache_write_tokens: @write, output_tokens: @u.output_tokens, reasoning_tokens: 0 } }
 ]
 
->> Streaming GUI clients keep provider-shaped history. Never return response headers, request options or secrets.
-exe @displayPost(request) = [
-  let @cfg = { provider: @request.provider, keyed: @request.keyed, display: { wire: true, summaries: true },
-               stream_idle_timeout_ms: @request.idle }
+>> The UI adapter keeps the visible history and diagnostics in the isolated provider process.
+exe @displayPost(request, trace) = [
+  let @cfg = { ...@request.cfg, display: { wire: true, summaries: true } }
   if @request.cache && @cfg.provider == "anthropic" [
     let @cache = @request.cache
-    let @post = { method: "POST", headers: @request.headers, body: @request.body }
-    let @read = try @refresh(@cfg, { url: @request.url, options: @post })
+    let @target = @route(@cfg)
+    let @post = { method: "POST", headers: @target.headers, body: @request.prefix }
+    let @read = try @refresh(@cfg, { url: @target.url, options: @post })
     => @cacheReceipt(@cache.cfg, @cache.plan, @cache.bill, @read.value)
   ]
-  let @sent = try @send(@cfg, @request.url, { method: "POST", headers: @request.headers, body: @request.body })
-  if !@sent.ok [ => { reply: @transportFailure(@sent.error) } ]
-  let @r = @sent.value
-  let @after = @retryAfter(@r.retryAfter ?? @r.headers["retry-after"], @now.parseTime())
-  if !@r.ok [ => { http: @r.status, body: @r.body, after: @after } ]
-  let @result = @r.reply ?? @r.body
-  let @cut = { reply: { status: "interrupted" } }
-  >> Some gateways ignore stream:true. Don't let a partial JSON tool through the non-SSE path either.
-  if !@result.isObject() [ => @cut ]
-  if @cfg.provider == "openai-responses" && @partialCalls(@result.output, @result.status == "completed") [
-    => @cut
+  let @result = @apiComplete(@cfg, @request.items, @trace)
+  if @result.status == "unsupported_options" [
+    => @apiComplete({ ...@cfg, no_options: true }, @request.items, @trace)
   ]
-  if @r.reply [ => { reply: @r.reply, after: @after } ]
-  if @cfg.provider == "openai-chat" [
-    let @choice = @result.choices[0]
-    let @partial = !@choice.finish_reason || @choice.finish_reason == "length"
-    if @result.output || (@choice.message.tool_calls && @partial) [ => @cut ]
-  ]
-  if @cfg.provider == "anthropic" [
-    if !@result.content.isArray() [ => @cut ]
-    if @partialUse(@result.content, @result.stop_reason) [ => @cut ]
-  ]
-  => { body: @r.body }
+  => @result
 ]
 
 export { @refresh, @apiComplete, @displayPost }
