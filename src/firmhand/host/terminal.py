@@ -796,62 +796,38 @@ class Terminal(ui.PasteBuffer):
         self.app.invalidate()
 
     def _preference(self, command, arg):
-        self.viewing = False
         self.log.bottom()
         if command == "/thinking":
-            key, title = "show_thinking", "Reasoning summaries"
-            choices, current = ui.Renderer.THINKING, self.renderer.thinking
-            about = {"titles": "default · hidden in chat", "full": "show provider summaries", "off": "hide summaries"}
+            facts = dict(choices=ui.Renderer.THINKING, current=self.renderer.thinking)
         elif command == "/theme":
-            key, title = "theme", "Theme"
-            choices, current = style.THEMES, self.theme_setting
-            about = {"auto": "follow terminal appearance"}
+            facts = dict(choices=style.THEMES, current=self.theme_setting)
         else:
-            vim = command == "/vim"
-            key, title = ("editor_mode", "Vim keys") if vim else ("mouse", "Mouse")
-            choices = ("on", "off")
-            if not arg:
-                enabled = self.editor.vim if vim else tui.mouse_capture[0]
-                arg = "off" if enabled else "on"
-        if not arg:
-            self.picker_kind = command
-            self.picker_title = title
-            self.selected = choices.index(current)
-            self.picker = [(item, item, " · ".join(filter(None, ("current" if item == current else "",
-                                                                  about.get(item))))) for item in choices]
-            return
-        if arg not in choices:
-            self.renderer.notice(f"{command} takes one of: {', '.join(choices)}", "warn")
-            return
-        value = arg
-        if command == "/vim":
-            value = "vim" if arg == "on" else "emacs"
-        elif command == "/mouse":
-            value = arg == "on"
+            facts = dict(enabled=self.editor.vim if command == "/vim" else tui.mouse_capture[0])
+        self._dispatch("preference", command=command, argument=arg, **facts)
+
+    def _save_preference(self, command, value, note):
+        # Restrict writes to the requested UI setting, never an arbitrary config key from a plan.
+        keys = {"/thinking": "show_thinking", "/theme": "theme", "/vim": "editor_mode", "/mouse": "mouse"}
         try:
-            session.save_setting(key, value)
+            session.save_setting(keys[command], value)
         except (OSError, session.SettingsError):
             self.renderer.notice(f"Could not save {command}. Check config.json.", "warn")
             return
-        note = f"{title}: {arg}"
         if command == "/thinking":
-            self.renderer.thinking = arg
+            self.renderer.thinking = value
         elif command == "/theme":
-            self.theme_setting = arg
-            if arg != "auto":
-                self._apply_theme(arg)
+            self.theme_setting = value
+            if value != "auto":
+                self._apply_theme(value)
             if self.terminal_theme:
-                self.terminal_theme.set_auto(arg == "auto")
-                if arg == "auto":
+                self.terminal_theme.set_auto(value == "auto")
+                if value == "auto":
                     self.terminal_theme.refresh()
         elif command == "/vim":
-            self.editor.set_vim(arg == "on")
-            if self.editor.vim:
-                note += " · Esc for normal mode, i to insert"
+            self.editor.set_vim(value == "vim")
         else:
             tui.mouse_capture[0] = value
-            note += " · wheel scrolls, drag copies" if value else " · terminal selection, PgUp and PgDn scroll"
-        self.renderer.notice(note)
+        self.renderer.notice(clean(note))
         self.app.invalidate()
 
     def _local(self, command, arg):
@@ -1057,6 +1033,10 @@ class Terminal(ui.PasteBuffer):
                 self.waiting = False
                 self.loading = True
                 self.messages.put((event["command"], *event["args"]))
+            case {"action": "warn", "text": str(text)}:
+                self.renderer.notice(clean(text), "warn")
+            case {"action": "save", "value": value, "note": str(note)} if kind == "preference":
+                self._save_preference(event["command"], value, note)
             case {"action": "stay"}:
                 return
             case {"action": "browse"} | {"action": "rename", "title": str()}:

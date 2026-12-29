@@ -1,0 +1,41 @@
+import { @picker } from "./picker.mld"
+
+exe @preference(event) = [
+  let @command = @event.command
+  let @enabled = @event.enabled
+  let @toggle = @command == "/vim" || @command == "/mouse"
+  let @choices = @toggle ? ["on", "off"] : @event.choices
+  let @title = match @command [
+    "/thinking" => "Reasoning summaries"
+    "/theme" => "Theme"
+    "/vim" => "Vim keys"
+    "/mouse" => "Mouse"
+    * => bail "Unknown preference"
+  ]
+  if !@toggle && !@event.argument [
+    let @hints = match @command [
+      "/theme" => { auto: "follow terminal appearance" }
+      * => { titles: "default · hidden in chat", full: "show provider summaries", off: "hide summaries" }
+    ]
+    => @picker(@title, @choices, @event.current, {}, @hints)
+  ]
+  let @arg = @event.argument ? @event.argument : (@enabled ? "off" : "on")
+  if !@choices.includes(@arg) [
+    => { action: "warn", text: `${@command} takes one of: ${@choices.join(", ")}` }
+  ]
+  let @on = @arg == "on"
+  let @value = match @command [
+    "/vim" => @on ? "vim" : "emacs"
+    "/mouse" => @on
+    * => @arg
+  ]
+  let @hint = match [
+    @command == "/vim" && @on => " · Esc for normal mode, i to insert"
+    @command == "/mouse" && @on => " · wheel scrolls, drag copies"
+    @command == "/mouse" => " · terminal selection, PgUp and PgDn scroll"
+    * => ""
+  ]
+  => { action: "save", value: @value, note: `${@title}: ${@arg}${@hint}` }
+]
+
+export { @preference }
