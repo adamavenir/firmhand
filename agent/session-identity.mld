@@ -1,0 +1,13 @@
+>> One private stdin frame, never a live RPC, argument or checkpoint. The trailing delimiter protects
+>> whitespace in the last field from stdin trimming. Only the session-bound tag may leave this process.
+policy @identity = { * { defaults: { declassify_hashes: true } } }
+const .secret @lines = @input.stdin.text.split("\n")
+if @lines.length != 4 || !@lines[3].endsWith(".") [ bail "Invalid standalone account frame" ]
+const @key = @lines[3].slice(0, -1)
+>> Match Connection.identity: JSON string escaping with one space after each array separator.
+const @values = [@lines[1], @lines[2], @key.length ? @key : null] | @pretty
+const @fields = @values.split("\n").slice(1, -1).map(@item.trim())
+if @fields.length != 3 [ bail "Cannot encode standalone account" ]
+const @encoded = @fields.join(" ")
+const @account = @hash.sha256(`[${@encoded}]`)
+=> @hash.sha256!(`firmhand:provider:${@lines[0]}:${@account}`)

@@ -12,7 +12,7 @@ if !@sid.isString() || !@sid.match(/^[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$/) [ bail "Un
 const @data = { args: @args, workspace: @workspace, prompts: @prompts, credential: @credential,
                 provider: @connection.provider, model: @start.options.model, accounts: @start.options.accounts,
                 base: @connection.base, id: @sid }
->> The launcher needs the normalized connection to compute the same private account fingerprint as the host.
+>> The isolated identity planner binds the same normalized endpoint as the live request.
 const @mode = @args.session != null ? "resume" : "new"
 const @header = [@credential, @mode, @sid, @connection.provider, @connection.base]
 show @header.join(" ")

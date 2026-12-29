@@ -1,6 +1,11 @@
 #!/bin/sh
 # Only live execute can pin @mlld/run outside the installed agent's project root.
 set -eu
+# No provider credentials in helpers, discovery, replay, or the launcher interpreter.
+unset openai anthropic key
+openai=${OPENAI_API_KEY-}
+anthropic=${ANTHROPIC_API_KEY-}
+unset OPENAI_API_KEY ANTHROPIC_API_KEY
 agent=$(CDPATH='' cd -P "$(dirname "$0")" && pwd -P)
 bin=${FIRMHAND_MLLD_BIN:-mlld}
 workspace=$(pwd -P)
@@ -34,14 +39,13 @@ IFS=' ' read -r credential mode sid provider base <<EOF
 ${launch%%"$newline"*}
 EOF
 launch=${launch#*"$newline"}
-unset key
 case $credential in
-    OPENAI_API_KEY) key=${OPENAI_API_KEY:?Set OPENAI_API_KEY for standalone API key execution} ;;
-    ANTHROPIC_API_KEY) key=${ANTHROPIC_API_KEY:?Set ANTHROPIC_API_KEY for standalone API key execution} ;;
+    OPENAI_API_KEY) key=${openai:?Set OPENAI_API_KEY for standalone API key execution} ;;
+    ANTHROPIC_API_KEY) key=${anthropic:?Set ANTHROPIC_API_KEY for standalone API key execution} ;;
     none) key='' ;;
     *) echo 'Invalid standalone credential selection' >&2; exit 1 ;;
 esac
-unset OPENAI_API_KEY ANTHROPIC_API_KEY
+unset openai anthropic
 case $key in *"$newline"*) echo 'Expected a single-line API key' >&2; exit 1 ;; esac
 
 sessions=${FIRMHAND_HOME:-"$HOME/.firmhand"}/sessions
@@ -85,21 +89,12 @@ else
     mkdir "$tmp/context"
     ( . "$agent/discover.sh" )
 fi
-# Match Connection.identity and Driver.base_tag without placing the key in argv or the live protocol.
-quote() { printf '%s' "$1" | sed 's/["\\]/\\&/g'; }
 digest() {
     if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum); else sum=$(shasum -a 256); fi
     printf '%s\n' "${sum%% *}"
 }
-quoted_base=$(quote "$base")
-quoted_key=$(quote "$key")
-identity=$({
-    printf '["%s", "%s", ' "$provider" "$quoted_base"
-    if [ "$credential" = none ]; then printf null; else printf '"%s"' "$quoted_key"; fi
-    printf ']'
-} | digest)
-unset quoted_key
-MLLD_FIRMHAND_ACCOUNT=$(printf 'firmhand:provider:%s:%s' "$history" "$identity" | digest)
+MLLD_FIRMHAND_ACCOUNT=$(printf '%s\n%s\n%s\n%s.' "$history" "$provider" "$base" "$key" |
+    env -i HOME="$HOME" PATH="$PATH" "$bin" --no-checkpoint "$agent/session-identity.mld" 9>&-)
 export MLLD_FIRMHAND_ACCOUNT
 transcript_sha() {
     if [ -L "$dir/transcript.json" ]; then echo 'Refusing linked transcript' >&2; exit 1; fi

@@ -243,6 +243,40 @@ def test_direct_keyed_workspace(standalone, provider):
                 assert headers.get("authorization") == "Bearer " + keys["OPENAI_API_KEY"] and "x-api-key" not in headers
 
 
+def test_no_key_reaches_launch_or_history_helpers(standalone, tmp_path, agent_mlld):
+    import shlex
+
+    server, invoke = standalone
+    pin_test_provider(server)
+    wrapper = tmp_path / "check-env"
+    wrapper.write_text("""#!/bin/sh
+if [ -n "$ANTHROPIC_API_KEY" ] || ( [ -n "$OPENAI_API_KEY" ] && [ "$1" != serve ] ); then
+    echo 'credential outside provider process' >&2
+    exit 1
+fi
+exec """ + shlex.quote(agent_mlld) + ' "$@"\n')
+    wrapper.chmod(0o700)
+    keys = {name: secrets.token_urlsafe() for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")}
+    options = dict(auth="api_key", keys=keys, environment={"FIRMHAND_MLLD_BIN": str(wrapper)})
+    sid = invoke([fakes.say("one")], **options)["session"]
+    assert invoke([fakes.say("two")], resume=sid, **options)["answer"] == "two"
+
+
+def test_native_account_matches_hosted_encoding(agent_mlld):
+    from firmhand.host.transfer import base_tag
+
+    history = "20261201-010101-aaaaaa"
+    provider = "openai-chat"
+    endpoint = 'https://example.test/path/"a,b"'
+    for value in (None, '  ' + secrets.token_urlsafe() + '\\" ,  '):
+        wire = f"{history}\n{provider}\n{endpoint}\n{value or ''}."
+        result = subprocess.run([agent_mlld, "--no-checkpoint", run.AGENT_DIR / "session-identity.mld"],
+                                input=wire, text=True, capture_output=True, timeout=10)
+        account = hashlib.sha256(json.dumps([provider, endpoint, value]).encode()).hexdigest()
+        assert result.returncode == 0 and not result.stderr
+        assert result.stdout.strip() == base_tag(history, False, account)
+
+
 def test_direct_keyed_isolation(standalone):
     server, invoke = standalone
     pin_test_provider(server)
