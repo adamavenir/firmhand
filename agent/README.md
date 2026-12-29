@@ -226,6 +226,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 
 ## Implementation
 
+- `app/navigation.mld` handles local session commands and picker selections independently of the agent loop.
+  The terminal sends an input event, the current session ID, last forkable turn and prompt/queue flags to
+  `navigate` in a separate, credential-free interpreter. The host renders notices and applies the returned action;
+  it still owns the picker, locks and disk writes. A failed navigation request stays local and never becomes a prompt.
 - `hosted-agent.mld`, `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
   the mlld harness.

@@ -1,10 +1,77 @@
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import fakes
+from repl_driver import wait_until
 from firmhand.host import driver as run
 from .support import history_events, terminal_client
+
+
+def test_navigation_plans(provider_call):
+    def plan(**event):
+        return provider_call("navigate", module="./app/navigation.mld", event=event, facts=facts)
+
+    facts = dict(waiting=True, pending=False, session=None, turn=0)
+    assert plan(command="/new") == {"action": "new"}
+    assert plan(command="/resume") == plan(command="/sessions") == {"action": "browse"}
+    for command in ("/new", "/sessions", "/resume"):
+        name = "/sessions" if command == "/resume" else command
+        assert plan(command=command, argument="extra")["text"] == f"Use {name} without arguments."
+    assert plan(command="/fork")["text"] == "No completed turn to fork yet."
+    assert plan(command="/rename", argument="New title")["text"] == "Send a message before naming this chat."
+    facts.update(session="current", turn=4)
+    assert plan(selected="current") == {"action": "stay"}
+    assert plan(selected="other") == {"action": "resume", "id": "other"}
+    assert plan(command="/rename")["text"] == "Use /rename TITLE."
+    assert plan(command="/rename", argument="New title") == {"action": "rename", "title": "New title"}
+    assert plan(command="/fork") == {"action": "fork", "turn": 4}
+    assert plan(command="/fork", argument="002") == {"action": "fork", "turn": 2}
+    for value in ("0", "5", "0000000001", "-1", "1.0", "1 2"):
+        result = plan(command="/fork", argument=value)
+        assert result == {"action": "notice", "text": "Choose /fork 1 through /fork 4."}
+    for waiting, pending in ((False, False), (True, True)):
+        facts.update(waiting=waiting, pending=pending)
+        for command in ("/new", "/sessions", "/fork", "/rename"):
+            assert plan(command=command) == {"action": "notice", "text": "Switch sessions between prompts."}
+
+
+@contextmanager
+def navigation_terminal():
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    with (run.pinned_project(run.AGENT_DIR), create_pipe_input() as keys,
+          create_app_session(input=keys, output=DummyOutput()), Terminal(list) as screen):
+        yield keys, screen
+
+
+def test_navigation_uses_pinned_controller_on_editor_thread(launch, tmp_path):
+    server, _ = launch
+    with navigation_terminal() as (keys, screen):
+        # A change in the checkout must not replace the snapshot the launcher selected.
+        (run.AGENT_DIR / "app/navigation.mld").write_text('bail "changed"')
+        screen.session(tmp_path / "current")
+        screen.turn = 3
+        keys.send_text("/branch ０２\r")
+        wait_until(lambda: not screen.messages.empty(), timeout=3)
+        assert screen.messages.get_nowait() is None
+        assert screen.switch == ("fork", 2)
+    assert not server.requests
+
+
+def test_navigation_failure_never_becomes_a_prompt(launch):
+    server, _ = launch
+    (run.AGENT_DIR / "app/navigation.mld").write_text('bail "unavailable"')
+    with navigation_terminal() as (keys, screen):
+        keys.send_text("/clear\rStill here.\r")
+        wait_until(lambda: not screen.messages.empty(), timeout=3)
+        assert any("Could not process session command" in screen.log.plain(i) for i in range(len(screen.log.lines)))
+        assert not screen.switch and not screen.loading and screen.queued == ["Still here."]
+    assert not server.requests
 
 
 def test_tui_new_and_switch_sessions(launch, tmp_path):
@@ -165,18 +232,11 @@ def test_session_title_from_first_prompt(launch, tmp_path, monkeypatch):
 
 
 def test_rename_stays_local_between_prompts(launch, tmp_path, agent_mlld):
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-    from repl_driver import wait_until
-    from firmhand.host import terminal
-
     server, _ = launch
     directory = tmp_path / "session"
     directory.mkdir()
     (directory / "session.json").write_text("{}")
-    with (create_pipe_input() as keys, create_app_session(input=keys, output=DummyOutput()),
-          terminal.Terminal(list) as screen):
+    with navigation_terminal() as (keys, screen):
         screen.session(directory)
         screen.rename = lambda text: run.rename_session(agent_mlld, directory, text)
         keys.send_text("/rename Project   review\r")

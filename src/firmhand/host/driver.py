@@ -1060,7 +1060,7 @@ def run_command(args, binary):
                 if args.resume is None and not project_ready(Path.cwd(), True, store):
                     return 0
                 # A fresh editor prevents prompt recall or queued steering from crossing sessions.
-                with Terminal(lambda: list_sessions(binary), provider=link.label, store=store,
+                with Terminal(lambda: list_sessions(binary), binary=binary, provider=link.label, store=store,
                               resuming=args.resume is not None, config=link.cfg, first=args.first) as screen:
                     args.first = None
                     rc = run_session(args, link, binary, screen)

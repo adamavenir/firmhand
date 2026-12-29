@@ -25,7 +25,8 @@ def copy_project(root):
     with tempfile.TemporaryDirectory(prefix="firmhand-agent-") as tmp:
         path = Path(tmp).resolve()
         resources = ("mlld-config.json", "catalog.json", "model-metadata.json", "prompt.md", "progress.md")
-        for source in [*root.glob("*.mld"), *root.glob("providers/*.mld"), *(root / f for f in resources)]:
+        modules = [*root.glob("*.mld"), *root.glob("app/*.mld"), *root.glob("providers/*.mld")]
+        for source in [*modules, *(root / f for f in resources)]:
             target = path / source.relative_to(root)
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(source, target)

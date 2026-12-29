@@ -1,0 +1,36 @@
+>> Local UI events only. The caller owns the picker, session lock and durable writes.
+exe @notice(text) = { action: "notice", text: @text }
+
+exe @fork(event, turn) = [
+  if !@turn [ => @notice("No completed turn to fork yet.") ]
+  let @digits = @event.argument ?? `${@turn}`
+  if @digits.match(/^[0-9]{1,9}$/) != null [
+    let @number = @digits - 0
+    if @number >= 1 && @number <= @turn [ => { action: "fork", turn: @number } ]
+  ]
+  => @notice(`Choose /fork 1 through /fork ${@turn}.`)
+]
+
+exe @navigate(event, facts) = [
+  if !@facts.waiting || @facts.pending [ => @notice("Switch sessions between prompts.") ]
+  if @event.selected [
+    if @event.selected == @facts.session [ => { action: "stay" } ]
+    => { action: "resume", id: @event.selected }
+  ]
+  let @command = @event.command == "/resume" ? "/sessions" : @event.command
+  if @command == "/fork" [ => @fork(@event, @facts.turn) ]
+  if @command == "/rename" [
+    if !@facts.session [ => @notice("Send a message before naming this chat.") ]
+    let @title = @event.display ?? @event.argument
+    if !@title [ => @notice("Use /rename TITLE.") ]
+    => { action: "rename", title: @title }
+  ]
+  if @event.argument != null [ => @notice(`Use ${@command} without arguments.`) ]
+  => match @command [
+    "/sessions" => { action: "browse" }
+    "/new" => { action: "new" }
+    * => bail "Unknown navigation command"
+  ]
+]
+
+export { @navigate }

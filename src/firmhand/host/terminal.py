@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,7 +31,8 @@ from firmhand import __version__, attachments, brand, connections, inputs, mcp, 
 from firmhand.runtime import agent, auth, providers
 from firmhand.terminal_theme import TerminalTheme
 
-from . import accounts, export
+from . import accounts, export, project
+from .history import History, HistoryError
 from .toolview import ScriptViewer
 
 
@@ -304,15 +306,16 @@ class Composer(tui.InputArea):
     credentials = {"/login": "sign in or configure a provider", "/logout": "remove a saved credential",
                    "/accounts": "choose a saved account or provider"}
     preferences = {name: ui.COMMANDS[name] for name in ("/thinking", "/theme", "/vim", "/mouse")}
+    navigation = {"/resume": "alias for /sessions", "/sessions": "switch conversations",
+                  "/new": "start a new conversation", "/fork": "branch at a completed turn",
+                  "/rename": "name this conversation"}
     groups = [
         ("Conversation", {"/context": "view the working transcript",
                           "/tool": "inspect latest or /tool N · /tool N-M toggles a group",
                           "/copy": ui.COMMANDS["/copy"], "/export": ui.COMMANDS["/export"]}),
         ("Model", {"/model": "switch model", "/provider": "switch provider", "/effort": "change reasoning effort"}),
         ("Project", {"/skills": ui.COMMANDS["/skills"], "/mcp": "list configured MCP servers"}),
-        ("Session", {"/quit": ui.COMMANDS["/quit"], "/resume": "alias for /sessions",
-                     "/sessions": "switch conversations", "/new": "start a new conversation",
-                     "/fork": "branch at a completed turn", "/rename": "name this conversation",
+        ("Session", {"/quit": ui.COMMANDS["/quit"], **navigation,
                      "/status": ui.COMMANDS["/status"], "/usage": ui.COMMANDS["/usage"], "/help": "commands and keys"}),
         ("Accounts", credentials),
         ("Display and input", preferences),
@@ -393,8 +396,6 @@ class Composer(tui.InputArea):
         shell = self.shell_mode()
         name = text.split(maxsplit=1)[0]
         command = ui.ALIASES.get(name, name)
-        if command == "/resume":
-            command = "/sessions"
         # Keep typos and unsupported local actions out of chat, prompt recall and steering. A path is not a command.
         if name.startswith("/") and "/" not in name[1:] and command not in self.commands:
             host.renderer.notice("Unknown command. See /help for available commands.", "warn")
@@ -421,8 +422,13 @@ class Composer(tui.InputArea):
         self._text_changed()
         if shell:
             host.start_shell(text)
-        elif command in ("/sessions", "/new", "/fork", "/rename"):
-            host._navigate(command, *text.split()[1:])
+        elif command in self.navigation:
+            raw = " ".join(text.split()[1:]) or None
+            # Normalize decimal tokens for mlld arithmetic without changing the user's display text.
+            argument = raw
+            if raw and not raw.isascii() and raw.isdecimal():
+                argument = "".join(str(unicodedata.decimal(c)) for c in raw)
+            host._navigate(command=command, argument=argument, display=clean(raw).strip() if raw else None)
         elif command == "/quit":
             self.app.exit()
             if host.busy:
@@ -485,9 +491,7 @@ class Composer(tui.InputArea):
                 return
             target = host.picker[host.selected]["id"]
             host.picker = []
-            if target != host.session_id:
-                host.switch = ("resume", target)
-                host.messages.put(None)
+            host._navigate(selected=target)
 
         # Let the shared Vim bindings leave insert mode before Esc can clear a draft or stop a script.
         vi_insert = Condition(lambda: self.vim and self.app.vi_state.input_mode == InputMode.INSERT)
@@ -611,11 +615,13 @@ class Inbox(queue.Queue):
 class Terminal(ui.PasteBuffer):
     BROWSE = object()
 
-    def __init__(self, sessions, *, resuming=False, provider="ChatGPT", store=None, config=None, first=None):
+    def __init__(self, sessions, *, binary=None, resuming=False, provider="ChatGPT", store=None, config=None,
+                 first=None):
         super().__init__(Path.cwd())
         self.store = store
         self.needs_login = False
         self.sessions = sessions
+        self.controller = History(binary or os.environ.get("FIRMHAND_MLLD_BIN", "mlld"), project())
         self.loading = False
         self.picker = []
         self.picker_kind = None
@@ -1048,42 +1054,36 @@ class Terminal(ui.PasteBuffer):
         return tui.picker_body("Workspace sessions", rows, list(range(len(rows))), self.selected, size.columns,
                                height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
 
-    def _navigate(self, command, *args):
+    def _navigate(self, **event):
         self.viewing = False
-        if not self.waiting or not self.messages.empty():
-            self.console.print("Switch sessions between prompts.", style="dim")
-            return
-        if command == "/rename":
-            title = clean(" ".join(args)).strip()
-            if not self.directory:
-                self.console.print("Send a message before naming this chat.", style="dim")
-            elif not title:
-                self.console.print("Use /rename TITLE.", style="dim")
-            else:
+        facts = dict(waiting=self.waiting, pending=not self.messages.empty(), session=self.session_id, turn=self.turn)
+        # The editor thread doesn't inherit the launcher's pinned project ContextVar.
+        module = self.controller.directory / "app/navigation.mld"
+        try:
+            result = self.controller.request("call", module=str(module), function="navigate", noEffects=True,
+                                             args=dict(event=event, facts=facts), timeout_s=2)
+            plan = result.get("value") if isinstance(result, dict) else None
+        except (HistoryError, OSError):
+            plan = None
+        match plan:
+            case {"action": "notice", "text": str(text)}:
+                self.console.print(clean(text), style="dim")
+            case {"action": "stay"}:
+                return
+            case {"action": "browse"} | {"action": "rename", "title": str()}:
                 self.waiting = False
                 self.loading = True
-                self.messages.put((command, title))
-            return
-        if command == "/fork":
-            if not self.turn:
-                self.console.print("No completed turn to fork yet.", style="dim")
-                return
-            value = args[0] if args else str(self.turn)
-            if len(args) > 1 or len(value) > 9 or not value.isdecimal() or not 1 <= int(value) <= self.turn:
-                self.console.print(f"Choose /fork 1 through /fork {self.turn}.", style="dim")
-                return
-            self.switch = ("fork", int(value))
-        elif args:
-            self.console.print(f"Use {command} without arguments.", style="dim")
-            return
-        elif command == "/sessions":
-            self.waiting = False
-            self.loading = True
-            self.messages.put(self.BROWSE)
-            return
-        else:
-            self.switch = ("new", None)
-        self.messages.put(None)
+                self.messages.put(self.BROWSE if plan["action"] == "browse" else ("rename", plan["title"]))
+            case {"action": "new"}:
+                self.switch = ("new", None)
+            case {"action": "fork", "turn": int(turn)}:
+                self.switch = ("fork", turn)
+            case {"action": "resume", "id": str(target)} if target == event.get("selected"):
+                self.switch = ("resume", target)
+            case _:
+                self.renderer.notice("Could not process session command.", "warn")
+        if self.switch:
+            self.messages.put(None)
 
     def _run(self):
         # The agent must stay on the main thread for SIGINT. Only the editor reads the tty.
@@ -1125,6 +1125,7 @@ class Terminal(ui.PasteBuffer):
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(self._stop)
         self.thread.join()
+        self.controller.close()
         # InputArea holds the alternate screen across prompts; only the outer host should release it.
         out = self.app.output
         out.quit_alternate_screen()
@@ -1306,7 +1307,7 @@ class Terminal(ui.PasteBuffer):
             else:
                 if entry[0] == "/export":
                     message = self._export(entry[1])
-                elif entry[0] == "/rename":
+                elif entry[0] == "rename":
                     message = self.rename(entry[1])
                 else:
                     message = self.change_target(*entry)
