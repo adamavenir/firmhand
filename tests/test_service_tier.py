@@ -9,6 +9,7 @@ import pytest
 from fake_ws import FakeResponsesWS
 from fakes import FakeResponses, load_runtime, make_session, meta, say, send_json
 from firmhand import session
+from fakes import native_request
 from firmhand.runtime import providers
 from test_connections import add, post, state
 from test_provider_conformance import _dummy_agent
@@ -24,10 +25,10 @@ client = wb.client
 def test_responses_tier_is_explicit_and_independent(plan, tier):
     agent = _dummy_agent("custom-model", effort="high")
     agent.cfg.update(stream=False, max_output_tokens=123, request_extra={"service_tier": "ignored"})
-    original = providers.Responses().body(agent, plan)
+    original = native_request(providers.RESPONSES, agent, plan)
     assert "service_tier" not in original
     agent.cfg["service_tier"] = tier
-    body = providers.Responses().body(agent, plan)
+    body = native_request(providers.RESPONSES, agent, plan)
     assert body == (original if tier is None else {**original, "service_tier": tier})
     assert body["model"] == "custom-model" and body["reasoning"] == {"effort": "high"}
     assert body["store"] is False and body["stream"] is plan
@@ -36,10 +37,10 @@ def test_responses_tier_is_explicit_and_independent(plan, tier):
 
 def test_other_providers_do_not_take_the_responses_tier():
     agent = _dummy_agent("claude-opus-5-5")
-    chat, anthropic = providers.Chat().body(agent), providers.Anthropic().params(agent)
+    chat, anthropic = native_request(providers.CHAT, agent), native_request(providers.ANTHROPIC, agent)
     agent.cfg["service_tier"] = "priority"
-    assert providers.Chat().body(agent) == chat
-    assert providers.Anthropic().params(agent) == anthropic
+    assert native_request(providers.CHAT, agent) == chat
+    assert native_request(providers.ANTHROPIC, agent) == anthropic
 
 
 @pytest.mark.parametrize("auth", ["api_key", "chatgpt"])

@@ -13,6 +13,7 @@ import pytest
 
 from fake_providers import FakeAnthropic, text, thinking, tool_use
 from fakes import load_runtime, make_session, meta, transcript, shell_script
+from fakes import native_request
 from firmhand.runtime import providers
 
 
@@ -41,7 +42,7 @@ def blocks(items):
 def params(items, workdir):
     agent = SimpleNamespace(items=items, cfg={"model": "claude-opus-5-5", "workdir": str(workdir)},
                             prompt="test", tools=[])
-    return providers.Anthropic().params(agent)["messages"]
+    return native_request(providers.ANTHROPIC, agent)["messages"]
 
 
 @pytest.mark.parametrize("nested", [False, True])
@@ -112,7 +113,7 @@ def test_unreadable_image_is_a_note_not_an_exception(tmp_path, monkeypatch):
     path.write_bytes(PNG)
     def denied(*args, **kwargs):
         raise PermissionError(errno.EACCES, "Permission denied")
-    monkeypatch.setattr(Path, "open", denied)
+    monkeypatch.setattr(providers.imagefiles, "local_data", denied)
     sent = list(blocks(params(messages({"type": "image", "path": str(path)}), tmp_path)))[-1]
     assert sent["type"] == "text" and "Permission denied" in sent["text"]
 
@@ -131,7 +132,7 @@ def test_native_sources_and_unrelated_blocks_are_unchanged(tmp_path, monkeypatch
     original = copy.deepcopy(items)
     def no_reads(*args, **kwargs):
         pytest.fail("Native images and tool arguments must not read local files")
-    monkeypatch.setattr(Path, "open", no_reads)
+    monkeypatch.setattr(providers.imagefiles, "local_data", no_reads)
     assert params(items, tmp_path) == original
     assert items == original
 

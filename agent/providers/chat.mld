@@ -78,6 +78,7 @@ exe @chatMessages(items, opt) = [
 exe @imageUrl(block) = [
   if @block.type == "image" [
     let @src = @block.source
+    if !@src.isObject() [ => {} ]
     if @src.type == "url" [ => { url: @src.url, detail: @block.detail } ]
     let @types = ["image/png", "image/jpeg", "image/gif", "image/webp"]
     if @src.type != "base64" || !@types.includes(@src.media_type) || !@src.data.isString() || !@src.data [ => {} ]

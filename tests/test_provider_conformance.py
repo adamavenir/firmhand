@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from fakes import native_request
 from firmhand.runtime import providers
 from firmhand.host.stream import StreamingClient
 
@@ -79,7 +80,7 @@ def test_chat_stream_rejects_mid_stream_vendor_error_or_truncated_eof():
 def test_minimax_direct_chat_effort(model, host, effort):
     # MiniMax-M4 and MiniMax-M3.1-Flash always think and take low to max (default max); none is rejected.
     agent = _dummy_agent(model, "https://" + host + "/v1", effort=effort)
-    body = providers.Chat().body(agent)
+    body = native_request(providers.CHAT, agent)
     if effort in ("off", "none", None):
         assert "reasoning_effort" not in body
     else:
@@ -88,15 +89,14 @@ def test_minimax_direct_chat_effort(model, host, effort):
 
 
 def test_minimax_m4_keeps_gateway_routing_and_request_overrides():
-    chat = providers.Chat()
     router = _dummy_agent("minimax/minimax-m4", "https://openrouter.ai/api/v1", effort="xhigh")
-    assert chat.body(router)["reasoning"] == {"effort": "xhigh"}
-    assert "reasoning_effort" not in chat.body(router)
+    assert native_request(providers.CHAT, router)["reasoning"] == {"effort": "xhigh"}
+    assert "reasoning_effort" not in native_request(providers.CHAT, router)
     proxy = _dummy_agent("MiniMax-M4", "https://proxy.example/v1", effort="xhigh")
-    assert "reasoning_effort" not in chat.body(proxy)
+    assert "reasoning_effort" not in native_request(providers.CHAT, proxy)
     direct = _dummy_agent("MiniMax-M4", "https://api.minimax.io/v1", effort="xhigh")
     direct.cfg["request_extra"] = {"reasoning_effort": "low"}
-    assert chat.body(direct)["reasoning_effort"] == "low"
+    assert native_request(providers.CHAT, direct)["reasoning_effort"] == "low"
 
 
 def test_future_model_generations_preserve_capabilities_without_hardcoded_bumps():
@@ -109,8 +109,9 @@ def test_future_model_generations_preserve_capabilities_without_hardcoded_bumps(
     assert providers.takes_system("claude-3-5-sonnet") is False
     # DeepSeek V5, Kimi K4, GLM-6, Qwen5, MiniMax M4 automatically get interleaved reasoning
     for slug in ("deepseek-v5-pro", "kimi-k4", "glm-6", "qwen5-max", "minimax-m4"):
-        send_r, _ = providers._chat_sends_reasoning("auto", "proxy.local", slug, [])
-        assert send_r is True, f"expected interleaved reasoning for {slug}"
+        row = {"role": "assistant", "content": "ok", "reasoning_content": "previous"}
+        body = native_request(providers.CHAT, _dummy_agent(slug, "https://proxy.local", [row]))
+        assert body["messages"][-1] == row, slug
 
 
 def test_mistral_normalizes_tool_ids_and_bridges_tool_to_user_turn():
@@ -123,7 +124,7 @@ def test_mistral_normalizes_tool_ids_and_bridges_tool_to_user_turn():
         {"role": "user", "content": "[harness] turn 1"},
     ]
     agent = _dummy_agent("mistral-large-4", "https://api.mistral.ai/v1", items=items)
-    body = providers.Chat().body(agent)
+    body = native_request(providers.CHAT, agent)
     msgs = body["messages"]
     tc_id = msgs[2]["tool_calls"][0]["id"]
     assert len(tc_id) == 9 and tc_id.isalnum()
@@ -143,7 +144,7 @@ def test_anthropic_sendable_drops_unsigned_thinking_and_fixes_system_placement()
         {"role": "user", "content": [{"type": "text", "text": "next"}]},
     ]
     agent = _dummy_agent("claude-opus-5-5", "https://api.anthropic.com", items=items)
-    params = providers.Anthropic().params(agent)
+    params = native_request(providers.ANTHROPIC, agent)
     roles = [m["role"] for m in params["messages"]]
     assert roles == ["user", "user", "user"]
 
@@ -151,7 +152,7 @@ def test_anthropic_sendable_drops_unsigned_thinking_and_fixes_system_placement()
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
 @pytest.mark.parametrize("model", ["gpt-5.6-sol", "gpt-6-astra", "gw-gpt-6-astra"])
 def test_responses_preserves_the_selected_effort(effort, model):
-    body = providers.Responses().body(_dummy_agent(model, effort=effort), False)
+    body = native_request(providers.RESPONSES, _dummy_agent(model, effort=effort), False)
     assert body["reasoning"]["effort"] == effort
 
 
@@ -159,7 +160,7 @@ def test_responses_preserves_the_selected_effort(effort, model):
 @pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2",
                                    "gw-claude-opus-5-5"])
 def test_anthropic_preserves_the_selected_effort(effort, model):
-    params = providers.Anthropic().params(_dummy_agent(model, effort=effort))
+    params = native_request(providers.ANTHROPIC, _dummy_agent(model, effort=effort))
     assert params["output_config"]["effort"] == effort
 
 
@@ -179,7 +180,7 @@ def test_anthropic_preserves_the_selected_effort(effort, model):
     ("https://gateway.invalid/v1", "gemini-3-pro"),
 ])
 def test_chat_preserves_the_selected_effort(effort, host, model):
-    body = providers.Chat().body(_dummy_agent(model, host, effort=effort))
+    body = native_request(providers.CHAT, _dummy_agent(model, host, effort=effort))
     sent = body["reasoning"]["effort"] if "openrouter.ai" in host else body["reasoning_effort"]
     assert sent == effort
 
@@ -187,26 +188,26 @@ def test_chat_preserves_the_selected_effort(effort, host, model):
 def test_chat_request_extra_remains_an_explicit_override():
     agent = _dummy_agent("qwen3.8-max", "https://dashscope.aliyuncs.com/compatible-mode/v1", effort="high")
     agent.cfg["request_extra"] = {"reasoning_effort": "low"}
-    assert providers.Chat().body(agent)["reasoning_effort"] == "low"
+    assert native_request(providers.CHAT, agent)["reasoning_effort"] == "low"
 
 
 @pytest.mark.parametrize("effort", ["none", "off", "low", "high", "max"])
 def test_mistral_hosted_deepseek_uses_the_host_protocol(effort):
     agent = _dummy_agent("deepseek-v4-1-flash-1017", "https://api.mistral.ai/v1", effort=effort)
-    body = providers.Chat().body(agent)
+    body = native_request(providers.CHAT, agent)
     assert "thinking" not in body
     assert body["reasoning_effort"] == ("none" if effort == "off" else effort)
     agent.cfg["request_extra"] = {"reasoning_effort": "high"}
-    assert providers.Chat().body(agent)["reasoning_effort"] == "high"
+    assert native_request(providers.CHAT, agent)["reasoning_effort"] == "high"
 
 
 @pytest.mark.parametrize("effort", ["none", "low", "high"])
 def test_deepseek_native_and_gateway_effort_protocols_are_unchanged(effort):
     model = "deepseek-v4-1-flash-1017"
     for base in ("https://api.deepseek.com/v1", "https://gateway.example/v1"):
-        body = providers.Chat().body(_dummy_agent(model, base, effort=effort))
+        body = native_request(providers.CHAT, _dummy_agent(model, base, effort=effort))
         assert body["thinking"] == {"type": "disabled" if effort == "none" else "enabled"}
         assert body.get("reasoning_effort") == (None if effort == "none" else effort)
-    body = providers.Chat().body(_dummy_agent(model, "https://openrouter.ai/api/v1", effort=effort))
+    body = native_request(providers.CHAT, _dummy_agent(model, "https://openrouter.ai/api/v1", effort=effort))
     assert body["reasoning"] == {"effort": effort}
     assert "thinking" not in body and "reasoning_effort" not in body

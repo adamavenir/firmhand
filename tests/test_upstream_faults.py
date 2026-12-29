@@ -47,7 +47,7 @@ def test_claude_requests_leave_out_what_the_api_rejects(tmp_path, monkeypatch):
         {"role": "user", "content": []},
         {"role": "user", "content": [text("continue")]},
     ]
-    sent = agent.provider.params(agent)["messages"]
+    sent = agent.provider_request("none")[0]["messages"]
     assert [m["role"] for m in sent] == ["user", "assistant", "user", "user", "user", "user", "user"]
     assert sent[3] == {"role": "user", "content": "[harness] turn 1"}     # no assistant follows it any more
     assert sent[5]["content"] == [text("continue")]
@@ -87,7 +87,7 @@ def test_responses_requests_leave_out_reasoning_that_cannot_verify(tmp_path):
                    {"type": "reasoning", "id": "rs1", "summary": [], "encrypted_content": "enc"},
                    {"type": "reasoning", "id": "rs2", "summary": []},
                    {"type": "reasoning", "summary": [], "encrypted_content": ""}]
-    sent = agent.provider.body(agent, False)["input"]
+    sent = agent.provider_request("none")[0]["input"]
     assert [i.get("encrypted_content") for i in sent if i.get("type") == "reasoning"] == ["enc"]
     assert len(agent.items) == 4
 
@@ -125,6 +125,6 @@ def test_chat_requests_leave_out_empty_assistant_messages(tmp_path, monkeypatch)
                    {"role": "assistant", "content": ""},
                    {"role": "assistant", "content": "ok"},
                    {"role": "user", "content": "continue"}]
-    sent = agent.provider.body(agent)["messages"]
+    sent = agent.provider_request("none")[0]["messages"]
     assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
     assert sent[2]["content"] == "ok"

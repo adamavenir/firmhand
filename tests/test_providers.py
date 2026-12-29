@@ -9,6 +9,8 @@ import pytest
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import expected_prompt, load_runtime, make_session, meta, transcript
 from firmhand import session
+from firmhand.host.stream import StreamingClient
+from fakes import native_request
 from firmhand.runtime import providers
 
 
@@ -181,7 +183,7 @@ def test_anthropic_transcript_helpers():
     def agent(model, items=()):
         return type("A", (), {"cfg": {"model": model, "reasoning_effort": "high"}, "prompt": "p", "items": list(items),
                               "tools": []})()
-    haiku = providers.Anthropic().params(agent("claude-haiku-4-5"))
+    haiku = native_request(providers.ANTHROPIC, agent("claude-haiku-4-5"))
     assert "thinking" not in haiku and "output_config" not in haiku and "betas" not in haiku and haiku["max_tokens"] == 64000
     # notes: a system message after a user message, merged into one that ends the list; user text where not taken
     a = agent("claude-opus-5-5", [{"role": "user", "content": "hi"}])
@@ -191,14 +193,14 @@ def test_anthropic_transcript_helpers():
     s5 = agent("claude-sonnet-5", [{"role": "user", "content": "hi"}, {"role": "system", "content": "old"}])
     p.add_note(s5, "three")
     assert s5.items[-1] == {"role": "user", "content": [{"type": "text", "text": "three"}]}
-    assert providers.Anthropic().params(s5)["messages"][1] == {"role": "user", "content": "old"}   # on the wire only
+    assert native_request(providers.ANTHROPIC, s5)["messages"][1] == {"role": "user", "content": "old"}
     # a system message must precede an assistant message or end the list: one followed by a user message goes as user
     o = agent("claude-opus-5-5", [{"role": "user", "content": "hi"}, {"role": "system", "content": "status"},
                                   {"role": "user", "content": "next"}, {"role": "system", "content": "last"}])
-    sent = providers.Anthropic().params(o)["messages"]
+    sent = native_request(providers.ANTHROPIC, o)["messages"]
     assert [m["role"] for m in sent] == ["user", "user", "user", "system"] and o.items[1]["role"] == "system"
     o.items.append({"role": "assistant", "content": [{"type": "text", "text": "ok"}]})
-    assert providers.Anthropic().params(o)["messages"][3]["role"] == "system"
+    assert native_request(providers.ANTHROPIC, o)["messages"][3]["role"] == "system"
     # a tool call left without a result gets an error result right after its assistant message
     calls = [{"role": "user", "content": "go"},
               {"role": "assistant", "content": [tool_use("mlld", 1, source="run cmd { a }")]},
@@ -212,7 +214,12 @@ def test_anthropic_transcript_helpers():
             {"role": "assistant", "content": [thinking("t", "s")]},
             {"role": "user", "content": [{"type": "text", "text": "b"}]},
             {"role": "user", "content": [{"type": "text", "text": "c"}]}]
-    assert providers.Anthropic.cache_points([2, 3, 4], msgs) == [0, 2]
+    client = agent("claude-opus-5-5", msgs)
+    client.request_ends = [2, 3, 4]
+    with StreamingClient.private_planner(SimpleNamespace(withheld=set())) as planner:
+        params = planner.pure("providers/anthropic.mld", "streamRequest", items=msgs,
+                              cfg=dict(client.cfg, provider_history=True, request_ends=client.request_ends))
+    assert params["points"] == [0, 2]
 
 
 def strict_pairing(reply):
@@ -314,7 +321,7 @@ def test_anthropic_joins_only_messages_made_of_tool_results():
              {"role": "user", "content": [text("status")]}]
     before = json.dumps(items)
     agent = SimpleNamespace(items=items, cfg={"model": "claude-opus-5-5", "workdir": "/tmp"}, prompt="p", tools=[])
-    sent = providers.Anthropic().params(agent)["messages"]
+    sent = native_request(providers.ANTHROPIC, agent)["messages"]
     assert [len(m["content"]) for m in sent] == [1, 1, 3, 2, 2, 1]
     assert sent[3]["content"] == [result(1), result(2)] and sent[4] == items[5]
     assert json.dumps(items) == before                          # the transcript is not rewritten
@@ -571,8 +578,6 @@ def test_service_presets_configure_chat_sessions(tmp_path, monkeypatch, capsys):
 
 
 def test_vendor_request_fields_and_thinking_switches():
-    p = providers.Chat()
-
     class Stub:
         prompt = "sys"
         tools = []
@@ -584,41 +589,44 @@ def test_vendor_request_fields_and_thinking_switches():
         def __init__(self, api_base, model, effort="medium"):
             self.cfg = {"api_base": api_base, "model": model, "reasoning_effort": effort, "send_reasoning": "auto"}
 
-    ds = p.body(Stub("https://api.deepseek.com/v1", "deepseek-v4-pro", "medium"))
+    def request(sample):
+        return native_request(providers.CHAT, sample)
+
+    ds = request(Stub("https://api.deepseek.com/v1", "deepseek-v4-pro", "medium"))
     assert ds["thinking"] == {"type": "enabled"} and ds["reasoning_effort"] == "medium"
     assert ds["messages"][2]["reasoning_content"] == ""
 
-    k3 = p.body(Stub("https://api.moonshot.cn/v1", "kimi-k3.1-pro", "max"))
+    k3 = request(Stub("https://api.moonshot.cn/v1", "kimi-k3.1-pro", "max"))
     assert k3["reasoning_effort"] == "max" and "thinking" not in k3 and k3["messages"][2]["reasoning_content"] == ""
-    k27 = p.body(Stub("https://api.moonshot.ai/v1", "kimi-k2.7-code", "none"))
+    k27 = request(Stub("https://api.moonshot.ai/v1", "kimi-k2.7-code", "none"))
     assert k27["thinking"] == {"type": "enabled"}
-    k26 = p.body(Stub("https://api.moonshot.ai/v1", "kimi-k2.6", "none"))
+    k26 = request(Stub("https://api.moonshot.ai/v1", "kimi-k2.6", "none"))
     assert k26["thinking"] == {"type": "disabled"}
 
-    mm3 = p.body(Stub("https://api.minimax.cn/v1", "MiniMax-M3", "high"))
+    mm3 = request(Stub("https://api.minimax.cn/v1", "MiniMax-M3", "high"))
     assert mm3["thinking"] == {"type": "adaptive"}
-    mm3_off = p.body(Stub("https://api.minimax.io/v1", "MiniMax-M3", "none"))
+    mm3_off = request(Stub("https://api.minimax.io/v1", "MiniMax-M3", "none"))
     assert mm3_off["thinking"] == {"type": "disabled"}
-    mm31 = p.body(Stub("https://api.minimax.io/v1", "MiniMax-M3.1-Flash", "none"))
+    mm31 = request(Stub("https://api.minimax.io/v1", "MiniMax-M3.1-Flash", "none"))
     assert "thinking" not in mm31 and "reasoning_effort" not in mm31
 
-    qw = p.body(Stub("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-max", "high"))
+    qw = request(Stub("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3.8-max", "high"))
     assert qw["enable_thinking"] is True and qw["reasoning_effort"] == "high"
-    qw_off = p.body(Stub("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "qwen3.8-max", "none"))
+    qw_off = request(Stub("https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "qwen3.8-max", "none"))
     assert qw_off["enable_thinking"] is False and "reasoning_effort" not in qw_off
 
-    glm53 = p.body(Stub("https://open.bigmodel.cn/api/paas/v4", "glm-5.3", "low"))
+    glm53 = request(Stub("https://open.bigmodel.cn/api/paas/v4", "glm-5.3", "low"))
     assert glm53["thinking"] == {"type": "enabled"} and glm53["reasoning_effort"] == "low"
-    glm5 = p.body(Stub("https://api.z.ai/api/paas/v4", "glm-5", "none"))
+    glm5 = request(Stub("https://api.z.ai/api/paas/v4", "glm-5", "none"))
     assert glm5["thinking"] == {"type": "disabled"}
 
-    gem4 = p.body(Stub("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "xhigh"))
+    gem4 = request(Stub("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon", "xhigh"))
     assert gem4["reasoning_effort"] == "xhigh"
-    gem4c = p.body(Stub("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-carbon", "xhigh"))
+    gem4c = request(Stub("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-carbon", "xhigh"))
     assert gem4c["reasoning_effort"] == "xhigh"
-    mis4 = p.body(Stub("https://api.mistral.ai/v1", "mistral-large-4", "medium"))
+    mis4 = request(Stub("https://api.mistral.ai/v1", "mistral-large-4", "medium"))
     assert mis4["reasoning_effort"] == "medium"
-    groq_oss = p.body(Stub("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "low"))
+    groq_oss = request(Stub("https://api.groq.com/openai/v1", "openai/gpt-oss-120b", "low"))
     assert groq_oss["reasoning_effort"] == "low"
     assert providers.takes_system("claude-fable-5-2") is True
 
@@ -626,7 +634,7 @@ def test_vendor_request_fields_and_thinking_switches():
 def test_glm_5_2_and_later_receive_the_reasoning_effort():
     # Z.ai documents reasoning_effort from GLM-5.2; GLM-5.3 and later always think, GLM-5.2 can still turn it off.
     def body(model, effort, host="https://api.z.ai/api/paas/v4"):
-        return providers.Chat().body(_glm_stub(host, model, effort))
+        return native_request(providers.CHAT, _glm_stub(host, model, effort))
 
     for model in ("glm-5.4", "glm-5.3-flash", "glm-5.3", "glm-6"):
         on = body(model, "high", "https://open.bigmodel.cn/api/paas/v4")
@@ -713,7 +721,7 @@ def test_model_switches_a_live_session_from_gpt_to_claude_and_back(tmp_path, mon
     assert session.load_settings()["model"] == "gpt-6-astra" and "Claude here." in drv.out
 
 
-def test_cancel_cuts_urllib_and_anthropic_during_ttft_before_headers_arrive(tmp_path, monkeypatch):
+def test_cancel_cuts_chat_and_anthropic_before_headers_arrive(tmp_path, monkeypatch):
     """Clicking Stop while a model is still thinking (before HTTP response headers arrive) must abort at once."""
     import http.server
     import threading
@@ -745,7 +753,7 @@ def test_cancel_cuts_urllib_and_anthropic_during_ttft_before_headers_arrive(tmp_
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
 
     try:
-        # 1. urllib (_post / Chat Completions) blocked before response headers arrive
+        # Measure cancellation from Stop, not from interpreter startup.
         arrived.clear()
         chat_dir = tmp_path / "chat"
         chat_dir.mkdir()
@@ -754,19 +762,20 @@ def test_cancel_cuts_urllib_and_anthropic_during_ttft_before_headers_arrive(tmp_
         ag_chat = mod.Agent(h_chat)
         ag_chat.start()
 
+        stopped = []
+
         def cancel_when_arrived(agent):
             assert arrived.wait(5), "request never reached server"
+            stopped.append(time.monotonic())
             agent.cancel()
 
         t = threading.Thread(target=cancel_when_arrived, args=(ag_chat,), daemon=True)
         t.start()
-        t0 = time.monotonic()
         with pytest.raises(mod.Cancelled):
             ag_chat.submit("think for a long time")
-        assert time.monotonic() - t0 < 2.0
+        assert time.monotonic() - stopped.pop() < 2.0
         t.join(2)
 
-        # 2. Anthropic SDK blocked before response headers arrive
         arrived.clear()
         ant_dir = tmp_path / "ant"
         ant_dir.mkdir()
@@ -776,10 +785,9 @@ def test_cancel_cuts_urllib_and_anthropic_during_ttft_before_headers_arrive(tmp_
         ag_ant.start()
         t = threading.Thread(target=cancel_when_arrived, args=(ag_ant,), daemon=True)
         t.start()
-        t0 = time.monotonic()
         with pytest.raises(mod_ant.Cancelled):
             ag_ant.submit("think for a long time")
-        assert time.monotonic() - t0 < 2.0
+        assert time.monotonic() - stopped.pop() < 2.0
         t.join(2)
     finally:
         release.set()
@@ -844,7 +852,6 @@ def test_cancel_cuts_websocket_during_handshake(tmp_path, monkeypatch):
 
 def test_a_tool_result_written_as_content_parts_goes_out_as_a_string():
     # A model may keep a tool result as content parts; a gateway that wants a string refuses it with HTTP 422.
-    chat = providers.Chat()
     parts = [{"type": "input_text", "text": "README.md"}, {"type": "output_text", "text": " done"}]
     items = [
         {"role": "user", "content": [{"type": "input_text", "text": "list files"}]},
@@ -855,14 +862,13 @@ def test_a_tool_result_written_as_content_parts_goes_out_as_a_string():
     ]
     agent = SimpleNamespace(cfg={"api_base": "https://gateway.example/v1", "model": "m", "send_reasoning": "auto"},
                             prompt="sys", items=items, tools=[])
-    sent = [m for m in chat.body(agent)["messages"] if m["role"] == "tool"]
+    sent = [m for m in native_request(providers.CHAT, agent)["messages"] if m["role"] == "tool"]
     assert sent == [{"role": "tool", "tool_call_id": "call_1", "content": "README.md done"}]
     assert items[2]["content"] == parts                      # the transcript is not rewritten
 
 
 def test_a_tool_result_that_is_already_a_string_goes_out_unchanged():
-    chat = providers.Chat()
     items = [{"role": "tool", "tool_call_id": "call_1", "content": "README.md"}]
     agent = SimpleNamespace(cfg={"api_base": "https://gateway.example/v1", "model": "m", "send_reasoning": "auto"},
                             prompt="sys", items=items, tools=[])
-    assert [m for m in chat.body(agent)["messages"] if m["role"] == "tool"] == items
+    assert [m for m in native_request(providers.CHAT, agent)["messages"] if m["role"] == "tool"] == items

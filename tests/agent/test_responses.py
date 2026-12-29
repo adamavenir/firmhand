@@ -31,13 +31,17 @@ def test_native_request_matches_responses_body(launch, tmp_path, provider_call, 
         worker.host.provider.tool_result("call_mlld_1", "hi"),
         {"type": "other", "id": "keep", "extra": None},
     ]
-    reference = BillingReference(tmp_path / "reference")
-    reference.cfg.update(worker.host.cfg)
-    reference.user, reference.prompt = worker.host.user, worker.host.prompt
-    reference.items, reference.meta = worker.host.items, worker.host.meta.copy()
-    expected = reference.provider.body(reference, plan=True)
     cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
-    assert provider_call("body", cfg=cfg, items=worker.transcript()) == expected
+    request = provider_call("body", cfg=cfg, items=worker.transcript())
+    assert request["model"] == run.providers.deployment(worker.host.cfg["model"], options.get("accounts"))
+    assert request["instructions"] == worker.host.prompt
+    assert request["tools"] == run.agent.tool_specs(worker.host.user)
+    assert request["store"] is False and request["stream"] is True and "max_output_tokens" not in request
+    assert request["include"] == ["reasoning.encrypted_content"]
+    assert ("prompt_cache_key" in request) == options.get("prompt_cache_key", True)
+    assert request["input"] == [worker.host.items[0], {"type": "reasoning", "encrypted_content": "enc", "summary": []},
+                                {"type": "message", "role": "assistant", "content": [{"id": "nested", "text": "ok"}]},
+                                {k: v for k, v in worker.host.items[4].items() if k != "id"}, *worker.host.items[5:]]
 
 
 def test_native_settings_separate_options_from_host_controls(launch, tmp_path, provider_call):

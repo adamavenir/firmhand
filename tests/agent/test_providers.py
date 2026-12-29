@@ -358,34 +358,26 @@ def test_chat_rejects_partial_calls_and_refusals(provider_call):
 
 @pytest.mark.parametrize("host, model", [("api.mistral.ai", "mistral-large-4"), ("api.deepseek.com", "deepseek-v4"),
                                          ("openrouter.ai", "anthropic/claude-opus-4-8")])
-def test_chat_wire_parity(provider_call, tmp_path, host, model):
-    reference = run.agent.StreamHost(tmp_path / "reference")
-    reference.cfg.update(provider=run.providers.CHAT, api_base=f"https://{host}/v1", model=model,
-                         reasoning_effort="high", max_output_tokens=123, request_extra={"temperature": 0.25})
-    reference.user, reference.prompt = "example", "Instructions"
-    reference.provider = run.providers.Chat()
-    call = {"id": "short", "type": "function", "function": {"name": "mlld", "arguments": "{}"}}
-    reference.items = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": "", "tool_calls": [call]},
-                       {"role": "tool", "tool_call_id": "short", "content": "OK"}, {"role": "user", "content": "Next"}]
-    expected = reference.provider.body(reference)
-    cfg = {"model": model, "user": reference.user, "prompt": reference.prompt, "effort": "high", "hostname": host,
+def test_chat_wire_format(provider_call, host, model):
+    cfg = {"model": model, "user": "example", "prompt": "Instructions", "effort": "high", "hostname": host,
            "max_output_tokens": 123, "request_extra": {"temperature": 0.25}}
     items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hello"}]},
              {"type": "function_call", "name": "mlld", "call_id": "short", "arguments": "{}"},
              {"type": "function_call_output", "call_id": "short", "output": "OK"},
              {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Next"}]}]
     actual = provider_call("chatBody", module="./providers/chat.mld", cfg=cfg, items=items)
-    assert actual == expected
-
-
-def test_chat_effort_parity(provider_call):
-    for host, slug in [("openrouter.ai", "claude-opus"), ("api.deepseek.com", "deepseek-v4"),
-                       ("api.z.ai", "glm-5.3"), ("api.moonshot.ai", "kimi-k2.7"), ("api.groq.com", "gpt-oss"),
-                       ("generativelanguage.googleapis.com", "gemini-3"), ("api.mistral.ai", "mistral-medium-3"),
-                       ("api.qwencloud.com", "qwen4"), ("api.minimax.io", "minimax-m4"), ("local", "gpt-5")]:
-        for effort in ["off", "high"]:
-            actual = provider_call("effort", module="./providers/chat_options.mld", host=host, slug=slug, effort=effort)
-            assert actual == run.providers._chat_effort(effort, host, slug), (host, slug, effort)
+    assert actual["model"] == model and actual["temperature"] == 0.25 and actual["max_tokens"] == 123
+    assert actual["tools"][0]["function"]["name"] == "mlld"
+    rows = actual["messages"]
+    call = rows[2]["tool_calls"][0]
+    assert call["function"] == {"name": "mlld", "arguments": "{}"}
+    assert rows[3] == {"role": "tool", "tool_call_id": call["id"], "content": "OK"}
+    if host == "api.mistral.ai":
+        assert len(call["id"]) == 9 and rows[4] == {"role": "assistant", "content": "Done."}
+    elif host == "api.deepseek.com":
+        assert rows[2]["reasoning_content"] == ""
+    else:
+        assert rows[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
 
 
 @pytest.mark.parametrize("keep", [True, False])

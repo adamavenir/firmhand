@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from tempfile import TemporaryDirectory
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,6 +22,21 @@ PKG = Path(__file__).resolve().parents[1] / "src" / "firmhand"
 RUNTIME = PKG / "runtime"
 PROMPT = PKG / "prompt.md"
 TEST_PRICING = {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5}
+
+
+def native_request(provider, sample, plan=False):
+    """Run the real no-effects request builder without creating credentials or a provider connection."""
+    from firmhand.host.stream import StreamingClient
+    from firmhand.runtime import providers
+
+    with TemporaryDirectory() as root:
+        client = StreamingClient(Path(root))
+        client.provider = providers.get(provider)
+        client.cfg.update({"api_base": "https://example.invalid", **sample.cfg, "provider": provider})
+        client.meta.update(getattr(sample, "meta", {}))
+        client.prompt, client.items = sample.prompt, sample.items
+        client.request_ends = getattr(sample, "request_ends", [])
+        return client.provider_request("chatgpt" if plan else "none")[0]
 
 
 def load_runtime(session: Path):

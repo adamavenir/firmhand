@@ -38,9 +38,13 @@ def test_responses_request_matches_stateless_replay_without_mutation(tmp_path, p
     client = responses(tmp_path, "https://example.invalid")
     client.cfg.update(prompt_cache_key=not plan, reasoning_effort=None)
     before = copy.deepcopy(client.items)
-    expected = client.provider.body(client, plan)
     request, _ = client.provider_request("chatgpt" if plan else "none")
-    assert request == expected
+    assert request["instructions"] == client.prompt and request["store"] is False
+    assert request["reasoning"] == {"effort": "medium", "summary": "auto"}
+    assert request["service_tier"] == "priority" and request["parallel_tool_calls"] is False
+    assert request.get("max_output_tokens") == (None if plan else 600)
+    assert request.get("prompt_cache_key") == (None if plan else client.meta["session_id"])
+    assert request["input"][1]["vendor"] == {"extension": True}
     assert request["model"] == "gw/test@team-a"
     assert request["stream"] is plan
     assert len(request["input"]) == 4 and not any("id" in it for it in request["input"])
@@ -51,8 +55,7 @@ def test_streaming_http_uses_mlld_for_the_traced_request(tmp_path, monkeypatch):
     srv = FakeResponses([[say("done")]])
     try:
         client = responses(tmp_path, srv.url)
-        expected = client.provider.body(client, False)
-        monkeypatch.setattr(client.provider, "body", lambda *_: pytest.fail("legacy request builder"))
+        expected, _ = client.provider_request("none")
         traced = []
         monkeypatch.setattr(client, "sending", lambda body, key: traced.append((body, key)))
         assert client.run_turn() == ("replied", "done")
@@ -239,7 +242,16 @@ def test_chat_request_preserves_native_parts_and_provider_fields(tmp_path, hostn
                                      {"type": "image_url"}]},
     ]
     before = copy.deepcopy(client.items)
-    assert client.provider_request("none") == (client.provider.body(client), None)
+    body, points = client.provider_request("none")
+    assert points is None and body["temperature"] == 0.2 and body["nested"] == {"empty": []}
+    assert body["model"] == ("gw/gpt-6@team-a" if model == "gw-gpt-6" else model or "")
+    messages = body["messages"]
+    assistant = next(m for m in messages if m.get("tool_calls"))
+    assert ("reasoning" in assistant) is (reasoning != "off")
+    tools = assistant["tool_calls"]
+    assert [tc["extra_content"] for tc in tools] == [tc["extra_content"] for tc in calls]
+    assert [tc["id"] for tc in tools] == [m["tool_call_id"] for m in messages if m["role"] == "tool"]
+    assert messages[-1]["content"][1]["image_url"]["detail"] == "low"
     assert client.items == before
 
 
@@ -272,7 +284,6 @@ def test_chat_rebuilds_in_mlld_after_gateway_rejects_options(tmp_path, monkeypat
                             request_extra={"temperature": 0.25}, max_output_tokens=400)
         client = StreamingClient(root)
         client.start()
-        monkeypatch.setattr(client.provider, "body", lambda *_: pytest.fail("legacy Chat builder"))
         assert client.submit("hello") == ("replied", "done")
         first, retry = srv.requests
         assert first == dict(retry, stream_options={"include_usage": True})
@@ -309,9 +320,12 @@ def test_anthropic_native_history_and_cache_points(tmp_path, model, effort, mark
     if marked:
         client.items[0]["content"][0]["cache_control"] = {"type": "ephemeral"}
     before = copy.deepcopy(client.items)
-    expected = client.provider.params(client)
-    points = client.provider.cache_points(client.request_ends, expected["messages"])
-    assert client.provider_request("none") == (expected, points)
+    body, points = client.provider_request("none")
+    assert points == ([3, 4] if marked else [0, 3, 4])
+    assert body["tool_choice"] == {"type": "auto", "disable_parallel_tool_use": True}
+    assert body["messages"][2]["content"] == [thinking("signed", "opaque")]
+    assert len(body["messages"][4]["content"]) == 2 and body["messages"][5]["role"] == "user"
+    assert body.get("output_config") == ({"effort": effort} if effort == "high" else None)
     assert client.items == before
 
 
@@ -325,10 +339,7 @@ def test_anthropic_traced_breakpoints_match_wire(tmp_path, monkeypatch):
         client.start()
         client.before_submit()
         anthropic_history(client)
-        expected = client.provider.params(client)
-        points = client.provider.cache_points(client.request_ends, expected["messages"])
-        for name in ["params", "cache_points"]:
-            monkeypatch.setattr(client.provider, name, lambda *_: pytest.fail("legacy Anthropic builder"))
+        expected, points = client.provider_request("none")
         traced = []
         monkeypatch.setattr(client, "sending", lambda *args: traced.append(args))
         assert client.run_turn() == ("replied", "done")

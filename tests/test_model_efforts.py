@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+from fakes import native_request
 
 from firmhand import cli, modelmetadata, session, ui
 from firmhand.runtime import auth, providers
@@ -135,7 +136,7 @@ def test_names_said_for_the_levels():
 
 @pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-haiku-5-5"])
 def test_claude_turns_thinking_off_for_none_instead_of_sending_an_effort_it_rejects(model):
-    params = providers.Anthropic().params(_dummy_agent(model, "https://api.anthropic.com", effort="none"))
+    params = native_request(providers.ANTHROPIC, _dummy_agent(model, "https://api.anthropic.com", effort="none"))
     assert params["thinking"] == {"type": "disabled"} and "output_config" not in params
 
 
@@ -155,7 +156,7 @@ def test_mistral_medium_35_cli_accepts_documented_efforts(tmp_path, monkeypatch,
     assert captured[0]["reasoning_effort"] == effort
     assert session.model_efforts(captured[0]) == ["none", "high"]
     agent = _dummy_agent(captured[0]["model"], captured[0]["api_base"], effort=effort)
-    assert providers.Chat().body(agent)["reasoning_effort"] == effort
+    assert native_request(providers.CHAT, agent)["reasoning_effort"] == effort
 
 
 @pytest.mark.parametrize("effort", ["low", "medium", "xhigh", "max"])

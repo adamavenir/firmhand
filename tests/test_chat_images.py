@@ -11,6 +11,7 @@ import pytest
 
 from fake_providers import FakeChat
 from fakes import load_runtime, make_session, meta, transcript, shell_script
+from fakes import native_request
 from firmhand.runtime import providers
 
 
@@ -41,7 +42,7 @@ def parts(items):
 
 def body(items, **config):
     agent = SimpleNamespace(items=items, cfg={"model": "deepseek-v4-pro", **config}, prompt="test", tools=[])
-    return providers.Chat().body(agent)["messages"][1:]
+    return native_request(providers.CHAT, agent)["messages"][1:]
 
 
 def edit_command(additions):
