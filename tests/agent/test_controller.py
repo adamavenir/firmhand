@@ -188,3 +188,62 @@ def test_literal_paste_and_quit_alias(launch):
         keys.send_text("\x15/exit\r")
         assert screen.closed.wait(3)
     assert not server.requests
+
+
+def test_script_selection_uses_only_displayed_ranges(provider_call):
+    def plan(selector, count=4):
+        event = dict(kind="local", command="/tool", count=count, selector=selector, ranges=[[1, 2], [3, 3]])
+        return provider_call("dispatch", module="./app/controller.mld", event=event, facts={})
+
+    assert plan("", 0)["text"] == "No scripts in this conversation yet."
+    assert plan("") == {"action": "inspect", "index": 3}
+    assert plan("0002") == {"action": "inspect", "index": 1}
+    assert plan("1 - 02") == plan("1–2") == {"action": "toggle", "index": 0, "last": 2}
+    for invalid in ("0", "0000000001", "5", "2-", "1-2-3", "?"):
+        assert plan(invalid)["text"] == "Choose /tool 1 through /tool 4 or a group range."
+    for invalid in ("2-2", "1-3", "4-4", "1-0"):
+        assert plan(invalid)["text"] == "Use the ID range shown beside a script group."
+
+
+def test_script_selection_keeps_script_and_output_private(launch, monkeypatch):
+    server, _ = launch
+    with navigation_terminal() as (keys, screen):
+        screen.event("script", dict(id="private-id", title="private-title", source="private-source"))
+        screen.event("outcome", dict(id="private-id", output="private-result", failed=False))
+        calls, opened = [], []
+        request = screen.controller.request
+
+        def observe(method, **kwargs):
+            calls.append(kwargs["args"]["event"])
+            return request(method, **kwargs)
+
+        monkeypatch.setattr(screen.controller, "request", observe)
+        monkeypatch.setattr(screen.editor.viewer, "open", opened.append)
+        keys.send_text("/tool private-argument\r/tool 1\r")
+        wait_until(lambda: opened)
+        assert opened == [screen.tools[0]] and "private" not in str(calls)
+        assert [c["selector"] for c in calls if "selector" in c] == ["?", "1"]
+        assert screen.messages.empty() and not screen.editor.buffer.history.get_strings()
+    assert not server.requests
+
+
+def test_script_range_rechecked_after_planning(launch, monkeypatch):
+    with navigation_terminal() as (_, screen):
+        def complete(key):
+            screen.event("script", dict(id=key, title="test", source="show 1"))
+            screen.event("outcome", dict(id=key, failed=False, output="1"))
+
+        complete("one")
+        complete("two")
+        group = screen.tools[0].group
+        original = screen._plan
+
+        def delayed(*args, **kwargs):
+            plan = original(*args, **kwargs)
+            assert plan == {"action": "toggle", "index": 0, "last": 2}
+            complete("three")
+            return plan
+
+        monkeypatch.setattr(screen, "_plan", delayed)
+        screen._tool_command("1-2")
+        assert len(group.entries) == 3 and not group.manual

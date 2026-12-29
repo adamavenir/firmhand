@@ -1151,25 +1151,34 @@ class Terminal(ui.PasteBuffer):
             self.renderer.reply(clean(text))
 
     def _tool_command(self, target=""):
+        selector = " ".join(target.split())
+        if len(selector) > 21 or not re.fullmatch(r"[0-9 –-]*", selector):
+            selector = "?"
         with self.scrollback.lock:
             count = len(self.tools)
-            if not count:
-                self.flash("No scripts in this conversation yet.")
-                return
-            match = re.fullmatch(r"([0-9]{1,9})(?:\s*[-–]\s*([0-9]{1,9}))?", target or str(count))
-            if not match or not 1 <= int(match[1]) <= count:
-                self.flash(f"Choose /tool 1 through /tool {count} or a group range.")
-                return
-            entry = self.tools[int(match[1]) - 1]
-            if not match[2]:
-                self.editor.viewer.open(entry)
-                return
-            group = entry.group
-            if not group.entries or entry is not group.entries[0] or int(match[2]) != group.entries[-1].number:
-                self.flash("Use the ID range shown beside a script group.")
-                return
-            group.toggle()
-            self.log.show_line(self.scrollback.starts[group.block])
+            ranges = []
+            if "-" in selector or "–" in selector:
+                for entry in self.tools:
+                    rows = entry.group.entries
+                    if rows and rows[0] is entry:
+                        ranges.append([entry.number, rows[-1].number])
+        # Never hold the renderer lock across an RPC. A running group can grow while the request is pending.
+        plan = self._plan("local", command="/tool", count=count, selector=selector, ranges=ranges)
+        with self.scrollback.lock:
+            match plan:
+                case {"action": "hint", "text": str(text)}:
+                    self.flash(clean(text))
+                case {"action": "inspect", "index": int(i)} if 0 <= i < count:
+                    self.editor.viewer.open(self.tools[i])
+                case {"action": "toggle", "index": int(i), "last": int(last)} if 0 <= i < count:
+                    group = self.tools[i].group
+                    if [i + 1, last] in ranges and group.entries[-1].number == last:
+                        group.toggle()
+                        self.log.show_line(self.scrollback.starts[group.block])
+                    else:
+                        self.flash("Use the ID range shown beside a script group.")
+                case _:
+                    self.flash("Could not process local command.")
 
     def _publish_tool(self, entry):
         group = entry.group

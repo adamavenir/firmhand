@@ -15,7 +15,26 @@ exe @copy(words, count) = [
   => { action: "copy", index: @count - @n, code: @code, label: @label }
 ]
 
+>> A running script can be inspected but is not part of the displayed group until its outcome arrives.
+exe @scriptSelection(event) = [
+  let @count = @event.count
+  if !@count [ => @hint("No scripts in this conversation yet.") ]
+  let @target = @event.selector.length ? @event.selector : `${@count}`
+  let @parts = @target.match(/^([0-9]{1,9})(?:\s*[-–]\s*([0-9]{1,9}))?$/)
+  let @first = (@parts[1] ?? "0") - 0
+  if !@parts || @first < 1 || @first > @count [
+    => @hint(`Choose /tool 1 through /tool ${@count} or a group range.`)
+  ]
+  if !@parts[2].length [ => { action: "inspect", index: @first - 1 } ]
+  let @last = @parts[2] - 0
+  if !@event.ranges.some(@item[0] == @first && @item[1] == @last) [
+    => @hint("Use the ID range shown beside a script group.")
+  ]
+  => { action: "toggle", index: @first - 1, last: @last }
+]
+
 exe @localCommand(event, facts) = [
+  if @event.command == "/tool" [ => @scriptSelection(@event) ]
   if @event.command == "/copy" [ => @copy(@event.words, @event.count) ]
   if @event.command == "/export" [
     if !@facts.waiting || @facts.pending [ => @hint("Export between prompts.") ]

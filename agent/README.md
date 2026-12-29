@@ -233,8 +233,9 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 - `app/controller.mld` dispatches terminal events in a separate, credential-free interpreter. `navigation.mld`
   plans session changes. `targets.mld` selects the model, provider and effort menus from displayable catalog data.
   `preferences.mld` plans display and input changes, including toggles and their persistent values.
-  `local.mld` checks informational commands, selects replies by index and gates exports without receiving
-  reply bodies or destination paths. Python renders the picker and applies the returned action. The launcher retains
+  `local.mld` checks informational commands, selects replies and scripts by index, validates displayed group
+  ranges and gates exports without receiving reply bodies, scripts, outputs or destination paths. Python
+  renders the picker and applies the returned action. The launcher retains
   session locks, disk writes, account checks and transfer confirmation. Failed commands never become prompts.
 - `hosted-agent.mld`, `agent.mld` and `workspace.mld` share `loop.mld`, which owns the live conversation and
   decides which calls to dispatch and whether to continue. Only `workspace.mld` registers a native tool with
