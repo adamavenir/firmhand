@@ -602,6 +602,15 @@ saved in history, controls where the next request goes. Changing provider, endpo
 requires `--allow-account-change` for that invocation. Plain file invocation without `direct.sh` does not create a
 Firmhand session.
 
+`launch.mld` selects the provider and credential source. `direct.sh` clears both API key variables before
+running helpers. Only `session-identity.mld` (isolated, no checkpoints, private stdin) and the credentialed
+provider process receive the selected value. The identity planner returns only a tag bound to the tape key;
+`session-request.mld` applies the gateway route and transfer rules before starting the provider.
+
+`session-store.mld` specifies the ordered operations for each callback. The launcher holds the lock and
+performs only those tape and file operations, not a scan for staged files. It checks the working copy before
+recording a replacement and again before publishing it. A failed operation never acknowledges the save.
+
 The prompt names the session's editable `transcript.json`. Edits replace the saved prefix, keeping the current
 tool batch and results. If a provider rejects an edit, the previous context can be restored without repeating
 the tools. An account change never authorizes that hidden fallback.

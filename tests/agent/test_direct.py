@@ -396,6 +396,40 @@ def test_streaming_to_standalone_and_back(standalone, tmp_path):
     assert len({r["prompt_cache_key"] for r in server.requests}) == 1
 
 
+def test_standalone_ignores_unrequested_staging_files(standalone, tmp_path, agent_mlld):
+    _, invoke = standalone
+    wrapper = intercept_records(tmp_path, agent_mlld, '''
+    printf '%s\\n' '|{"kind":"unexpected"}' > "$MLLD_FIRMHAND_TMP/journal"
+    ''')
+    sid = invoke([fakes.say("done")], environment=wrapper)["session"]
+    folder = tmp_path / ".firmhand/sessions" / sid
+    journal = folder / "log/journal.jsonl"
+    assert not journal.exists() or "unexpected" not in journal.read_text()
+    assert fakes.meta(folder)["turn"] == 1
+
+
+def test_standalone_edit_during_tape_write_stops_before_acknowledgement(standalone, tmp_path, agent_mlld):
+    _, invoke = standalone
+    wrapper = intercept_records(tmp_path, agent_mlld, '''
+    printf '%s\\n' '{"items":[]}' > "$MLLD_FIRMHAND_SESSION/transcript.json"
+    ''')
+    invoke(reject="Transcript changed during save", environment=wrapper)
+    folder, = (tmp_path / ".firmhand/sessions").iterdir()
+    assert fakes.transcript(folder) == []
+    assert not (folder / ".state/meta.json").exists()
+
+
+def intercept_records(tmp_path, agent_mlld, action):
+    import shlex
+
+    wrapper = tmp_path / "intercept"
+    wrapper.write_text('''#!/bin/sh
+if [ "$1" = tape ] && [ "$2" = record ]; then
+''' + action + '\nfi\nexec ' + shlex.quote(agent_mlld) + ' "$@"\n')
+    wrapper.chmod(0o700)
+    return {"FIRMHAND_MLLD_BIN": str(wrapper)}
+
+
 def test_standalone_resume_guards(standalone, tmp_path):
     server, invoke = standalone
     sid = invoke([fakes.say("First")])["session"]

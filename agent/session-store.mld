@@ -7,6 +7,7 @@ if @input.cli.imageReply == true [
   let @target = <@receiptPath>
   => { method: "host:result", id: 2, params: { ...@target, value: @frame.text } }
 ]
+const @opened = @input.env.MLLD_FIRMHAND_OPEN == "yes"
 const @event = @frame.event
 if !@event [
   if @frame.error [ bail @frame.error.message ]
@@ -18,7 +19,8 @@ if !@event [
     let @stopped = { ...@current, status: "error", finish_summary: @answer.status }
     output @stopped to `${@tmp}/meta.json`
   ]
-  show "done"
+  let @finish = ["wait", @opened ? "close" : null, @answer.status != "done" ? "meta" : null, "done"]
+  show @finish.filter(@item != null).join(" ")
   => @answer
 ]
 if @event.type != "host:call" [ => "skip" ]
@@ -46,7 +48,7 @@ if @event.function == "read" [
     * => try <@path>
   ]
   let @value = { changed: @change != null, draft: @resume, data: @change.value } | @pretty
-  show "read"
+  show "read reply"
   => { method: "host:result", id: 2, params: { ...@receipt, value: @value } }
 ]
 if @event.function != "save" [ bail "Unexpected standalone session callback" ]
@@ -73,18 +75,32 @@ if @packet.info [
   output @packet.config to `${@tmp}/config.json`
   output @packet.task to `${@tmp}/task.md`
 ]
-if @packet.items != null [
-  let @working = { items: @packet.items }
-  let @text = @working | @pretty
-  output @text to `${@tmp}/transcript.json`
+>> The initial submission, pending batch, completed result and final snapshot each have a different
+>> write set. The working copy is checked before appending to the tape and again before publication.
+const @replace = @packet.items != null
+const @working = { items: @packet.items } | @pretty
+const @digest = @replace ? @hash.sha256(@working) : null
+if @replace [
+  output @working to `${@tmp}/transcript.json`
   let @meta = @packet.meta ?? <@metaPath>
-  let @updated = { ...@meta, transcript_sha: @hash.sha256(@text) }
+  let @updated = { ...@meta, transcript_sha: @digest }
   output @updated to `${@tmp}/meta.json`
 ] else if @packet.meta [
   let @prior = <@metaPath>
   let @pending = { ...@packet.meta, transcript_sha: @prior.transcript_sha }
   output @pending to `${@tmp}/meta.json`
 ]
+const @write = (@packet.records.length ?? 0) > 0
+const @ops = [
+  @replace && @write ? "check" : null,
+  @write && !@opened ? "open" : null,
+  @write ? "record" : null,
+  @packet.journal.length ? "journal" : null,
+  @packet.info ? "session.json config.json task.md" : null,
+  @replace ? `check transcript:${@digest}` : null,
+  @replace || @packet.meta ? "meta" : null,
+  "reply"
+]
 const @ack = { ...@receipt, value: true }
-show "save"
+show @ops.filter(@item != null).join(" ")
 => { method: "host:result", id: 2, params: @ack }

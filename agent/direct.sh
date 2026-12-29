@@ -89,18 +89,18 @@ else
     mkdir "$tmp/context"
     ( . "$agent/discover.sh" )
 fi
-digest() {
-    if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum); else sum=$(shasum -a 256); fi
-    printf '%s\n' "${sum%% *}"
-}
 MLLD_FIRMHAND_ACCOUNT=$(printf '%s\n%s\n%s\n%s.' "$history" "$provider" "$base" "$key" |
     env -i HOME="$HOME" PATH="$PATH" "$bin" --no-checkpoint "$agent/session-identity.mld" 9>&-)
 export MLLD_FIRMHAND_ACCOUNT
 transcript_sha() {
     if [ -L "$dir/transcript.json" ]; then echo 'Refusing linked transcript' >&2; exit 1; fi
-    if [ -f "$dir/transcript.json" ]; then digest < "$dir/transcript.json"; fi
+    [ -f "$dir/transcript.json" ] || return 0
+    # Hash the exact bytes even when the working copy is not valid JSON.
+    if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum < "$dir/transcript.json")
+    else sum=$(shasum -a 256 < "$dir/transcript.json"); fi
+    printf '%s\n' "${sum%% *}"
 }
-MLLD_FIRMHAND_SHA=$(transcript_sha)
+expected=$(transcript_sha)
 request=$(plan)
 # Raw skill excerpts must be gone before the first model-authored script can run.
 if [ "$mode" = new ]; then rm -rf "$tmp/context"; fi
@@ -121,58 +121,53 @@ pid=$!
 unset key
 exec 4>"$tmp/input" 5<"$tmp/output"
 wire "$request" >&4
-opened=no
+# session-store emits a closed vocabulary of operations, followed by the response body. No paths,
+# commands or operation names come from record content or from files found in the staging directory.
+set -f
+export MLLD_FIRMHAND_OPEN=no
 while IFS= read -r frame <&5; do
     case $frame in
         *'"host:call"'*) MLLD_FIRMHAND_CURRENT=$(transcript_sha); export MLLD_FIRMHAND_CURRENT ;;
     esac
     packet=$(printf '%s\n' "$frame" | "$bin" --no-checkpoint "$agent/session-store.mld")
-    case ${packet%%"$newline"*} in
-        skip) continue ;;
-        done)
-            exec 4>&-
-            wait "$pid"
-            if [ "$opened" = yes ]; then tape close >/dev/null; fi
-            if [ -f "$tmp/meta.json" ]; then mv "$tmp/meta.json" "$dir/.state/meta.json"; fi
-            printf '%s\n' "${packet#*"$newline"}"
-            exit 0 ;;
-        read) MLLD_FIRMHAND_SHA=$MLLD_FIRMHAND_CURRENT ;;
-        image)
-            result=$(printf '%s\n' "${packet#*"$newline"}" | \
-                /bin/sh "$agent/image.sh" "$workspace" "$dir" "$tmp" "${TMPDIR:-/tmp}") ||
-                result='could not read image.'
-            reply=$(printf '%s' "$result" | "$bin" --no-checkpoint "$agent/session-store.mld" --image-reply)
-            wire "$reply" >&4
-            unset result reply
-            continue ;;
-        save) ;;
-        *) echo 'Invalid session callback' >&2; exit 1 ;;
-    esac
-    if [ -f "$tmp/transcript.json" ]; then
-        current=$(transcript_sha)
-        if [ "$current" != "$MLLD_FIRMHAND_SHA" ]; then
-            echo 'Transcript changed during save. Resume to load the edit.' >&2
-            exit 1
-        fi
-        MLLD_FIRMHAND_SHA=$(digest < "$tmp/transcript.json")
-    fi
-    if [ -f "$tmp/records" ]; then
-        if [ "$opened" = no ]; then tape open >/dev/null; opened=yes; fi
-        cut -c 2- "$tmp/records" > "$tmp/batch"
-        tape record --batch - < "$tmp/batch" >/dev/null
-        rm "$tmp/records" "$tmp/batch"
-    fi
-    if [ -f "$tmp/journal" ]; then
-        if [ -L "$dir/log" ] || [ -L "$dir/log/journal.jsonl" ]; then echo 'Refusing linked journal' >&2; exit 1; fi
-        mkdir -p "$dir/log"
-        cut -c 2- "$tmp/journal" >> "$dir/log/journal.jsonl"
-        rm "$tmp/journal"
-    fi
-    for file in session.json config.json task.md transcript.json; do
-        if [ -f "$tmp/$file" ]; then mv "$tmp/$file" "$dir/$file"; fi
+    for op in ${packet%%"$newline"*}; do
+        case $op in
+            skip) continue 2 ;;
+            read) expected=$MLLD_FIRMHAND_CURRENT ;;
+            check)
+                current=$(transcript_sha)
+                if [ "$current" != "$expected" ]; then
+                    echo 'Transcript changed during save. Resume to load the edit.' >&2; exit 1
+                fi ;;
+            open) tape open >/dev/null; MLLD_FIRMHAND_OPEN=yes ;;
+            record)
+                cut -c 2- "$tmp/records" > "$tmp/batch"
+                tape record --batch - < "$tmp/batch" >/dev/null
+                rm "$tmp/records" "$tmp/batch" ;;
+            journal)
+                if [ -L "$dir/log" ] || [ -L "$dir/log/journal.jsonl" ]; then
+                    echo 'Refusing linked journal' >&2; exit 1
+                fi
+                mkdir -p "$dir/log"
+                cut -c 2- "$tmp/journal" >> "$dir/log/journal.jsonl"
+                rm "$tmp/journal" ;;
+            session.json|config.json|task.md) mv "$tmp/$op" "$dir/$op" ;;
+            transcript:*) mv "$tmp/transcript.json" "$dir/transcript.json"; expected=${op#*:} ;;
+            meta) mv "$tmp/meta.json" "$dir/.state/meta.json" ;;
+            image)
+                result=$(printf '%s\n' "${packet#*"$newline"}" | \
+                    /bin/sh "$agent/image.sh" "$workspace" "$dir" "$tmp" "${TMPDIR:-/tmp}") ||
+                    result='could not read image.'
+                reply=$(printf '%s' "$result" | "$bin" --no-checkpoint "$agent/session-store.mld" --image-reply)
+                wire "$reply" >&4
+                unset result reply ;;
+            reply) wire "${packet#*"$newline"}" >&4 ;;
+            wait) exec 4>&-; wait "$pid" ;;
+            close) tape close >/dev/null ;;
+            done) printf '%s\n' "${packet#*"$newline"}"; exit 0 ;;
+            *) echo 'Invalid session callback' >&2; exit 1 ;;
+        esac
     done
-    if [ -f "$tmp/meta.json" ]; then mv "$tmp/meta.json" "$dir/.state/meta.json"; fi
-    wire "${packet#*"$newline"}" >&4
 done
 echo 'Standalone workspace launch failed' >&2
 exit 1
