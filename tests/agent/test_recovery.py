@@ -718,3 +718,75 @@ def test_chatgpt_terminal_stream_errors_do_not_probe(launch, monkeypatch, error)
     monkeypatch.setattr(fakes, "send_sse", send)
     assert run.main() == 1
     assert len(server.requests) == store.access_token.call_count == 1
+
+
+@pytest.mark.parametrize("error, expected", [
+    ({"code": "RUNTIME_ERROR", "message": "No space left on device (os error 28)"}, ("RUNTIME_ERROR", "disk full")),
+    ({"code": "RUNTIME_ERROR", "message": "Unexpected checkpoint acknowledgement"}, ("RUNTIME_ERROR", "checkpoint")),
+    ({"code": "RUNTIME_ERROR", "message": "tape:open failed"}, ("RUNTIME_ERROR", "history")),
+    ({"code": "RUNTIME_ERROR", "message": "private text"}, ("RUNTIME_ERROR", None)),
+    ({"code": "RUNTIME_ERROR", "message": {}}, ("RUNTIME_ERROR", None)),
+    ({"code": "DENIED", "message": "broken pipe"}, ("DENIED", None)),
+    ({"code": "untrusted\ntext"}, ("unknown", None)),
+    ({"code": []}, ("unknown", None)),
+    (None, ("unknown", None)),
+])
+def test_execution_failure_uses_only_fixed_vocabulary(error, expected):
+    assert run.execution_failure(error) == expected
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_execution_failure_does_not_replay_workspace(monkeypatch, saved):
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(run, "supports_host_modules", lambda live: True)
+    driver = Mock(cancelled=None, auxiliary=None, next_prompt=None)
+    driver.settings_inputs.return_value = {}
+    driver.host.meta = dict(cost_usd=0, cost_known=True, model_latency_s=0)
+    driver.batch_signals.return_value = nullcontext()
+    driver.history.result.return_value = ({}, {"kind": "result"})
+    live = Mock(cwd=".")
+    request = Mock(id=17)
+    receipt = Mock()
+    receipt.wait.return_value = {}
+    live.request.side_effect = lambda method, **kwargs: request if method == "execute" else receipt
+
+    def wait(timeout, receive, tick):
+        def send(name, value):
+            receive({"type": "host:call", "module": run.HOST_MODULE, "function": name, "requestId": 17,
+                     "callId": "private id", "args": {run.HOST_FUNCTIONS[name][0]: value}})
+
+        batch = {"turn": 1, "calls": ["private call"]}
+        receive({"type": "state:write", "write": {"path": "batch", "value": batch}})
+        send("workspace", {"turn": 1, "number": 0})
+        send("workspace", {"turn": 1, "number": 1, "call_id": "private call", "args": {}, "timeout": 10})
+        if saved:
+            send("save_result", {"turn": 1, "number": 1, "plan": {}})
+        return {"error": {"code": "RUNTIME_ERROR", "message": "permission denied: private detail"}}
+
+    request.wait.side_effect = wait
+    with pytest.raises(run.Stop) as stopped:
+        run.Driver.drive(driver, live, None)
+    event = "save_result" if saved else "workspace"
+    driver.host.journal.assert_called_once_with("mlld_failure", code="RUNTIME_ERROR", hint="permission",
+                                                last_event=event, native=True, result_pending=not saved)
+    assert f"last event: {event}" in str(stopped.value)
+    assert "private" not in str(stopped.value)
+    assert ("tool outcome unknown" in str(stopped.value)) == (not saved)
+    assert [call.args[0] for call in live.request.call_args_list].count("execute") == 1
+    driver.tool.assert_called_once()
+
+
+def test_execution_failure_survives_journal_write_error(monkeypatch):
+    monkeypatch.setattr(run, "supports_host_modules", lambda live: False)
+    driver = Mock(cancelled=None, auxiliary=None)
+    driver.settings_inputs.return_value = {}
+    driver.host.meta = dict(cost_usd=0, cost_known=True, model_latency_s=0)
+    driver.host.journal.side_effect = OSError("private path")
+    live = Mock(cwd=".")
+    live.request.return_value.wait.return_value = {"error": {"code": "RUNTIME_ERROR", "message": "Broken pipe"}}
+    with pytest.raises(run.Stop) as stopped:
+        run.Driver.drive(driver, live, None)
+    expected = "mlld run failed (RUNTIME_ERROR); last event: execute; hint: connection. No automatic replay."
+    assert str(stopped.value) == expected
+    live.request.assert_called_once()

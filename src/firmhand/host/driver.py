@@ -81,6 +81,29 @@ def workspace_call(batch, number, intent):
     return call
 
 
+def execution_failure(error):
+    # The live wire carries arbitrary script and provider text. Only return fixed diagnostic hints,
+    # never use them for retry decisions: even a timeout can follow a completed side effect.
+    if not isinstance(error, dict):
+        return "unknown", None
+    code = error.get("code")
+    if code not in ("RUNTIME_ERROR", "ABORTED", "TIMEOUT", "DENIED", "GUARD_ASK_UNHANDLED", "INVALID_REQUEST"):
+        return "unknown", None
+    message = error.get("message")
+    if code == "RUNTIME_ERROR" and isinstance(message, str):
+        text = message[:4096].lower()
+        for hint, indicators in (
+            ("disk full", ("no space left on device", "os error 28)")),
+            ("permission", ("operation not permitted", "permission denied", "read-only file system")),
+            ("checkpoint", ("checkpoint facts", "checkpoint acknowledgement", "stream acknowledgement")),
+            ("history", ("tape:open", "tape:append", "invalid recovered transcript boundary")),
+            ("connection", ("connection reset", "broken pipe", "connection refused")),
+        ):
+            if any(indicator in text for indicator in indicators):
+                return code, hint
+    return code, None
+
+
 def supports_host_modules(live):
     # Negotiate on an empty script. Never replay a conversation after a failed execute.
     frame = live.request("process", script="", tape=False, hostModules={}).wait(10)
@@ -628,6 +651,7 @@ class Driver:
                 raise Stop("Timed out waiting for the model.")
 
         pending = active = legacy = awaiting_result = None
+        last_event = "execute"
         next_slot = 0
         closing = False
         stack = contextlib.ExitStack()
@@ -653,7 +677,9 @@ class Driver:
             return {"turn": batch["turn"]}
 
         def service(name, argument):
-            nonlocal next_slot, awaiting_result, closing
+            nonlocal next_slot, awaiting_result, closing, last_event
+            # Both callback protocols validate the service name against the same fixed vocabulary.
+            last_event = name
             if name == "commit":
                 return commit(argument)
             if closing:
@@ -693,7 +719,7 @@ class Driver:
             return result
 
         def receive(frame):
-            nonlocal pending, active, next_slot, legacy
+            nonlocal pending, active, next_slot, legacy, last_event
             waiting = pending is not None or legacy is not None
             if frame["type"] == "host:call":
                 if not native or waiting:
@@ -723,6 +749,7 @@ class Driver:
                     legacy = None
                 else:
                     ack, reply = self.prompt_reply(ask, pending)
+                    last_event = "followup"
                     pending = None
                     if ack is not None:
                         update(ack)
@@ -747,11 +774,13 @@ class Driver:
                         or type(value["chars"]) is not int or value["chars"] < 0):
                     raise Stop("Unexpected response progress from agent.mld")
                 resume_wait()
+                last_event = value["phase"]
                 self.host.observe("response_progress", **value)
                 return
             if path == "retry" and active is None:
                 resume_wait()
                 # Persist the fixed planner message, never the response body or request content.
+                last_event = "retry"
                 self.host.journal("provider_retry", http=value.get("status"), reason=value["reason"],
                                   layer=value["layer"], attempt=value["attempt"], max_retries=value["max_retries"],
                                   wait_s=value["wait_s"])
@@ -765,6 +794,7 @@ class Driver:
             active = value
             next_slot = 0
             self.begin(active)
+            last_event = "batch"
             resume_wait()
 
         prompts = {"asks": "host", "askTimeoutMs": 86_400_000}
@@ -788,8 +818,15 @@ class Driver:
         with stack:
             frame = req.wait(float("inf"), receive, check_timeout)
         if "error" in frame:
-            # Never echo a raw provider error or a full interpreter frame.
-            raise Stop(f"mlld run failed ({frame['error'].get('code', 'unknown')})")
+            code, hint = execution_failure(frame["error"])
+            outstanding = awaiting_result is not None
+            with contextlib.suppress(OSError):  # A full disk can also block the journal.
+                self.host.journal("mlld_failure", code=code, hint=hint, last_event=last_event,
+                                  native=native, result_pending=outstanding)
+            detail = f"; hint: {hint}" if hint else ""
+            if outstanding:
+                detail += "; tool outcome unknown"
+            raise Stop(f"mlld run failed ({code}); last event: {last_event}{detail}. No automatic replay.")
         if active is not None or legacy is not None or pending is not None:
             raise Stop("Incomplete turn exchange from agent.mld")
         return json.loads(frame["result"]["output"])
