@@ -40,6 +40,13 @@ def clean(value):
     return "".join(c for c in ui.clean(value) if not 128 <= ord(c) <= 159)
 
 
+def decimal_token(text):
+    # mlld arithmetic takes ASCII digits. Preserve leading zeros and the original display text.
+    if text and not text.isascii() and text.isdecimal():
+        return "".join(str(unicodedata.decimal(c)) for c in text)
+    return text
+
+
 class LinePreview:
     """Keep stdout checkpoint-only and leave the current input line free for steering."""
 
@@ -424,11 +431,7 @@ class Composer(tui.InputArea):
             host.start_shell(text)
         elif command in self.navigation:
             raw = " ".join(text.split()[1:]) or None
-            # Normalize decimal tokens for mlld arithmetic without changing the user's display text.
-            argument = raw
-            if raw and not raw.isascii() and raw.isdecimal():
-                argument = "".join(str(unicodedata.decimal(c)) for c in raw)
-            host._dispatch("navigation", command=command, argument=argument,
+            host._dispatch("navigation", command=command, argument=decimal_token(raw),
                            display=clean(raw).strip() if raw else None)
         elif command == "/quit":
             self.app.exit()
@@ -833,9 +836,24 @@ class Terminal(ui.PasteBuffer):
     def _local(self, command, arg):
         self.viewing = False
         self.log.bottom()
-        if arg and command not in ("/copy", "/export"):
-            self.renderer.notice(f"Use {command} without arguments.")
-        elif command == "/help":
+        words = [decimal_token(part) for part in arg.split()] if command == "/copy" else []
+        plan = self._plan("local", command=command, hasArgument=bool(arg), words=words, count=len(self.replies))
+        match plan:
+            case {"action": "hint", "text": str(text)}:
+                self.renderer.notice(clean(text))
+            case {"action": "copy", "index": int(index), "code": bool(code), "label": str(label)} if command == "/copy":
+                self._copy(self.replies[index], code, label)
+            case {"action": "export"} if command == "/export":
+                self.waiting = False
+                self.loading = True
+                self.messages.put((command, arg))
+            case {"action": "display"}:
+                self._display(command)
+            case _:
+                self.renderer.notice("Could not process local command.", "warn")
+
+    def _display(self, command):
+        if command == "/help":
             start = self.log.mark()
             self.renderer.info(ui.Deferred(lambda: ui.command_help(self.console.width, Composer.groups,
                                                                     Composer.shortcuts)))
@@ -858,16 +876,6 @@ class Terminal(ui.PasteBuffer):
             self.renderer.info(Text(ui.usage_text(self.stats)))
             if self.provider == "ChatGPT":
                 self.renderer.notice("ChatGPT plan usage: " + auth.USAGE_URL)
-        elif command == "/copy":
-            self._copy(arg)
-        elif not self.waiting or not self.messages.empty():
-            self.renderer.notice("Export between prompts.")
-        elif not self.directory:
-            self.renderer.notice("Send a message before exporting this chat.")
-        else:
-            self.waiting = False
-            self.loading = True
-            self.messages.put(("/export", arg))
 
     def _status(self):
         m = self.stats
@@ -891,24 +899,9 @@ class Terminal(ui.PasteBuffer):
         grid.add_row("Session", Text(clean(ui.short_path(self.directory)) if self.directory else "not started"))
         self.renderer.info(grid)
 
-    def _copy(self, arg):
-        parts = arg.split()
-        code = parts[:1] == ["code"]
-        if code:
-            parts.pop(0)
-        if len(parts) > 1 or (parts and (not parts[0].isdecimal() or len(parts[0]) > 9)):
-            self.renderer.notice("Use /copy, /copy N or /copy code [N].")
-            return
-        n = int(parts[0]) if parts else 1
-        if not self.replies:
-            self.renderer.notice("No reply to copy yet.")
-            return
-        if not 1 <= n <= len(self.replies):
-            self.renderer.notice(f"Choose /copy 1 through /copy {len(self.replies)}.")
-            return
-        text = self.replies[-n]
+    def _copy(self, text, code, label):
         if not code:
-            self._clipboard(text, "last reply" if n == 1 else f"reply {n} from the end")
+            self._clipboard(text, label)
             return
         blocks = ui.code_blocks(text)
         if not blocks:
@@ -1007,17 +1000,20 @@ class Terminal(ui.PasteBuffer):
         return tui.picker_body("Workspace sessions", rows, list(range(len(rows))), self.selected, size.columns,
                                height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
 
-    def _dispatch(self, kind, **event):
-        self.viewing = False
+    def _plan(self, kind, **event):
         facts = dict(waiting=self.waiting, pending=not self.messages.empty(), session=self.session_id, turn=self.turn)
         # The editor thread doesn't inherit the launcher's pinned project ContextVar.
         module = self.controller.directory / "app/controller.mld"
         try:
             result = self.controller.request("call", module=str(module), function="dispatch", noEffects=True,
                                              args=dict(event=dict(kind=kind, **event), facts=facts), timeout_s=2)
-            plan = result.get("value") if isinstance(result, dict) else None
+            return result.get("value") if isinstance(result, dict) else None
         except (HistoryError, OSError):
-            plan = None
+            return None
+
+    def _dispatch(self, kind, **event):
+        self.viewing = False
+        plan = self._plan(kind, **event)
         match plan:
             case {"action": "notice", "text": str(text)}:
                 self.console.print(clean(text), style="dim")

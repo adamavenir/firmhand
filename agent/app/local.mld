@@ -1,0 +1,29 @@
+>> The terminal keeps reply bodies, code blocks and destination paths private.
+exe @hint(text) = { action: "hint", text: @text }
+
+exe @copy(words, count) = [
+  let @code = @words[0] == "code"
+  let @rest = @code ? @words.slice(1) : @words
+  let @digits = @rest[0] ?? "1"
+  if @rest.length > 1 || @digits.match(/^[0-9]{1,9}$/) == null [
+    => @hint("Use /copy, /copy N or /copy code [N].")
+  ]
+  if !@count [ => @hint("No reply to copy yet.") ]
+  let @n = @digits - 0
+  if @n < 1 || @n > @count [ => @hint(`Choose /copy 1 through /copy ${@count}.`) ]
+  let @label = @n == 1 ? "last reply" : `reply ${@n} from the end`
+  => { action: "copy", index: @count - @n, code: @code, label: @label }
+]
+
+exe @localCommand(event, facts) = [
+  if @event.command == "/copy" [ => @copy(@event.words, @event.count) ]
+  if @event.command == "/export" [
+    if !@facts.waiting || @facts.pending [ => @hint("Export between prompts.") ]
+    if !@facts.session [ => @hint("Send a message before exporting this chat.") ]
+    => { action: "export" }
+  ]
+  if @event.hasArgument [ => @hint(`Use ${@event.command} without arguments.`) ]
+  => { action: "display" }
+]
+
+export { @localCommand }

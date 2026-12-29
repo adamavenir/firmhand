@@ -1,10 +1,12 @@
 import { @navigate } from "./navigation.mld"
 import { @preference } from "./preferences.mld"
+import { @localCommand } from "./local.mld"
 import { @choose } from "./targets.mld"
 
 exe @dispatch(event, facts) = match @event.kind [
   "navigation" => @navigate(@event, @facts)
   "preference" => @preference(@event)
+  "local" => @localCommand(@event, @facts)
   "target" => @choose(@event, @facts)
   * => bail "Unknown application event"
 ]
