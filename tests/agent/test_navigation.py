@@ -1,12 +1,11 @@
 import json
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 
 import fakes
 from repl_driver import wait_until
 from firmhand.host import driver as run
-from .support import history_events, terminal_client
+from .support import history_events, navigation_terminal, terminal_client
 
 
 def test_navigation_plans(provider_call):
@@ -37,18 +36,6 @@ def test_navigation_plans(provider_call):
             assert plan(command=command) == {"action": "notice", "text": "Switch sessions between prompts."}
 
 
-@contextmanager
-def navigation_terminal():
-    from prompt_toolkit.application import create_app_session
-    from prompt_toolkit.input import create_pipe_input
-    from prompt_toolkit.output import DummyOutput
-    from firmhand.host.terminal import Terminal
-
-    with (run.pinned_project(run.AGENT_DIR), create_pipe_input() as keys,
-          create_app_session(input=keys, output=DummyOutput()), Terminal(list) as screen):
-        yield keys, screen
-
-
 def test_navigation_uses_pinned_controller_on_editor_thread(launch, tmp_path):
     server, _ = launch
     with navigation_terminal() as (keys, screen):
@@ -69,7 +56,7 @@ def test_navigation_failure_never_becomes_a_prompt(launch):
     with navigation_terminal() as (keys, screen):
         keys.send_text("/clear\rStill here.\r")
         wait_until(lambda: not screen.messages.empty(), timeout=3)
-        assert any("Could not process session command" in screen.log.plain(i) for i in range(len(screen.log.lines)))
+        assert any("Could not process local command" in screen.log.plain(i) for i in range(len(screen.log.lines)))
         assert not screen.switch and not screen.loading and screen.queued == ["Still here."]
     assert not server.requests
 

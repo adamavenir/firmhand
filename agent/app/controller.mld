@@ -1,0 +1,10 @@
+import { @navigate } from "./navigation.mld"
+import { @choose } from "./targets.mld"
+
+exe @dispatch(event, facts) = match @event.kind [
+  "navigation" => @navigate(@event, @facts)
+  "target" => @choose(@event, @facts)
+  * => bail "Unknown application event"
+]
+
+export { @dispatch }

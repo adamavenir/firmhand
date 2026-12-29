@@ -428,7 +428,8 @@ class Composer(tui.InputArea):
             argument = raw
             if raw and not raw.isascii() and raw.isdecimal():
                 argument = "".join(str(unicodedata.decimal(c)) for c in raw)
-            host._navigate(command=command, argument=argument, display=clean(raw).strip() if raw else None)
+            host._dispatch("navigation", command=command, argument=argument,
+                           display=clean(raw).strip() if raw else None)
         elif command == "/quit":
             self.app.exit()
             if host.busy:
@@ -469,6 +470,9 @@ class Composer(tui.InputArea):
 
         filtering = Condition(lambda: host.picker_kind == "/model")
 
+        # Literal search bindings take precedence over Keys.Any, even in the picker.
+        @keys.add("n", filter=filtering)
+        @keys.add("N", filter=filtering)
         @keys.add(Keys.Any, filter=filtering)
         def filter_model(event):
             if event.data.isprintable() and not event.data.isspace():
@@ -491,7 +495,7 @@ class Composer(tui.InputArea):
                 return
             target = host.picker[host.selected]["id"]
             host.picker = []
-            host._navigate(selected=target)
+            host._dispatch("navigation", selected=target)
 
         # Let the shared Vim bindings leave insert mode before Esc can clear a draft or stop a script.
         vi_insert = Condition(lambda: self.vim and self.app.vi_state.input_mode == InputMode.INSERT)
@@ -960,48 +964,21 @@ class Terminal(ui.PasteBuffer):
         return "Saved " + ui.short_path(target)
 
     def _choose(self, command, *args):
-        self.viewing = False
-        if not self.waiting or not self.messages.empty():
-            self.console.print("Switch models between prompts.", style="dim")
-            return
-        if args:
-            self.waiting = False
-            self.loading = True
-            self.messages.put((command, *args))
-            return
-        cfg = self.cfg
-        if command == "/effort":
-            current = cfg.get("reasoning_effort")
-            offered = session.model_efforts(cfg)
-            if not offered:
-                self.console.print("This model does not support reasoning effort.", style="dim")
-                return
-            choices = [(name, ui.effort_label(name, offered)) for name in offered]
-            title = "Reasoning effort"
-        elif command == "/provider":
-            current = cfg["provider"]
-            choices = [(name, name) for name in providers.PROVIDERS]
-            title = "Provider"
-        else:
-            current = cfg["model"]
-            names = connections.saved_models(cfg)
-            if not names:
-                cache = session.models_cache().get("models") or {}
-                names = [k for k, v in cache.items() if isinstance(v, dict) and v.get("visibility", "list") == "list"]
-                if not cfg.get("gateway") and current.startswith(("gpt-", "claude-")):
-                    prefix = current.split("-")[0] + "-"
-                    names = [m for m in [*names, *session.CONTEXT_WINDOWS] if m.startswith(prefix)]
-            choices = [(name, clean(name)) for name in dict.fromkeys([current, *(cfg.get("model_options") or {}),
-                                                                      *names])]
-            title = "Model · type to filter or enter an unlisted model"
-        self.selected = next((i for i, (v, _) in enumerate(choices) if v == current), 0)
-        self.picker_title = title
-        self.picker_kind = command
-        self.picker = [(v, name, "current" if v == current else "") for v, name in choices]
-
-        if command == "/model":
-            self.query = ""
-            self.all_models = self.picker
+        # Only send displayable catalog data. Connection settings and credentials stay with the launcher.
+        menu = {}
+        if not args:
+            cfg = self.cfg
+            if command == "/effort":
+                menu = dict(current=cfg.get("reasoning_effort"), values=session.model_efforts(cfg) or [])
+            elif command == "/provider":
+                menu = dict(current=cfg["provider"], values=list(providers.PROVIDERS))
+            else:
+                saved = connections.saved_models(cfg) or []
+                cache = {} if saved else (session.models_cache().get("models") or {})
+                cached = [k for k, v in cache.items() if isinstance(v, dict) and v.get("visibility", "list") == "list"]
+                menu = dict(current=cfg["model"], options=list(cfg.get("model_options") or {}), saved=saved,
+                            cached=cached, builtins=list(session.CONTEXT_WINDOWS), gateway=bool(cfg.get("gateway")))
+        self._dispatch("target", command=command, args=args, menu=menu)
 
     def _filter_models(self, query):
         self.query = query
@@ -1054,20 +1031,32 @@ class Terminal(ui.PasteBuffer):
         return tui.picker_body("Workspace sessions", rows, list(range(len(rows))), self.selected, size.columns,
                                height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
 
-    def _navigate(self, **event):
+    def _dispatch(self, kind, **event):
         self.viewing = False
         facts = dict(waiting=self.waiting, pending=not self.messages.empty(), session=self.session_id, turn=self.turn)
         # The editor thread doesn't inherit the launcher's pinned project ContextVar.
-        module = self.controller.directory / "app/navigation.mld"
+        module = self.controller.directory / "app/controller.mld"
         try:
-            result = self.controller.request("call", module=str(module), function="navigate", noEffects=True,
-                                             args=dict(event=event, facts=facts), timeout_s=2)
+            result = self.controller.request("call", module=str(module), function="dispatch", noEffects=True,
+                                             args=dict(event=dict(kind=kind, **event), facts=facts), timeout_s=2)
             plan = result.get("value") if isinstance(result, dict) else None
         except (HistoryError, OSError):
             plan = None
         match plan:
             case {"action": "notice", "text": str(text)}:
                 self.console.print(clean(text), style="dim")
+            case {"action": "pick", "title": str(title), "rows": list(rows), "selected": at} if 0 <= at < len(rows):
+                self.picker_kind = event["command"]
+                self.picker_title = clean(title)
+                self.selected = at
+                self.picker = [(r["value"], clean(r["label"]), clean(r["detail"])) for r in rows]
+                if self.picker_kind == "/model":
+                    self.query = ""
+                    self.all_models = self.picker
+            case {"action": "select"} if kind == "target":
+                self.waiting = False
+                self.loading = True
+                self.messages.put((event["command"], *event["args"]))
             case {"action": "stay"}:
                 return
             case {"action": "browse"} | {"action": "rename", "title": str()}:
@@ -1081,7 +1070,7 @@ class Terminal(ui.PasteBuffer):
             case {"action": "resume", "id": str(target)} if target == event.get("selected"):
                 self.switch = ("resume", target)
             case _:
-                self.renderer.notice("Could not process session command.", "warn")
+                self.renderer.notice("Could not process local command.", "warn")
         if self.switch:
             self.messages.put(None)
 

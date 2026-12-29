@@ -1,0 +1,33 @@
+import { @picker } from "./picker.mld"
+
+exe @models(menu) = [
+  if @menu.saved.length [ => @menu.saved ]
+  let @model = @menu.current
+  if @menu.gateway || (!@model.startsWith("gpt-") && !@model.startsWith("claude-")) [ => @menu.cached ]
+  let @prefix = @model.startsWith("gpt-") ? "gpt-" : "claude-"
+  let @known = [...@menu.cached, ...@menu.builtins]
+  => @known.filter(@item.startsWith(@prefix))
+]
+
+>> A selection requests a connection change, never permission to transfer context.
+exe @choose(event, facts) = [
+  if !@facts.waiting || @facts.pending [ => { action: "notice", text: "Switch models between prompts." } ]
+  if @event.args.length [
+    if @event.args.length != 1 && !(@event.command == "/provider" && @event.args.length == 2) [
+      => { action: "notice", text: "Use /model ID, /provider NAME [MODEL] or /effort LEVEL." }
+    ]
+    => { action: "select" }
+  ]
+  let @menu = @event.menu
+  if @event.command == "/provider" [ => @picker("Provider", @menu.values, @menu.current) ]
+  if @event.command == "/effort" [
+    if !@menu.values.length [ => { action: "notice", text: "This model does not support reasoning effort." } ]
+    let @labels = @menu.values == ["none", "high"] ? { none: "off", high: "on" } : { none: "off" }
+    => @picker("Reasoning effort", @menu.values, @menu.current, @labels)
+  ]
+  let @names = @models(@menu)
+  let @choices = [@menu.current, ...@menu.options, ...@names]
+  => @picker("Model · type to filter or enter an unlisted model", @choices.unique(), @menu.current)
+]
+
+export { @choose }

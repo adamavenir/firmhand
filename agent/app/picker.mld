@@ -1,0 +1,12 @@
+exe @picker(title, values, current, labels = {}, hints = {}) = [
+  let @at = @values.indexOf(@current)
+  let @rows = for @value in @values [
+    let @marked = @value == @current ? "current" : ""
+    let @parts = [@marked, @hints[@value]]
+    let @detail = @parts.filter(@item).join(" · ")
+    => { value: @value, label: @labels[@value] ?? @value, detail: @detail }
+  ]
+  => { action: "pick", title: @title, rows: @rows, selected: @at < 0 ? 0 : @at }
+]
+
+export { @picker }

@@ -12,6 +12,18 @@ import pytest
 from firmhand.host import driver as run
 
 
+@contextlib.contextmanager
+def navigation_terminal():
+    from prompt_toolkit.application import create_app_session
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from firmhand.host.terminal import Terminal
+
+    with (run.pinned_project(run.AGENT_DIR), create_pipe_input() as keys,
+          create_app_session(input=keys, output=DummyOutput()), Terminal(list) as screen):
+        yield keys, screen
+
+
 def configure_api(tmp_path, monkeypatch, provider, url, **options):
     home = tmp_path / ".firmhand"
     home.mkdir(exist_ok=True)
