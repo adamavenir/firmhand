@@ -240,18 +240,3 @@ def test_an_unreadable_response_is_retried_once_then_reported(tmp_path):
         server.server_close()
     assert len(hits) == 2
     assert meta(h)["status"] == "error" and "before the reply was finished" in meta(h)["finish_summary"]
-
-
-def test_an_https_request_reaches_the_network_on_every_python():
-    # Every request to a real service is HTTPS. A closed local port must give a connection error, not a failure of
-    # the handler itself (Python 3.12 removed what it once passed on: every HTTPS call failed there).
-    import socket
-    import urllib.error
-    from firmhand.runtime import providers
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    opener = providers._abortable_opener(providers._SocketTracker(None))
-    with pytest.raises(urllib.error.URLError) as failed:
-        opener.open(f"https://127.0.0.1:{port}/v1/responses", timeout=5)
-    assert isinstance(failed.value.reason, ConnectionRefusedError)

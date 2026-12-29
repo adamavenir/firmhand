@@ -90,8 +90,6 @@ def test_native_http_never_round_trips_through_python_wire_adapters(tmp_path, mo
 
         monkeypatch.setattr(History, "pure", no_digest_rpc)
         monkeypatch.setattr(client, "provider_request", legacy)
-        monkeypatch.setattr(providers, "_post", legacy)
-        monkeypatch.setattr(providers.Chat, "from_json", legacy)
         monkeypatch.setattr(providers.Anthropic, "_sdk_stream", legacy)
         monkeypatch.setattr(providers.Anthropic, "usage", legacy)
         traced = []

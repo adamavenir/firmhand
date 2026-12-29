@@ -1054,7 +1054,8 @@ class StreamTurn(WorkspaceTools):
         exchange = Exchange(self.planner.live, HOSTED, callbacks,
                             lambda *_: host._check_cancel(), HistoryError)
         host.ws_reader = self.read_ws
-        host.native_http = self.native_http if cfg.get("auth") != "google" else None
+        vertex_sdk = host.provider.name == providers.ANTHROPIC and cfg.get("auth") == "google"
+        host.native_http = None if vertex_sdk else self.native_http
         try:
             frame = exchange.execute(payload)
         except (agent.Cancelled, KeyboardInterrupt):

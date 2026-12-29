@@ -24,7 +24,6 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
-import http.client
 import json
 import math
 import os
@@ -32,9 +31,7 @@ import re
 import socket
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -129,21 +126,6 @@ def read_stream(lines: Any, listener: Callable[[str, dict[str, Any]], Any] | Non
         elif kind == "error":
             raise StreamFailure(d.get("code") or (d.get("error") or {}).get("code"), data)
     raise StreamInterrupted("the stream ended before response.completed")
-
-
-def check_json_reply(data: Any, complete: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
-    """A non-streamed reply that came with HTTP 200. Some services (gateways, compatible APIs) report failures in a
-    200 body, or a connection cut short leaves a body that parses but is not a finished response: an "error" body is
-    a StreamFailure, anything *complete* does not accept a StreamInterrupted, so the call is retried rather than a
-    partial reply kept in the transcript."""
-    if not isinstance(data, dict):
-        raise StreamInterrupted(f"the API returned {type(data).__name__} instead of a response object")
-    if data.get("error"):
-        err = data["error"] if isinstance(data["error"], dict) else {"message": str(data["error"])}
-        raise StreamFailure(err.get("code") or err.get("type"), json.dumps({"error": err}))
-    if not complete(data):
-        raise StreamInterrupted("the API returned an unfinished response: " + json.dumps(data)[:500])
-    return data
 
 
 class HTTPStatusError(Exception):
@@ -329,12 +311,9 @@ class Responses:
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         cfg = agent.cfg
-        native = getattr(agent, "native_http", None)
-        steer = self.steerable(agent)
-        if native and not steer:
-            return native(token, kind)
-        build = getattr(agent, "provider_request", None)
-        body = build(kind)[0] if build else self.body(agent, kind == "chatgpt")
+        if not self.steerable(agent):
+            return agent.native_http(token, kind)
+        body, _ = agent.provider_request(kind)
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -344,28 +323,20 @@ class Responses:
             headers["session_id"] = str(uuid.UUID(agent.meta["session_id"]))
         url = str(cfg["api_base"]).rstrip("/") + "/responses"
         agent.sending(body, "input")
-        if steer:
-            ws = _wsclient()
-            try:
-                return self.send_ws(agent, url, headers, body)
-            except ws.HandshakeError as exc:
-                if exc.status in (401, 429) or exc.status >= 500:
-                    raise HTTPStatusError(exc.status, exc.body, _retry_after(exc.headers)) from None
-                agent.fallback_http(f"WebSocket mode refused (HTTP {exc.status}).")
-            except (ws.Closed, OSError, TimeoutError) as exc:
-                agent._check_cancel()
-                # Corporate proxies or firewalls often block WebSocket upgrades or direct TCP; fall back to HTTP SSE.
-                agent.fallback_http(f"WebSocket connection failed ({exc}).")
+        ws = _wsclient()
+        try:
+            return agent.ws_reader(self.ws_responses(agent, url, headers, body))
+        except ws.HandshakeError as exc:
+            if exc.status in (401, 429) or exc.status >= 500:
+                raise HTTPStatusError(exc.status, exc.body, _retry_after(exc.headers)) from None
+            agent.fallback_http(f"WebSocket mode refused (HTTP {exc.status}).")
+        except (ws.Closed, OSError, TimeoutError) as exc:
+            agent._check_cancel()
+            # Corporate proxies or firewalls often block WebSocket upgrades or direct TCP; fall back to HTTP SSE.
+            agent.fallback_http(f"WebSocket connection failed ({exc}).")
         agent._last_transport = "http"
         agent._response_started = False
-        if native:
-            return native(token, kind, traced=body)
-        out = _post(agent, url, headers, body, lambda resp: read_stream(resp, agent._on_stream))
-        # read_stream returns only a completed or incomplete response; a service that ignored "stream" (or a JSON
-        # route) answers with one object, which must be one too.
-        return check_json_reply(out, lambda d: d.get("status") in ("completed", "incomplete")
-                                and isinstance(d.get("output", []), list))
-
+        return agent.native_http(token, kind, traced=body)
 
     def steerable(self, agent: Any) -> bool:
         """Whether this call goes over the WebSocket mode, where a message typed while the model works steers the
@@ -381,24 +352,6 @@ class Responses:
         host = urllib.parse.urlparse(str(cfg.get("api_base") or "")).hostname
         slug = str(cfg.get("model") or "").split("/")[-1].lower()
         return host == "api.openai.com" and bool(re.match(r"gpt-(?:[6-9]|\d{2,})(?:[.\-]|$)", slug))
-
-    def send_ws(self, agent: Any, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
-        chain = self.ws_responses(agent, url, headers, body)
-        reader = getattr(agent, "ws_reader", None)
-        if reader is not None:
-            return reader(chain)
-
-        # The legacy runner expects a single combined reply.
-        output: list[dict[str, Any]] = []
-        consumed: list[str] = []
-        for final, accepted in chain:
-            output.extend(final.get("output") or [])
-            if not accepted:
-                return {**final, "output": output, "_steered": consumed}
-            agent.account(final)
-            output.extend(self.user([{"type": "input_text", "text": text}]) for text in accepted)
-            consumed.extend(accepted)
-        raise StreamInterrupted("the WebSocket ended without a reply")
 
     def ws_responses(self, agent: Any, url: str, headers: dict[str, str], body: dict[str, Any]
                      ) -> Iterator[tuple[dict[str, Any], list[str]]]:
@@ -567,9 +520,6 @@ class _SocketTracker:
             setter(None)
 
 
-_KEEPALIVE_DATA = re.compile(rb'data:\s*\{\s*"type"\s*:\s*"(?:ping|keepalive)"')
-
-
 class _StallWatch:
     """The idle limit of a stream, counted in reply data rather than in bytes.
 
@@ -588,14 +538,6 @@ class _StallWatch:
 
     def data(self) -> None:
         self._seen = time.monotonic()
-
-    def lines(self, lines: Any) -> Iterator[bytes]:
-        """The lines of an SSE body, counting as data the `data:` lines of everything but a ping or keepalive event."""
-        for raw in lines:
-            if raw.startswith(b"data:") and not _KEEPALIVE_DATA.match(raw):
-                self.data()
-            yield raw
-        self.ended()
 
     def ended(self) -> None:
         """The stream ended without an error: a socket cut here can read as a clean end of the body."""
@@ -638,36 +580,6 @@ class _StallWatch:
             raise self.error() from None
 
 
-def _abortable_opener(tracker: _SocketTracker) -> urllib.request.OpenerDirector:
-    def wrap_create(orig: Any) -> Any:
-        def create(*args: Any, **kwargs: Any) -> Any:
-            return tracker.track(orig(*args, **kwargs))
-        return create
-
-    class _HTTPConn(http.client.HTTPConnection):
-        def connect(self) -> None:
-            self._create_connection = wrap_create(self._create_connection)
-            super().connect()
-
-    class _HTTPSConn(http.client.HTTPSConnection):
-        def connect(self) -> None:
-            self._create_connection = wrap_create(self._create_connection)
-            super().connect()
-            tracker.track(self.sock)
-
-    class _HTTPHandler(urllib.request.HTTPHandler):
-        def http_open(self, req: urllib.request.Request) -> Any:
-            return self.do_open(_HTTPConn, req)
-
-    class _HTTPSHandler(urllib.request.HTTPSHandler):
-        def https_open(self, req: urllib.request.Request) -> Any:
-            # Only the context: Python 3.12 dropped HTTPSHandler._check_hostname and HTTPSConnection's
-            # check_hostname argument (the context carries it), and passing either fails every HTTPS call there.
-            return self.do_open(_HTTPSConn, req, context=self._context)
-
-    return urllib.request.build_opener(_HTTPHandler(), _HTTPSHandler())
-
-
 class _TrackedNetStream:
     """Wraps an httpcore NetworkStream so raw and TLS-upgraded sockets are registered for cancel()."""
 
@@ -708,34 +620,6 @@ def _hook_httpx_sockets(client: Any, tracker: _SocketTracker) -> None:
         backend.connect_tcp = connect_tcp
 
 
-def _post(agent: Any, url: str, headers: dict[str, str], body: dict[str, Any], read_stream: Any) -> dict[str, Any]:
-    """POST a JSON body; read a stream when one was asked for (the ChatGPT route sends no Content-Type), else JSON."""
-    req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers=headers)
-    if not req.has_header("User-agent"):
-        req.add_header("User-Agent", agent.user_agent)
-    try:
-        with _SocketTracker(agent) as tracker:
-            with _abortable_opener(tracker).open(req, timeout=response_timeout(agent)) as resp:
-                agent._response_started = True
-                agent._resp = resp
-                try:
-                    ctype = resp.headers.get("Content-Type") or ""
-                    if "event-stream" in ctype or (body.get("stream") and "json" not in ctype):
-                        try:
-                            with _StallWatch(tracker, stall_timeout(agent)) as watch:
-                                return read_stream(watch.lines(resp))
-                        except StreamFailure as exc:
-                            if exc.retry_after is None:
-                                exc.retry_after = _retry_after(resp.headers)
-                            raise
-                    return json.loads(resp.read().decode("utf-8"))
-                finally:
-                    agent._resp = None
-    except urllib.error.HTTPError as exc:
-        raise HTTPStatusError(exc.code, exc.read().decode("utf-8", "replace"), _retry_after(exc.headers)) from None
-
-
-# ----------------------------------------------------------------------------------------------------------------- #
 _INTERLEAVED_HOSTS = ("deepseek.com", "moonshot.ai", "moonshot.cn", "kimi.ai", "kimi.com", "bigmodel.cn", "z.ai",
                       "minimax.io", "minimax.cn", "minimaxi.com", "aliyuncs.com", "qwencloud.com")
 _INTERLEAVED_RE = re.compile(
@@ -848,25 +732,6 @@ def _mistral_id(raw: Any, mapping: dict[str, str]) -> str:
         cand = hashlib.sha256((cand + "x").encode("utf-8")).hexdigest()[:9]
     mapping[s] = cand
     return cand
-
-
-def _merge_stream_list(acc: list[dict[str, Any]], incoming: Any) -> None:
-    """Accumulate streamed indexed dicts (such as OpenRouter `reasoning_details`)."""
-    if not isinstance(incoming, list):
-        return
-    for item in incoming:
-        if not isinstance(item, dict):
-            continue
-        idx = item.get("index")
-        if isinstance(idx, int) and 0 <= idx < len(acc) and acc[idx].get("type") == item.get("type"):
-            cur = acc[idx]
-            for k, v in item.items():
-                if k in ("text", "summary", "data", "signature") and isinstance(v, str):
-                    cur[k] = str(cur.get(k) or "") + v
-                elif v is not None:
-                    cur[k] = v
-        else:
-            acc.append(dict(item))
 
 
 def _chat_mark_anthropic_cache(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1073,148 +938,10 @@ class Chat:
         if not agent.cfg.get("api_base"):
             raise HTTPStatusError(400, json.dumps({"error": {"message": "openai-chat needs api_base, e.g. "
                                                              "https://openrouter.ai/api/v1"}}))
-        if getattr(agent, "native_http", None):
-            return agent.native_http(token, kind)
-        headers = {"Content-Type": "application/json"}
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        if "openrouter.ai" in (urllib.parse.urlparse(str(agent.cfg["api_base"])).hostname or "").lower():
-            headers["x-session-id"] = str(uuid.UUID(agent.meta["session_id"]))
-        url = str(agent.cfg["api_base"]).rstrip("/") + "/chat/completions"
-        build = getattr(agent, "provider_request", None)
-        body = build(kind)[0] if build else self.body(agent)
-        agent.sending(body, "messages")
-        try:
-            out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
-        except HTTPStatusError as exc:
-            if exc.status == 400 and "stream_options" in exc.body and body.get("stream_options"):
-                agent._no_stream_options = True
-                body = build(kind)[0] if build else self.body(agent)
-                agent.sending(body, "messages")
-                out = _post(agent, url, headers, body, lambda resp: self.read_stream(resp, agent))
-            else:
-                raise
-        if isinstance(out, dict) and "output" in out and "usage" in out:   # assembled by read_stream
-            return out
-        # A service that ignored "stream" answers with one JSON response, which must be a finished one.
-        return self.from_json(check_json_reply(out, lambda d: bool(d.get("choices")) and isinstance(
-            (d["choices"][0] or {}).get("message"), dict) and (d["choices"][0] or {}).get("finish_reason") is not None))
+        return agent.native_http(token, kind)
 
-    def from_json(self, data: dict[str, Any]) -> dict[str, Any]:
-        choice = (data.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
-        out: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
-        if msg.get("tool_calls"):
-            out["tool_calls"] = msg["tool_calls"]
-        if msg.get("reasoning_content") or msg.get("reasoning"):
-            out["reasoning_content"] = msg.get("reasoning_content") or msg.get("reasoning")
-        if msg.get("reasoning_details"):
-            out["reasoning_details"] = msg["reasoning_details"]
-        return {"output": out, "usage": self.usage(data.get("usage") or {}), "model": data.get("model"),
-                "status": "incomplete" if choice.get("finish_reason") == "length" else "completed",
-                "refusal": {"type": "refusal"} if msg.get("refusal") or choice.get("finish_reason") == "content_filter"
-                else None,
-                "incomplete_details": {"reason": "length"} if choice.get("finish_reason") == "length" else None}
 
-    @staticmethod
-    def usage(u: dict[str, Any]) -> dict[str, Any]:
-        details = u.get("prompt_tokens_details") or {}
-        cached = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
-        written = int(details.get("cache_write_tokens") or 0)
-        out: dict[str, Any] = {
-            "input_tokens": int(u.get("prompt_tokens") or 0),
-            "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
-            "output_tokens": int(u.get("completion_tokens") or 0),
-            "output_tokens_details": {"reasoning_tokens": int(
-                (u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)},
-        }
-        if isinstance(u.get("cost"), (int, float)):
-            out["cost_usd"] = float(u["cost"])
-        return out
-
-    def read_stream(self, lines: Any, agent: Any) -> dict[str, Any]:
-        content, reasoning, model, finish = "", "", None, None
-        reasoning_details: list[dict[str, Any]] = []
-        calls: dict[int, dict[str, Any]] = {}
-        usage: dict[str, Any] = {}
-        done = False
-        started_reasoning = False
-        refused = False
-        for _event, data in iter_sse(lines):
-            if data.strip() == "[DONE]":
-                done = True
-                break
-            try:
-                chunk = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-            if chunk.get("error"):
-                err = chunk["error"] if isinstance(chunk["error"], dict) else {"message": str(chunk["error"])}
-                raise StreamFailure(err.get("code") or err.get("type"), json.dumps({"error": err}))
-            model = chunk.get("model") or model
-            if chunk.get("usage"):
-                usage = chunk["usage"]
-            for choice in chunk.get("choices") or []:
-                delta = choice.get("delta") or {}
-                refused = refused or bool(delta.get("refusal"))
-                if delta.get("reasoning_details"):
-                    _merge_stream_list(reasoning_details, delta["reasoning_details"])
-                if delta.get("reasoning_content") or delta.get("reasoning"):
-                    piece = delta.get("reasoning_content") or delta.get("reasoning")
-                    if isinstance(piece, str):
-                        if not started_reasoning:
-                            started_reasoning = True
-                            agent._on_stream("response.reasoning_summary_part.added", {})
-                        reasoning += piece
-                        agent._on_stream("response.reasoning_summary_text.delta", {"delta": piece})
-                if delta.get("content"):
-                    content += delta["content"]
-                    agent._on_stream("response.output_text.delta", {"delta": delta["content"]})
-                for tc in delta.get("tool_calls") or []:
-                    slot = calls.setdefault(int(tc.get("index", len(calls))),
-                                            {"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
-                    key = tc.get("id")
-                    if key is not None and (not isinstance(key, str) or key.strip()):
-                        slot["id"] = key
-                    fn = tc.get("function") or {}
-                    slot["function"]["name"] += fn.get("name") or ""
-                    slot["function"]["arguments"] += fn.get("arguments") or ""
-                    # Keep vendor tool-call fields (e.g. Gemini 2.5/3 `extra_content.google.thought_signature`).
-                    for k, v in tc.items():
-                        if k not in ("index", "id", "type", "function") and v is not None:
-                            if isinstance(v, dict) and isinstance(slot.get(k), dict):
-                                slot[k] = {**slot[k], **v}
-                            else:
-                                slot[k] = v
-                finish = choice.get("finish_reason") or finish
-        if not done and finish is None:
-            raise StreamInterrupted("the stream ended before its final chunk")
-        if started_reasoning:
-            agent._on_stream("response.reasoning_summary_part.done", {})
-        agent._on_stream("response.output_item.done", {})
-        agent._on_stream("response.completed", {})
-        msg: dict[str, Any] = {"role": "assistant", "content": content or ("" if calls else None)}
-        if calls:
-            msg["tool_calls"] = [calls[i] for i in sorted(calls)]
-            # Only the legacy runner needs fallback IDs here. The mlld planner reserves all explicit IDs first.
-            if not getattr(agent, "provider_request", None):
-                for n, c in enumerate(msg["tool_calls"]):
-                    c["id"] = c["id"] or f"call_{n}"
-        if reasoning:
-            msg["reasoning_content"] = reasoning
-        if reasoning_details:
-            msg["reasoning_details"] = reasoning_details
-        return {"output": msg, "usage": self.usage(usage), "model": model,
-                "status": "incomplete" if finish == "length" else "completed",
-                "refusal": {"type": "refusal"} if refused or finish == "content_filter" else None,
-                "incomplete_details": {"reason": "length"} if finish == "length" else None}
-
-# ----------------------------------------------------------------------------------------------------------------- #
-# Claude: adaptive thinking without block_binding (thinking blocks are kept with their signatures, and an edited
-# transcript keeps them as it keeps reasoning items on GPT), the model's maximum output, harness notes as
-# mid-conversation system messages, and prompt-cache breakpoints where the last requests ended. A response that a
-# safety classifier stops ends the turn (agent.handle_refusal); it is never retried on another model.
-MAX_TOKENS = 128000                    # max_output_tokens null = the model's maximum
+MAX_TOKENS = 128000
 CACHE_BREAKPOINTS = 4                  # the API's limit per request, the top-level automatic breakpoint included
 # Models that take mid-conversation system messages; the others get harness notes as user text.
 SYSTEM_MESSAGES = ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5",

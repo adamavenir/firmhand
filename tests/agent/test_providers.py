@@ -751,8 +751,6 @@ def test_chat_interleaved_calls_and_signatures(provider_call):
     chunks[-1]["choices"][0]["finish_reason"] = "tool_calls"
     chunks.append({"choices": [], "model": "gateway", "usage": {"completion_tokens": 42}})
     body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in chunks)
-    fallback = run.providers.Chat().read_stream(body.encode().splitlines(), Mock())
-    assert [c["id"] for c in fallback["output"]["tool_calls"]] == ["first", "second"]
     for tail in ("", "data: [DONE]\n\ndata: {\"error\":true}\n\n"):
         reply = provider_call("assembleChat", module="./providers/chat.mld", body=body + tail, diagnostic=True)
         _, first, second = reply["output"]

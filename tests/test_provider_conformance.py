@@ -1,13 +1,13 @@
 """Golden real-format provider conformance fixtures: SSE edge cases, vendor quirks & future model generations."""
 from __future__ import annotations
 
-import io
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from firmhand.runtime import providers
+from firmhand.host.stream import StreamingClient
 
 
 def _dummy_agent(model: str, api_base: str = "https://api.openai.com/v1", items: list | None = None,
@@ -51,25 +51,26 @@ def test_chat_stream_handles_split_tool_args_gemini_thought_sig_and_openrouter_c
         }}).encode() + b"\n\n",
         b"data: [DONE]\n\n",
     ]
-    agent = _dummy_agent("google/gemini-4-neon", "https://openrouter.ai/api/v1")
-    out = providers.Chat().read_stream(io.BytesIO(b"".join(chunks)), agent)
-    msg = out["output"]
-    assert msg["reasoning_content"] == "step 1 "
-    assert msg["reasoning_details"][0]["text"] == "partApartB"
-    tc = msg["tool_calls"][0]
-    assert tc["function"]["name"] == "bash" and tc["function"]["arguments"] == '{"command": "ls"}'
-    assert tc["extra_content"]["google"]["thought_signature"] == "sig-xyz"
+    out = assemble_chat(b"".join(chunks).decode())
+    msg, tc = out["output"]
+    assert msg["vendor"]["reasoning_content"] == "step 1 "
+    assert msg["vendor"]["reasoning_details"][0]["text"] == "partApartB"
+    assert tc["name"] == "bash" and tc["arguments"] == '{"command": "ls"}'
+    assert tc["vendor"]["extra_content"]["google"]["thought_signature"] == "sig-xyz"
     assert out["usage"]["input_tokens_details"]["cached_tokens"] == 900
     assert out["usage"]["cost_usd"] == pytest.approx(0.0042)
 
 
-def test_chat_stream_raises_on_mid_stream_vendor_error_or_truncated_eof():
-    agent = _dummy_agent("deepseek-v4-pro", "https://api.deepseek.com/v1")
-    with pytest.raises(providers.StreamFailure):
-        providers.Chat().read_stream(io.BytesIO(b'data: {"error": {"code": "overloaded", "message": "busy"}}\n\n'),
-                                     agent)
-    with pytest.raises(providers.StreamInterrupted):
-        providers.Chat().read_stream(io.BytesIO(b'data: {"choices": [{"delta": {"content": "half"}}]}\n\n'), agent)
+def assemble_chat(body):
+    with StreamingClient.private_planner(SimpleNamespace(withheld=set())) as planner:
+        return planner.pure("providers/chat.mld", "assembleChat", body=body)
+
+
+def test_chat_stream_rejects_mid_stream_vendor_error_or_truncated_eof():
+    error = assemble_chat('data: {"error": {"code": "overloaded", "message": "busy"}}\n\n')
+    assert error["category"] == "provider" and error["status"] == "failed" and "output" not in error
+    cut = assemble_chat('data: {"choices": [{"delta": {"content": "half"}}]}\n\n')
+    assert cut["status"] == "interrupted"
 
 
 @pytest.mark.parametrize("model", ["MiniMax-M4", "MiniMax-M3.1-Flash"])

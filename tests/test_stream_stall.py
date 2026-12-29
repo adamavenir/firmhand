@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
 import threading
 import time
@@ -195,15 +194,11 @@ def test_a_slow_reply_between_keepalives_is_not_cut(tmp_path, monkeypatch):
     assert len(srv.requests) == 1 and "there" in json.dumps(transcript(h))
 
 
-def test_only_reply_data_resets_the_stall_watch():
+def test_stall_watch_checks_for_timeouts_on_clean_eof():
     idle = SimpleNamespace(cfg={"stream_idle_timeout_ms": 300000})
     assert providers.response_timeout(idle) == 300 and providers.stall_timeout(idle) == 1200
-    seen = []
     watch = providers._StallWatch(None, 60)
-    watch.data = lambda: seen.append(True)
-    body = (COMMENT + PING + _event("keepalive", {"type": "keepalive", "sequence_number": 1})
-            + b"event: message\n" + b"retry: 5\n\n" + b'data: {"type": "response.created"}\n\n' + b"data: [DONE]\n\n")
-    assert b"".join(watch.lines(io.BytesIO(body))) == body and len(seen) == 2
+    watch.ended()
     watch.fired = True
     with pytest.raises(providers.StreamStalled, match="only keep-alives and no reply data for 60 s"):
-        list(watch.lines(io.BytesIO(body)))
+        watch.ended()

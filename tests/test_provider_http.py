@@ -13,7 +13,7 @@ from fake_providers import FakeChat, _Server
 from fakes import FakeResponses, make_session, meta, say, send_json
 from firmhand.host.stream import StreamingClient
 from firmhand import __version__, cli
-from firmhand.runtime import agent as runtime, auth, providers
+from firmhand.runtime import auth
 
 
 @pytest.mark.parametrize("provider", ["openai-chat", "openai-responses"])
@@ -58,46 +58,17 @@ def test_provider_http_user_agent_passes_gateway_check(tmp_path, monkeypatch, pr
     assert srv.paths == ["/v1" + path]
 
 
-@pytest.mark.parametrize("header_name", [None, "User-Agent", "user-agent", "USER-AGENT", "uSeR-aGeNt"])
-def test_post_user_agent_preserves_explicit_headers_and_uses_running_version(tmp_path, header_name):
-    received = []
-
-    def respond(handler, index, body):
-        received.append(handler.headers.get_all("User-Agent"))
-        send_json(handler, 200, {"ok": True})
-
-    srv = _Server(respond)
-    headers = {"Content-Type": "application/json", "X-Test-Header": "unchanged"}
-    expected = f"firmhand/{runtime.VERSION}"
-    if header_name:
-        headers[header_name] = expected = "custom-client/1.0"
-    original_headers = dict(headers)
-    agent = StreamingClient(tmp_path / "session")
-    # Resuming a session from an older release must not misidentify the running client.
-    agent.meta["version"] = "0.0.0"
-    body = {"model": "fake", "stream": False}
-    try:
-        assert providers._post(agent, srv.url, headers, body, None) == {"ok": True}
-    finally:
-        srv.close()
-    assert received == [[expected]]
-    assert headers == original_headers
-    assert srv.headers[0]["x-test-header"] == "unchanged"
-    assert srv.headers[0]["content-type"] == "application/json"
-    assert srv.requests == [body]
-
-
 def test_post_user_agent_does_not_hide_unrelated_forbidden_errors(tmp_path):
     def respond(handler, index, body):
         send_json(handler, 403, {"error": {"message": "permission denied"}})
 
     srv = _Server(respond)
     try:
-        with pytest.raises(providers.HTTPStatusError) as error:
-            providers._post(StreamingClient(tmp_path / "session"), srv.url, {}, {}, None)
+        root = make_session(tmp_path, srv.url, provider="openai-chat")
+        assert StreamingClient(root).run() == 1
     finally:
         srv.close()
-    assert error.value.status == 403 and "permission denied" in error.value.body
+    assert "permission denied" in meta(root)["finish_summary"]
     assert len(srv.requests) == 1
     assert srv.headers[0]["user-agent"] == f"firmhand/{__version__}"
 
