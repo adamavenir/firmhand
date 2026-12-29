@@ -697,7 +697,7 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
     are the files in the folder: both sessions work on them. (/fork in the terminal, `--resume ID --fork`.)"""
     import shutil
 
-    from firmhand.runtime.agent import StreamHost
+    from firmhand.host.stream import StreamingClient
     if items is None:
         items = _transcript_items(d)
     src = info(d)
@@ -731,12 +731,12 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
     meta = {**meta, "status": "idle", "finish_summary": None}
     fork_mlld(meta, d, new)
     _atomic_write_json(new / ".state" / "meta.json", meta)
-    copy = StreamHost(new)
-    copy.log_to_stderr = False
-    copy.start()
-    copy.items = list(items)
-    copy.save_transcript()
-    copy.save_meta()
+    with contextlib.closing(StreamingClient(new)) as copy:
+        copy.log_to_stderr = False
+        copy.start()
+        copy.items = list(items)
+        copy.save_transcript()
+        copy.save_meta()
     title = src.get("title") or "Untitled"
     set_title(new, title if title.endswith("(branch)") else f"{title} (branch)")
     return new

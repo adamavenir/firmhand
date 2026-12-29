@@ -81,6 +81,19 @@ def test_missing_or_invalid_image_does_not_remove_valid_neighbors(tmp_path):
         srv.close()
 
 
+def test_fork_masks_a_replaced_protected_result_before_saving_the_copy(tmp_path):
+    folder = session.create(tmp_path, interactive=True, overrides={"provider": providers.CHAT})
+    parent = Agent(folder)
+    parent.start()
+    parent.withheld.add("private")
+    parent.items = [{"role": "tool", "tool_call_id": "private", "content": "[withheld: secret]"}]
+    parent.save_transcript()
+    parent.save_meta()
+    branch = session.fork(folder, items=[dict(parent.items[0], content="replacement")])
+    assert transcript(branch) == parent.items
+    assert "replacement" not in (branch / ".state" / "transcript.last_good.json").read_text()
+
+
 def test_fork_and_provider_switch_replay_the_same_snapshot(tmp_path):
     from firmhand.copilot_bridge import history
     from firmhand.runtime import imagefiles
