@@ -35,9 +35,7 @@ exe @retryPlan(cfg, failure, previous, clock) = [
   let @layer = @failure.layer
   if !@layer [ => null ]
   let @limit = @layer == "request" ? @cfg.request_max_retries : @cfg.stream_max_retries
-  >> One probe, not a separate retry budget. A previous request retry already consumes it.
-  let @cap = @failure.http == 400 && (@limit == null || @limit > 1) ? 1 : @limit
-  => @delayPlan(@failure, @previous, @clock, @cap, @cfg.retry_budget_s, 3600)
+  => @delayPlan(@failure, @previous, @clock, @limit, @cfg.retry_budget_s, 3600)
 ]
 
 >> A streaming client can wait for connectivity indefinitely unless it configured an explicit budget.

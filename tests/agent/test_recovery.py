@@ -572,15 +572,16 @@ def test_unexplained_chatgpt_400_retry_only_pending_request(launch, tmp_path, mo
     private = "gateway quoted user input here"
 
     def send(handler, events):
-        if len(server.requests) == 2 or fails_again and len(server.requests) > 2:
+        if len(server.requests) in (2, 3) or fails_again and len(server.requests) > 3:
             return fakes.send_json(handler, 400, {"error": {"message": private}}, {"Retry-After": "0"})
         return original(handler, events)
 
     monkeypatch.setattr(fakes, "send_sse", send)
-    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [fakes.say("Recovered.")]]
+    server.script = [[fakes.call("mlld", 1, source="show 1")], [], [], [fakes.say("Recovered.")], [], []]
     assert run.main() == int(fails_again)
     execute.assert_called_once()
-    assert len(server.requests) == 3 and server.requests[1] == server.requests[2]
+    assert len(server.requests) == (6 if fails_again else 4)
+    assert all(body == server.requests[1] for body in server.requests[2:])
     assert store.access_token.call_count == 1
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     meta = fakes.meta(directory)
@@ -588,9 +589,10 @@ def test_unexplained_chatgpt_400_retry_only_pending_request(launch, tmp_path, mo
     assert meta["tool_calls"] == 1
     assert ("HTTP 400" if fails_again else "Recovered.") in meta["finish_summary"]
     rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
-    retry, = (row for row in rows if row["kind"] == "provider_retry")
-    assert retry["http"] == 400 and retry["attempt"] == retry["max_retries"] == 1
-    assert retry["reason"] == "unclassified HTTP 400" and retry["wait_s"] == 0
+    retries = [row for row in rows if row["kind"] == "provider_retry"]
+    assert [r["attempt"] for r in retries] == ([1, 2, 3, 4] if fails_again else [1, 2])
+    assert all(r["http"] == 400 and r["max_retries"] == 4 and r["layer"] == "request" for r in retries)
+    assert all(r["reason"] == "unclassified HTTP 400" and r["wait_s"] == 0 for r in retries)
     assert private not in "".join(capsys.readouterr())
     assert all(private.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
 
@@ -612,8 +614,11 @@ def test_bad_request_no_blind_retry(launch, tmp_path, monkeypatch, error, settin
 
 
 @pytest.mark.parametrize("mixed", [False, True])
-def test_chatgpt_400_refuses_structured_detail_or_spent_retry(launch, monkeypatch, mixed):
+def test_chatgpt_400_refuses_structured_detail_or_spent_retry(launch, tmp_path, monkeypatch, mixed):
     server, store = launch
+    config = tmp_path / ".firmhand" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"request_max_retries": 2}))
 
     def send(handler, events):
         first = mixed and len(server.requests) == 1
@@ -622,5 +627,5 @@ def test_chatgpt_400_refuses_structured_detail_or_spent_retry(launch, monkeypatc
 
     monkeypatch.setattr(fakes, "send_sse", send)
     assert run.main() == 1
-    assert len(server.requests) == (2 if mixed else 1)
+    assert len(server.requests) == (3 if mixed else 1)
     assert store.access_token.call_count == 1

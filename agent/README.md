@@ -416,8 +416,9 @@ references remain on tape. Repairs retry only a changed request and keep raw
 provider errors out of the session. A successful retry checkpoints the repaired context.
 
 After checking for login and context repairs, the hosted ChatGPT client can retry an unclassified HTTP 400
-once if it carries no explicit error code or type. It uses the existing request count and wait budget, honors
-`Retry-After`, and retries only the pending request, not a completed tool. A second rejection stops. The host
+if it carries no explicit error code or type. These retries share `request_max_retries` (default 4) with
+network and 5xx failures. They honor the wait budget and `Retry-After`. Only the pending request is retried,
+not a completed tool. Set `request_max_retries` to 0 to disable request retries. The host
 records `provider_retry` in the local journal with the fixed reason, status, layer, attempt and wait, not the
 provider's raw error text (which may quote private input).
 
