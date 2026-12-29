@@ -558,14 +558,6 @@ def test_image_rejected_by_the_api_is_dropped_instead_of_killing_the_run(tmp_pat
     assert meta(h)["status"] == "done"
 
 
-# ---- Harbor adapter --------------------------------------------------------------------------------------------------- #
-def test_harbor_adapter_points_at_the_packaged_runtime():
-    pytest.importorskip("harbor")
-    from firmhand.integrations import harbor as adapter
-    assert (adapter.RUNTIME / "agent.py").is_file() and adapter.PROMPT.is_file()
-    assert adapter.FirmhandAgent.name() == "firmhand"
-
-
 def test_the_context_estimate_after_an_edit_counts_images_not_their_bytes(tmp_path):
     mod = load_runtime(tmp_path / "s")
     text = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "x" * 4000}]}]

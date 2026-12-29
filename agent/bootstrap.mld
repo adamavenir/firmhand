@@ -39,7 +39,10 @@ exe @direct(args, workspace, prompts, context) = [
   if !@keyed && (@config.auth != "none" || !@config.api_base) [
     bail "Set auth to api_key or explicitly configure an unauthenticated endpoint"
   ]
-  if !@base.match(/^https:\x2f\x2f[a-zA-Z0-9.-]+(:[0-9]+)?(\x2f[^?#\s]*)?$/) &&
+  >> Harbor's private HTTP proxy must be pinned by the launcher, not just a value in direct.json.
+  let @proxy = !@keyed && @args.harborProxy == @base &&
+               @base.match(/^http:\x2f\x2f[a-zA-Z0-9.-]+(:[0-9]+)?(\x2f[^?#\s]*)?$/)
+  if !@proxy && !@base.match(/^https:\x2f\x2f[a-zA-Z0-9.-]+(:[0-9]+)?(\x2f[^?#\s]*)?$/) &&
      !@base.match(/^http:\x2f\x2f(localhost|127\.0\.0\.1)(:[0-9]+)?(\x2f[^?#\s]*)?$/) [ bail "Invalid API endpoint" ]
   let @hostname = @base.split("/").at(2).split(":").at(0).toLowerCase()
   let @model = @args.model ?? @config.model ?? @catalog.models[@provider]
