@@ -1,0 +1,22 @@
+import { @apiComplete } from "./providers/completion.mld"
+import { @digest } from "./providers/openai.mld"
+import { @userItem } from "./transcript.mld"
+
+>> Keep the encrypted items in the credentialed process. Only a count and the acceptance flag leave it.
+const @cfg = {
+  provider: "openai-responses", base: @input.sdk.base, keyed: true, user_agent: @input.sdk.user_agent,
+  model: @input.sdk.model, prompt: "You are a careful assistant.", reasoning_effort: "high",
+  auxiliary: true, stream: true, parallel_tool_calls: false
+}
+const @question = @userItem(@input.sdk.question, [])
+const @first = @apiComplete(@cfg, [@question])
+if @first.status != "completed" && @first.status != "incomplete" [ => { failed: true } ]
+const @plan = @digest(@first, true)
+if @plan.refused || @plan.calls.length [ => { failed: true } ]
+const @kept = @plan.reply.output.filter(@item.type == "reasoning" && @item.encrypted_content)
+if !@kept.length [ => { count: 0, accepted: false } ]
+const @answers = @plan.reply.output.filter(@item.type == "message" && @item.role == "assistant")
+const @next = @userItem(@input.sdk.followup, [])
+const @second = @apiComplete(@cfg, [@question, ...@kept, ...@answers, @next])
+const @reply = @digest(@second, true)
+=> { count: @kept.length, accepted: @second.status == "completed" && !@reply.refused && !@reply.calls.length }

@@ -247,7 +247,7 @@ def test_native_balance_and_journal_match_python(tmp_path, provider_call):
     assert balance["cost_known"] is False
 
 
-def test_native_stream_matches_python(provider_call):
+def test_native_stream_orders_completed_items_and_stops_at_terminal_event(provider_call):
     def frame(kind, **fields):
         return f"event: {kind}\r\ndata: {json.dumps(fields)}\r\n\r\n"
 
@@ -263,9 +263,10 @@ def test_native_stream_matches_python(provider_call):
         + frame("response.output_item.added", item=fakes.call("mlld", 1, source="show 1"))
         + terminal + frame(item, item=fakes.call("mlld", 2, source="show 2"))
     )
-    for body in [stream, terminal, terminal.replace(', "output":', ',\r\ndata: "output":').strip()]:
-        expected = run.providers.read_stream(body.encode().splitlines(keepends=True))
-        assert provider_call("assemble", body=body) == expected
+    ordered = [fakes.say(text) for text in ("first", "middle", "last")]
+    assert provider_call("assemble", body=stream) == {**reply, "output": ordered}
+    for body in [terminal, terminal.replace(', "output":', ',\r\ndata: "output":').strip()]:
+        assert provider_call("assemble", body=body) == reply
 
 
 def test_early_done_marker_never_dispatches_later_calls(launch, monkeypatch):

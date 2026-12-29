@@ -53,31 +53,33 @@ CHECK_TASK = ("This is a connectivity check of the Firmhand harness. Use the mll
 
 def reasoning_round_trip(token: str, model: str, api_base: str) -> tuple[bool, str]:
     """Two direct calls: one that needs some reasoning, then one that sends its encrypted reasoning back."""
-    import urllib.request
+    from firmhand.host import project
+    from firmhand.host.connection import endpoint, provider_project
+    from firmhand.runtime import mlldlive
 
-    def call(items: list[dict[str, Any]]) -> dict[str, Any]:
-        body = {"model": model, "instructions": "You are a careful assistant.", "store": False, "stream": True,
-                "reasoning": {"effort": "high"}, "include": ["reasoning.encrypted_content"], "input": items}
-        req = urllib.request.Request(f"{api_base.rstrip('/')}/responses", data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
-                                              "User-Agent": runtime.StreamHost.user_agent})
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            return runtime.read_stream(resp)
-
-    def user(text: str) -> dict[str, Any]:
-        return {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
-
-    items = [user("A train leaves at 09:47 and arrives at 14:12; a second leg takes 2h55m after a 38-minute wait. "
-                  "At what time does the trip end? Answer with the time only.")]
-    first = call(items)
-    kept = [{k: it[k] for k in ("type", "id", "summary", "encrypted_content") if k in it}
-            for it in first.get("output", []) if it.get("type") == "reasoning" and it.get("encrypted_content")]
-    if not kept:
+    binary = shutil.which(os.environ.get("FIRMHAND_MLLD_BIN") or "mlld")
+    if not binary:
+        return False, "mlld is not installed"
+    base = api_base.rstrip("/")
+    payload = dict(base=base, model=model, user_agent=runtime.StreamHost.user_agent,
+                   question="A train leaves at 09:47 and arrives at 14:12; a second leg takes 2h55m after a 38-minute "
+                            "wait. At what time does the trip end? Answer with the time only.",
+                   followup="Add 1 hour 5 minutes to that. Time only.")
+    argv = [binary, "serve", "live", "--stdio"]
+    env = {"HOME": str(Path.home()), "PATH": os.environ["PATH"], "FIRMHAND_NEXT_ACCESS": token}
+    with provider_project(project(), *endpoint(base)) as root:
+        with contextlib.closing(mlldlive.LiveMlld(argv, str(root), env, os.devnull)) as live:
+            entry = root / "hosted-reasoning-check.mld"
+            frame = live.request("execute", filepath=str(entry), payload=payload, tape=False).wait(610)
+    result = {} if "error" in frame else json.loads(frame["result"]["output"])
+    count = result.get("count")
+    if type(count) is not int:
+        return False, "reasoning check failed"
+    if not count:
         return False, "no encrypted reasoning item was returned"
-    answer = [{"type": "message", "role": "assistant", "content": it.get("content", [])}
-              for it in first["output"] if it.get("type") == "message"]
-    second = call(items + kept + answer + [user("Add 1 hour 5 minutes to that. Time only.")])
-    return second.get("status") == "completed", f"{len(kept)} item(s) returned and accepted on the next request"
+    if result.get("accepted") is not True:
+        return False, "the follow-up request did not complete"
+    return True, f"{count} item(s) returned and accepted on the next request"
 
 
 def plan_line() -> str:

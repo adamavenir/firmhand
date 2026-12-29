@@ -156,11 +156,31 @@ def test_subprocess_mode_auth_requests_pass_the_gateway_check(gateway):
     assert [agent for _, _, agent in seen] == ["firmhand", "firmhand"]
 
 
-def test_reasoning_check_sends_the_user_agent(tmp_path):
+def test_reasoning_check_replays_only_encrypted_reasoning_and_answer(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
     srv = FakeResponses([[say("17:45")], [say("17:45")]])
     try:
-        cli.reasoning_round_trip("key", "m", srv.url + "/v1")
+        passed, detail = cli.reasoning_round_trip("key", "m", srv.url + "/v1")
+        assert passed, detail
     finally:
         srv.close()
     agents = [{k.lower(): v for k, v in h.items()}.get("user-agent") for h in srv.headers]
     assert agents == [f"firmhand/{__version__}"] * 2
+    first, second = srv.requests
+    assert all(not req["tools"] and req["store"] is False for req in srv.requests)
+    assert second["input"][0] == first["input"][0]
+    assert second["input"][1] == {"type": "reasoning", "summary": [], "encrypted_content": "enc0"}
+    assert second["input"][2]["content"] == say("17:45")["content"]
+    assert second["input"][3]["role"] == "user"
+    assert not (tmp_path / ".firmhand" / "sessions").exists()
+
+
+@pytest.mark.parametrize("initial", [True, False])
+def test_reasoning_check_stops_at_a_refusal(initial):
+    refusal = [{"type": "message", "content": [{"type": "refusal", "refusal": "no"}]}]
+    srv = FakeResponses([refusal] if initial else [[say("17:45")], refusal])
+    try:
+        passed, _ = cli.reasoning_round_trip("key", "m", srv.url)
+        assert not passed and len(srv.requests) == (1 if initial else 2)
+    finally:
+        srv.close()

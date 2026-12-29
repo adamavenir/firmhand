@@ -59,59 +59,6 @@ class StreamStalled(TimeoutError):
     """The connection stayed alive on keep-alives, but no part of the reply came within the idle limit."""
 
 
-def iter_sse(lines: Any) -> Iterator[tuple[str | None, str]]:
-    """(event, data) pairs from a server-sent-events byte stream."""
-    event: str | None = None
-    data: list[str] = []
-    for raw in lines:
-        line = raw.decode("utf-8", "replace").rstrip("\r\n")
-        if not line:
-            if data:
-                yield event, "\n".join(data)
-            event, data = None, []
-            continue
-        if line.startswith(":"):
-            continue
-        field, _, value = line.partition(":")
-        value = value[1:] if value.startswith(" ") else value
-        if field == "event":
-            event = value
-        elif field == "data":
-            data.append(value)
-    if data:
-        yield event, "\n".join(data)
-
-
-def read_stream(lines: Any, listener: Callable[[str, dict[str, Any]], Any] | None = None) -> dict[str, Any]:
-    """Assemble a streamed Responses API call into the response object a non-streamed call returns.
-    Output items come from `response.output_item.done` (complete items, including encrypted reasoning); the final
-    `response.completed` (or `response.incomplete`) supplies status and usage. Anything else is a failure."""
-    items: list[tuple[int, dict[str, Any]]] = []
-    for event, data in iter_sse(lines):
-        if data.strip() == "[DONE]":
-            break
-        try:
-            d = json.loads(data)
-        except json.JSONDecodeError:
-            continue
-        kind = d.get("type") or event or ""
-        if listener:
-            listener(kind, d)
-        if kind == "response.output_item.done" and isinstance(d.get("item"), dict):
-            items.append((int(d.get("output_index", len(items))), d["item"]))
-        elif kind in ("response.completed", "response.incomplete"):
-            final = dict(d.get("response") or {})
-            if items:
-                final["output"] = [it for _, it in sorted(items, key=lambda p: p[0])]
-            return final
-        elif kind == "response.failed":
-            err = (d.get("response") or {}).get("error") or {}
-            raise StreamFailure(err.get("code"), json.dumps({"error": err}))
-        elif kind == "error":
-            raise StreamFailure(d.get("code") or (d.get("error") or {}).get("code"), data)
-    raise StreamInterrupted("the stream ended before response.completed")
-
-
 class HTTPStatusError(Exception):
     """An API answered with an error status. call_model turns it into a ModelError and decides on retries."""
 

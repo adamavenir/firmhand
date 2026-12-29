@@ -47,7 +47,6 @@ except ImportError:                    # stdlib-only imports with the runtime di
     import mlldlive as _mlldlive  # noqa: E402
 # Re-exported: the stream helpers live with the providers.
 StreamFailure, StreamInterrupted = _providers.StreamFailure, _providers.StreamInterrupted
-iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
 image_mime = _providers.image_mime
 
 VERSION = "0.1.5"
