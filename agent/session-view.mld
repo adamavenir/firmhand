@@ -1,6 +1,6 @@
 import { @chatMessages, @chatOutput } from "./providers/chat.mld"
 import { @anthropicView, @outputItem } from "./providers/anthropic.mld"
-import { @userItem, @developer, @advance } from "./transcript.mld"
+import { @userItem, @developer, @advance, @portable } from "./transcript.mld"
 import { @editTransition } from "./edits.mld"
 import { @userRecord, @checkpoint } from "./recording.mld"
 
@@ -49,6 +49,44 @@ exe @view(provider, items) = [
   if @items == null || @provider == "openai-responses" [ => @items ]
   if @provider == "anthropic" [ => @anthropicView(@items) ]
   => @chatMessages(@items, { send: true })
+]
+
+>> Only inline images and immutable local references can move into or out of a Messages view.
+exe @switchPart(part, claude) = [
+  if ["input_text", "text", "output_text"].includes(@part.type) [ => { type: "input_text", text: @part.text } ]
+  let @image = @inputPart(@part)
+  if @image.type != "input_image" [ => null ]
+  let @url = @image.image_url
+  if @url.isString() && @url [
+    if !@claude || @url.startsWith("firmhand-image:") || @url.match(/^data:[^;]+;base64,/) [ => @image ]
+  ]
+  let @omitted = "[harness] an image that was not inline data was left out when the transcript changed format"
+  => { type: "input_text", text: @omitted }
+]
+
+exe @switchRow(row, claude) = [
+  if @row.type == "function_call_output" && @row.output.isArray() [
+    >> Responses expects textual tool output. Carry embedded images as the following user message.
+    let @parts = @row.output.map(@switchPart(@item, true)).filter(@item != null)
+    let @text = @parts.filter(@item.type == "input_text").map(@item.text).join("")
+    let @images = @parts.filter(@item.type == "input_image")
+    let @rowResult = @result(@row.call_id, @text)
+    if !@images.length [ => [@rowResult] ]
+    => [@rowResult, { type: "message", role: "user", content: @images }]
+  ]
+  if @row.role == "system" [ => [{ ...@row, role: "developer" }] ]
+  if @row.role != "user" || !@row.content.isArray() [ => [@row] ]
+  let @parts = @row.content.map(@switchPart(@item, @claude)).filter(@item != null)
+  => [{ ...@row, content: @parts }]
+]
+
+exe @convertView(src, dst, items) = [
+  let @formats = ["openai-responses", "anthropic", "openai-chat", "copilot"]
+  if !@formats.includes(@src) || !@formats.includes(@dst) [ => null ]
+  if @src == @dst [ => @items ]
+  let @claude = @src == "anthropic" || @dst == "anthropic"
+  let @portableRows = @portable(@canonical(@src, @items))
+  => @view(@dst, @portableRows.map(@switchRow(@item, @claude)).flat())
 ]
 
 exe @projectContext(provider, items, rollback) = [
@@ -106,4 +144,4 @@ exe @viewCheckpoint(provider, batch, mode, window, account, rollback, hidden, di
   => [...@users, ...@records.slice(0, -1), { ...@last, data: @data }]
 ]
 
-export { @resumeView, @canonical, @projectContext, @viewCheckpoint }
+export { @convertView, @resumeView, @canonical, @projectContext, @viewCheckpoint }

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
-from fakes import expected_prompt, load_runtime, make_session, meta, transcript
+from fakes import convert_view, expected_prompt, load_runtime, make_session, meta, transcript
 from firmhand import session
 from firmhand.host.stream import StreamingClient
 from fakes import native_request, result_row
@@ -437,7 +437,7 @@ def test_transcripts_convert_between_responses_and_messages():
         {"type": "function_call_output", "call_id": "call_1", "output": "a.txt\n[exit 0, 0.0s]"},
         {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "[harness] turn 1"}]},
     ]
-    claude = providers.convert(responses, providers.RESPONSES, providers.ANTHROPIC)
+    claude = convert_view(responses, providers.RESPONSES, providers.ANTHROPIC)
     assert claude == [
         {"role": "user", "content": [
             {"type": "text", "text": "look"},
@@ -450,7 +450,7 @@ def test_transcripts_convert_between_responses_and_messages():
         {"role": "system", "content": "[harness] turn 1"},
     ]
     claude[1]["content"].insert(0, thinking("hmm", "sig"))
-    back = providers.convert(claude, providers.ANTHROPIC, providers.RESPONSES)
+    back = convert_view(claude, providers.ANTHROPIC, providers.RESPONSES)
     assert back == [
         {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "look"},
                                                         {"type": "input_image", "image_url": img}]},
@@ -459,7 +459,7 @@ def test_transcripts_convert_between_responses_and_messages():
         {"type": "function_call_output", "call_id": "call_1", "output": "a.txt\n[exit 0, 0.0s]"},
         {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "[harness] turn 1"}]},
     ]
-    chat = providers.convert(back, providers.RESPONSES, providers.CHAT)
+    chat = convert_view(back, providers.RESPONSES, providers.CHAT)
     assert chat == [
         {"role": "user", "content": [{"type": "text", "text": "look"},
                                      {"type": "image_url", "image_url": {"url": img}}]},
@@ -468,7 +468,7 @@ def test_transcripts_convert_between_responses_and_messages():
         {"role": "tool", "tool_call_id": "call_1", "content": "a.txt\n[exit 0, 0.0s]"},
         {"role": "user", "content": "[harness] turn 1"},
     ]
-    assert providers.convert(chat, providers.CHAT, providers.ANTHROPIC) == [
+    assert convert_view(chat, providers.CHAT, providers.ANTHROPIC) == [
         {"role": "user", "content": [
             {"type": "text", "text": "look"},
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]},
@@ -479,16 +479,47 @@ def test_transcripts_convert_between_responses_and_messages():
             {"type": "tool_result", "tool_use_id": "call_1", "content": "a.txt\n[exit 0, 0.0s]"}]},
         {"role": "user", "content": [{"type": "text", "text": "[harness] turn 1"}]},
     ]
-    assert providers.convert(back, providers.RESPONSES, "unknown") is None
+    assert convert_view(back, providers.RESPONSES, "unknown") is None
+
+
+def test_switch_preserves_inline_result_images_but_not_remote_messages_images():
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}
+    result = {"type": "tool_result", "tool_use_id": "id", "content": [text("chart"), image]}
+    url = "https://example.invalid/no.png"
+    remote = {"type": "image", "source": {"type": "url", "url": url}}
+    claude = [{"role": "user", "content": [result, remote]}]
+    converted = convert_view(claude, providers.ANTHROPIC, providers.RESPONSES)
+    assert converted[0] == {"type": "function_call_output", "call_id": "id", "output": "chart"}
+    assert converted[1]["content"] == [{"type": "input_image", "image_url": "data:image/png;base64,QUJD"}]
+    assert url not in str(converted) and "not inline data" in converted[2]["content"][0]["text"]
+    chat = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]
+    back = convert_view(chat, providers.CHAT, providers.ANTHROPIC)
+    assert url not in str(back) and "not inline data" in back[0]["content"][0]["text"]
+
+
+def test_switch_drops_foreign_signatures_but_same_view_is_lossless():
+    calls = [{"id": key, "type": "function", "function": {"name": "mlld", "arguments": "{}"},
+              "extra_content": {"google": {"thought_signature": "vendor-only"}}} for key in ("a", "b")]
+    chat = [{"role": "assistant", "content": "", "tool_calls": calls, "reasoning_content": "vendor-only"},
+            {"role": "tool", "tool_call_id": "a", "content": "first"},
+            {"role": "tool", "tool_call_id": "b", "content": "second"}]
+    assert convert_view(chat, providers.CHAT, providers.CHAT) == chat
+    claude = convert_view(chat, providers.CHAT, providers.ANTHROPIC)
+    assert "vendor-only" not in str(claude)
+    assert [use["id"] for use in claude[0]["content"]] == ["a", "b"]
+    assert [result["content"] for result in claude[1]["content"]] == ["first", "second"]
 
 
 def test_to_anthropic_sanitizes_tool_call_ids_that_violate_messages_api_pattern():
     bad_id = "call_abc|item_xyz_" + "0" * 80
     items = [{"type": "function_call", "call_id": bad_id, "name": "bash", "arguments": '{"command": "pwd"}'},
              {"type": "function_call_output", "call_id": bad_id, "output": "/tmp"}]
-    claude = providers.convert(items, providers.RESPONSES, providers.ANTHROPIC)
-    tid = claude[0]["content"][0]["id"]
-    assert len(tid) <= 64 and "|" not in tid and claude[1]["content"][0]["tool_use_id"] == tid
+    claude = convert_view(items, providers.RESPONSES, providers.ANTHROPIC)
+    assert claude[0]["content"][0]["id"] == claude[1]["content"][0]["tool_use_id"] == bad_id
+    sample = SimpleNamespace(cfg={"model": "claude-opus-5-5"}, prompt="test", items=claude)
+    wire = native_request(providers.ANTHROPIC, sample)["messages"]
+    tid = wire[0]["content"][0]["id"]
+    assert len(tid) <= 64 and "|" not in tid and wire[1]["content"][0]["tool_use_id"] == tid
 
 
 def test_deepseek_interleaved_thinking_sends_reasoning_content_and_fills_missing_field(tmp_path):

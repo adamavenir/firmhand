@@ -1146,35 +1146,6 @@ class StreamHost(SessionHost):
             self.stream_listener(kind, data)
         self.observe("stream", event=kind, data=data)
 
-    def switch_api(self, model: str, provider: str, **settings: Any) -> None:
-        """Interactive, between turns: move the session to another API (a /model pick of a model that another API
-        serves, e.g. Claude after GPT through one gateway). transcript.json is converted to that API's format, earlier
-        reasoning is left out (it only verifies for the model that wrote it), and the model is told."""
-        self.load_transcript_if_edited(when="between turns")
-        old = self.provider.name
-        items = _providers.convert(_images.capture(self), old, provider)
-        if items is None:
-            raise ValueError(f"a session cannot move from {old} to {provider}; start a new one with /new")
-        before, previous = len(self.items), self.cfg.get("model")
-        self.items = items
-        self.cfg.update(model=model, provider=provider, **settings)
-        if hasattr(self.provider, "close"):
-            self.provider.close()
-        self.provider = _providers.get(provider)
-        self.load_prompt()                               # the image note names the new format
-        self.request_ends = []
-        self._last_wire, self._keepalive_off = None, False
-        self.edited_pending = False
-        if before:
-            self.notes.append(f"[harness] the person switched the model from {previous} to {model}. "
-                              f"{self.h / 'transcript.json'} was converted to the "
-                              f"{_providers.FORMAT_NAMES.get(provider, provider)} API format; earlier reasoning could "
-                              f"not be carried over.")
-            self.journal("api_switch", model=model, before=old, after=provider, items_before=before,
-                         items_after=len(items))
-            self.save_transcript()
-            self.save_meta()
-
     def append_note(self, text: str) -> None:
         """A harness note to the model: a developer message, on Claude a mid-conversation system message where the
         model takes one (else user text), on Chat Completions user text."""

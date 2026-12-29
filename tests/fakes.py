@@ -24,6 +24,13 @@ PROMPT = PKG / "prompt.md"
 TEST_PRICING = {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5}
 
 
+def convert_view(items, src, dst):
+    from firmhand.host.stream import StreamingClient
+
+    with TemporaryDirectory() as root, StreamingClient(Path(root)).private_planner() as planner:
+        return planner.pure("session-view.mld", "convertView", items=items, src=src, dst=dst)
+
+
 def native_request(provider, sample, plan=False):
     """Run the real no-effects request builder without creating credentials or a provider connection."""
     from firmhand.host.stream import StreamingClient

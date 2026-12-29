@@ -15,7 +15,7 @@ import pytest
 from firmhand import cli, connections, copilot_bridge, session, ui
 from firmhand.runtime import auth, copilot, providers
 from firmhand.host.stream import StreamingClient as Agent
-from fakes import make_session, meta, transcript, shell_script
+from fakes import convert_view, make_session, meta, transcript, shell_script
 
 
 @pytest.fixture(autouse=True)
@@ -322,8 +322,8 @@ def test_provider_real_firmhand_loop_executes_mlld_and_sees_edited_transcript(tm
 def test_copilot_transcripts_convert_to_other_providers():
     items = [{"role": "user", "content": "hello"}]
     for target in (providers.CHAT, providers.RESPONSES, providers.ANTHROPIC):
-        converted = providers.convert(items, providers.COPILOT, target)
-        assert providers.convert(converted, target, providers.COPILOT) == items
+        converted = convert_view(items, providers.COPILOT, target)
+        assert convert_view(converted, target, providers.COPILOT) == items
 
 
 def fake_process(monkeypatch, script):

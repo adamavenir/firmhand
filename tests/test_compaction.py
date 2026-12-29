@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fakes import FakeResponses, make_session, say
+from fakes import convert_view, FakeResponses, make_session, say
 from fake_providers import FakeAnthropic, FakeChat, text as anthropic_text
 from firmhand.runtime import providers
 
@@ -20,7 +20,7 @@ def user(text):
 def history(provider="openai-responses"):
     items = [user("old user request\n" + "x" * 12000), say("old progress\n" + "y" * 6000),
              user("recent request\n" + "z" * 1200)]
-    return providers.convert(items, providers.RESPONSES, provider)
+    return convert_view(items, providers.RESPONSES, provider)
 
 
 @pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])

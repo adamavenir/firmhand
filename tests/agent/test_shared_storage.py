@@ -324,6 +324,40 @@ def test_replay_selects_view_and_draft_only_for_matching_checkpoint(shared_sessi
         assert window(draft, raw + b" ")["source"] == "edit"
 
 
+def test_switched_view_reopens_without_rewriting_protected_ids_or_replaying_old_reasoning(shared_session):
+    server, folder = shared_session
+    key = "call|long" * 10
+    call = fakes.call("mlld", 1, source="show 1") | {"call_id": key}
+    server.script.extend([[call], [fakes.say("accepted")]])
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        web.execute_script = lambda *a, **kw: "ok"
+        assert web.submit("first")[0] == "replied"
+        tag = replay_screen(folder)["account_tag"]
+        web.withheld.add(key)
+        web.items.insert(0, {"type": "reasoning", "encrypted_content": "old-reasoning"})
+        web.switch_api("claude-opus-5-5", "anthropic")
+        path = folder / "config.json"
+        cfg = json.loads(path.read_text())
+        path.write_text(json.dumps(dict(cfg, provider="anthropic", model="claude-opus-5-5")))
+        expected = web.items
+        assert "old-reasoning" not in str(expected)
+        assert str(expected).count("[withheld: secret]") == 1
+    replay = replay_screen(folder)
+    assert replay["account_tag"] == tag
+    assert [row["call_id"] for row in replay["items"] if row.get("call_id")] == [key, key]
+    assert "old-reasoning" not in str(replay["items"])
+    assert fakes.meta(folder)["model_calls"] == 2
+    for remove in (False, True):
+        if remove:
+            (folder / "transcript.json").unlink()
+        with contextlib.closing(stream.StreamingClient(folder)) as resumed:
+            resumed.start()
+            assert key in resumed.withheld
+            assert resumed.items == expected
+    assert len(server.requests) == 2
+
+
 def test_resume_projection_preserves_grouped_prefix_and_empty_fallback(provider_call):
     prefix = [dict(type="function_call", call_id=k, name="mlld", arguments="{}") for k in ("a", "b")]
     rows = prefix + [dict(type="function_call_output", call_id="a", output="first")]

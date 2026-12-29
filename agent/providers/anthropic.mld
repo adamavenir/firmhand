@@ -108,10 +108,19 @@ exe @joinResults(messages, msg) = [
   => [...@messages, @msg]
 ]
 
+>> The editable view, like the tape, retains the original withholding key across API switches.
+exe @wireBlock(block) = [
+  if @block.type == "tool_use" && @block.id.isString() [ => { ...@block, id: @toolId(@block.id) } ]
+  if @block.type == "tool_result" && @block.tool_use_id.isString() [
+    => { ...@block, tool_use_id: @toolId(@block.tool_use_id) }
+  ]
+  => @block
+]
+
 exe @nativeMessages(items, system) = [
   let @clean = for @row in @items [
     let @parts = @row.content
-    => @parts.isArray() ? { ...@row, content: @parts.filter(@sendable(@item)) } : @row
+    => @parts.isArray() ? { ...@row, content: @parts.filter(@sendable(@item)).map(@wireBlock(@item)) } : @row
   ]
   let @rows = @clean.filter(@item.content).reduce(@joinResults(@acc, @item), [])
   let @messages = for @msg in @rows [

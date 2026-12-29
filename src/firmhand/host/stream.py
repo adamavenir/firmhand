@@ -222,6 +222,43 @@ class StreamingClient(agent.StreamHost):
         self.destination.check(self, current)
         return current
 
+    def switch_api(self, model, provider, **settings):
+        # Like a shared shell result, the new view must survive a restart before the next request.
+        try:
+            with self._session_lock():
+                self.sync()
+                self._switch_view(model, provider, settings)
+        except (agent.SessionBusy, HistoryError) as exc:
+            raise ValueError(str(exc)) from None
+
+    def _switch_view(self, model, provider, settings):
+        self.load_transcript_if_edited(when="between turns")
+        old = self.provider.name
+        with self.private_planner() as planner:
+            items = planner.pure("session-view.mld", "convertView", src=old, dst=provider,
+                                 items=self.redact(imagefiles.capture(self)))
+        if not isinstance(items, list) or not all(isinstance(row, dict) for row in items):
+            raise ValueError(f"a session cannot move from {old} to {provider}; start a new one with /new")
+        before, previous = len(self.items), self.cfg.get("model")
+        self.items = items
+        self.cfg.update(model=model, provider=provider, **settings)
+        if hasattr(self.provider, "close"):
+            self.provider.close()
+        self.provider = providers.get(provider)
+        self.load_prompt()                               # the image note names the new format
+        self.request_ends = []
+        self._last_wire, self._keepalive_off = None, False
+        self.edited_pending = False
+        if before or self.saved_len:
+            self.notes.append(f"[harness] the person switched the model from {previous} to {model}. "
+                              f"{self.h / 'transcript.json'} was converted to the "
+                              f"{providers.FORMAT_NAMES.get(provider, provider)} API format; earlier reasoning could "
+                              f"not be carried over.")
+            self.journal("api_switch", model=model, before=old, after=provider, items_before=before,
+                         items_after=len(items))
+            self.save_transcript()
+            self.save_meta()
+
     def transfer_context(self):
         with self.private_planner() as edits:
             plan = edits.pure("resume.mld", "resumePlan", selection=None, current={}, requested=None,

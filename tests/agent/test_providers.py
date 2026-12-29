@@ -164,7 +164,8 @@ def test_model_transition_and_invalid_effort(launch, tmp_path, provider_call):
     body = provider_call("anthropicBody", module="./providers/anthropic.mld", cfg=cfg,
                          items=[dict(it, call_id=raw) for it in portable])
     call, result = body["messages"]
-    assert call["content"][0]["id"] == result["content"][0]["tool_use_id"] == run.providers._anthropic_id(raw, {})
+    expected = "abc_123abc_123abc_123abc_123abc_123abc_123abc_12_d6b8752fd97f"
+    assert call["content"][0]["id"] == result["content"][0]["tool_use_id"] == expected
 
 
 def test_provider_resume_pins_key_and_destination(launch, tmp_path, monkeypatch):
