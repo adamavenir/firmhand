@@ -453,9 +453,13 @@ def test_workspace_influence_survives_client_changes(shared_session, first, seco
     links = [row["payload"]["data"] for row in events if row["type"] == "firmhand.policy"]
     assert [link["id"] for link in links] == ["call_mlld_1", "call_mlld_2"]
     assert len({link["key"] for link in links}) == len({link["run"] for link in links}) == 2
+    batches = [row["payload"]["data"]["batch"] for row in events if row["type"] == "firmhand.batch"]
+    assert len(set(batches)) == 2
     project = [json.loads(line) for path in files for line in path.read_text().splitlines()]
     for index, link in enumerate(links):
-        assert set(link) == {"id", "session", "run", "key"} and link["session"] == key
+        assert set(link) == {"id", "session", "run", "key", "batch", "slot"}
+        assert link["session"] == key and link["slot"] == 1
+        assert link["batch"] == batches[index]
         assert any(row["type"] == "verdict" and row["session_id"] == link["run"] for row in project)
         # A preflight refusal has no script settlement; an admitted but denied command does.
         results = [row for row in project if row["payload"].get("tool_use_id") == link["key"]]
@@ -573,3 +577,39 @@ def test_stream_cancellation_releases_project_session(shared_session, monkeypatc
         assert web.submit("continue") == ("replied", "Done")
         assert web.meta["mlld_session"] == key
     assert "resumed" in str(server.requests[-1]["input"]) and not Path("unexpected").exists()
+
+
+def test_project_batch_lost_settlement_survives_replacement(shared_session, monkeypatch):
+    server, folder = shared_session
+    policy_workspace(".op:cmd")
+    scripts = ['show "prefix"', 'append "once" to "witness"', 'output "unexpected" to suffix']
+    server.script = [[fakes.call("mlld", n, source=s) for n, s in enumerate(scripts, 1)], [fakes.say("done")]]
+    original = Project.record
+    attempts = []
+
+    def lose_settlement(project, key, result):
+        attempts.append(key)
+        if len(attempts) == 2:
+            assert Path("witness").read_text().strip() == "once"
+            raise RuntimeError("lost settlement")
+        return original(project, key, result)
+
+    with contextlib.closing(stream.StreamingClient(folder)) as web, monkeypatch.context() as patch:
+        web.start()
+        patch.setattr(Project, "record", lose_settlement)
+        with pytest.raises(driver.Stop, match="policy history"):
+            web.submit("start")
+    assert len(server.requests) == 1 and len(attempts) == 2
+    assert driver.main(["--resume", folder.name, "-p", "continue"]) == 0
+    assert len(server.requests) == 2
+    results = [i["output"] for i in server.requests[-1]["input"] if i.get("type") == "function_call_output"]
+    assert len(results) == 3 and results[0].startswith("prefix")
+    assert "Outcome unknown" in results[1] and "Not started" in results[2]
+    assert Path("witness").read_text().strip() == "once" and not Path("suffix").exists()
+    events = history_events(folder)
+    batch, = [e["payload"]["data"] for e in events if e["type"] == "firmhand.batch"]
+    links = [e["payload"]["data"] for e in events if e["type"] == "firmhand.policy"]
+    assert [link["key"] for link in links] == attempts
+    assert [link["id"] for link in links] == batch["ids"][:2]
+    assert [(link["batch"], link["slot"]) for link in links] == [(batch["batch"], i) for i in (1, 2)]
+    assert batch["batch"] not in json.dumps(server.requests)

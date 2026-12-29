@@ -109,7 +109,7 @@ class WorkspaceTools:
     """Shared execution boundary for console and streaming turns."""
 
     def run_script(self, planner, call_id, args, number, seconds, *, history):
-        link = partial(history.policy_link, call_id) if history is not None else None
+        link = partial(history.policy_link, call_id, number) if history is not None else None
         dispatch = partial(self.dispatch, link=link)
         return self.host.execute_script(args, number, dispatch, partial(planner.tool_output, call_id),
                                         seconds=seconds, blocked=self.blocked)

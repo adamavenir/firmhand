@@ -147,6 +147,7 @@ def test_native_tape_record_shapes(launch, tmp_path, monkeypatch):
     assert assistant == {"kind": "assistant", "conversation": "main", "model": "fallback",
                          "toolUseIds": ["id"], "stopReason": "incomplete"}
     data = {"turn": 3, "usage": batch["usage"], "account_tag": "account", "notes": []}
+    assert len(intent["data"].pop("batch")) == 32
     assert intent == {"kind": "event", "type": "firmhand.batch", "data": {**data, "ids": ["id"], "output_count": 2}}
     assert call == [{"kind": "tool_call", "tool": tool, "toolUseId": "id", "args": {}}]
     assert failure == [{"kind": "tool_result", "tool": tool, "toolUseId": "id", "labels": [".untrusted"],
@@ -552,3 +553,46 @@ def test_summary_and_tool_events_match_live_and_replayed_without_a_terminal(laun
     assert live[3:5] == rows[3:5]
     assert rows[-1] == {"kind": "assistant", "text": "Final"}
     assert not any(hidden in json.dumps([live, rows]) for hidden in ("opaqueExample", "unrelatedPayload"))
+
+
+def test_private_policy_slots_only_link_once_in_the_current_opening(tmp_path, monkeypatch):
+    history = run.History("mlld", tmp_path)
+    writes = []
+    monkeypatch.setattr(history, "record", writes.append)
+    ids = ["same", "same"]
+
+    def open_batch():
+        history.record_checkpoint([dict(type="firmhand.batch", data=dict(ids=ids))], ids)
+        return writes[-1][0]["data"]["batch"]
+
+    def link(slot, key="same"):
+        history.policy_link(key, slot, "session", "check", "result")
+
+    first = open_batch()
+    for slot, key in [(True, "same"), (0, "same"), (3, "same"), (1, "foreign")]:
+        with pytest.raises(run.HistoryError):
+            link(slot, key)
+    link(1)
+    with pytest.raises(run.HistoryError):
+        link(1)
+    history.commit(dict(records=[dict(type="firmhand.context")], snapshot=False), [])
+    with pytest.raises(run.HistoryError):
+        link(2)
+    second = open_batch()
+    assert first != second
+    link(1)
+    link(2)
+    links = [item["data"] for item, in writes if item["type"] == "firmhand.policy"]
+    assert [(row["batch"], row["slot"]) for row in links] == [(first, 1), (second, 1), (second, 2)]
+
+    open_batch()
+
+    def lost_ack(records):
+        writes.append(records)
+        raise run.HistoryError("lost acknowledgement")
+
+    monkeypatch.setattr(history, "record", lost_ack)
+    with pytest.raises(run.HistoryError, match="lost acknowledgement"):
+        link(1)
+    with pytest.raises(run.HistoryError, match="Invalid project policy slot"):
+        link(1)

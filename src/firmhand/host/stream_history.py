@@ -109,7 +109,7 @@ class Recorder:
         if not records or records[-1].get("type") != kind or records[-1]["data"].get("turn") != meta["turn"]:
             raise HistoryError("Invalid session checkpoint")
         self.open()
-        self.history.record(records)
+        self.history.record_checkpoint(records, self.calls)
         host.last_account = self.account
         if not pending:
             host.committed_sha = host.transcript_sha

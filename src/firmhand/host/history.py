@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 
 from firmhand.runtime import mlldlive, providers
 
@@ -62,6 +63,7 @@ class History:
         self.live = mlldlive.LiveMlld([binary, "serve", "live", "--stdio"], str(directory),
                                       {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"]}, os.devnull)
         self.tape = None
+        self.clear_batch()
         self.withheld = set()
         self.on_wait = None
 
@@ -80,6 +82,7 @@ class History:
         return frame["result"]
 
     def open(self):
+        self.clear_batch()
         result = self.request("tape:open", name="history", host="firmhand", session=self.session,
                               basePath=str(self.directory), lockWaitMs=0)
         self.tape = result["tape"]
@@ -94,6 +97,7 @@ class History:
         return plan
 
     def close(self):
+        self.clear_batch()
         try:
             if self.tape:
                 self.request("tape:close", tape=self.tape)
@@ -122,10 +126,31 @@ class History:
             raise HistoryError("Invalid tool intent")
         self.record(records)
 
-    def policy_link(self, call_id, session, run, key):
+    def clear_batch(self):
+        self.batch_id, self.batch_calls, self.linked_slot = None, (), 0
+
+    def record_checkpoint(self, records, calls):
+        self.clear_batch()
+        # Turns can be rewound and providers may reuse IDs. Identify this particular opening,
+        # not a transport request or a credential. Both host paths use the same private shape.
+        if records[-1].get("type") != "firmhand.batch":
+            return self.record(records)
+        data = records[-1]["data"]
+        if not calls or data.get("ids") != calls:
+            raise HistoryError("Invalid pending tool batch")
+        data["batch"] = uuid.uuid4().hex
+        self.record(records)
+        self.batch_id, self.batch_calls, self.linked_slot = data["batch"], tuple(calls), 0
+
+    def policy_link(self, call_id, slot, session, run, key):
         # Private evidence, not approval or proof of execution. The check run and subsequent
         # classification-only result live in separate project tapes; only the latter carries key.
-        data = dict(id=call_id, session=session, run=run, key=key)
+        if (type(slot) is not int or not self.linked_slot < slot <= len(self.batch_calls)
+                or self.batch_calls[slot - 1] != call_id):
+            raise HistoryError("Invalid project policy slot")
+        data = dict(id=call_id, batch=self.batch_id, slot=slot, session=session, run=run, key=key)
+        # The tape may have committed even if its acknowledgement never arrives.
+        self.linked_slot = slot
         self.record([dict(kind="event", type="firmhand.policy", data=data)])
 
     def tool_output(self, key, text, limit, path, rc, duration, timeout, security):
@@ -284,6 +309,7 @@ class History:
         records = plan["records"]
         if plan["snapshot"]:
             records[-1]["data"]["replace"] = self.redact(items)
+        self.clear_batch()
         self.record(records)
 
     def record_opening(self, batch, replacement, account_tag):
@@ -292,9 +318,10 @@ class History:
         data["account_tag"] = account_tag
         if replacement is not None:
             data["replace"] = self.redact(replacement)
-        self.record(records)
+        self.record_checkpoint(records, batch["calls"])
 
     def recover(self, batch, items, account_tag):
+        self.clear_batch()
         # Recovery must be durable before the next driver starts or a new user message is recorded.
         self.write("checkpoint", batch=batch, model=None, notes=[], replacement=self.redact(items),
                    account=account_tag, pending=False, rollback=None)
