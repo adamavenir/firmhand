@@ -846,20 +846,9 @@ def fork_session(binary, source, turn):
             shutil.rmtree(temporary, ignore_errors=True)
 
 
-def new_conversation(cwd, overrides):
-    # Conversation storage only. Workspace policy continues to use the working directory.
-    directory = session.create(cwd, interactive=False, overrides=overrides, fit_reasoning=False)
-    try:
-        with (directory / "mlld-config.json").open("x", encoding="utf-8") as marker:
-            marker.write("{}\n")
-    except BaseException:
-        shutil.rmtree(directory, ignore_errors=True)
-        raise
-    return directory
-
-
 def save_branch(source, temporary, data):
-    target = new_conversation(Path.cwd(), {"provider": providers.RESPONSES})
+    target = session.create(Path.cwd(), interactive=False, overrides={"provider": providers.RESPONSES},
+                            fit_reasoning=False)
     try:
         info = agent.read_json(target / "session.json", {})
         branch = data["branch"]
@@ -1183,7 +1172,7 @@ def run_session(args, link, binary, screen):
     if args.resume is None:
         if not screen:
             project_ready(cwd, False, link.store)
-        directory = new_conversation(cwd, link.overrides(binary))
+        directory = session.create(cwd, interactive=False, overrides=link.overrides(binary), fit_reasoning=False)
         text = message.text
         context = native_context(binary, cwd, project=session.trust(cwd) is True)
         initial = context, Message(text + "\n", message.images, context_before=message.context_before)

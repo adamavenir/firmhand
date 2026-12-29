@@ -133,6 +133,7 @@ def test_rewind_revision_and_missing_working_file(shared_session, capsys):
 
 def test_interrupted_batch_resume(shared_session, monkeypatch):
     server, folder = shared_session
+    assert json.loads((folder / "mlld-config.json").read_text()) == {}
     server.script.extend([[fakes.call("mlld", n, source="show 1") for n in range(1, 4)], [fakes.say("done")]])
     with contextlib.closing(stream.StreamingClient(folder)) as web:
         web.start()

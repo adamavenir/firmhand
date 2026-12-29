@@ -562,7 +562,15 @@ def create(cwd: Path | None, *, interactive: bool, overrides: dict[str, Any] | N
            fit_reasoning: bool = True) -> Path:
     sid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
     d = sessions_dir() / sid
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, mode=0o700)
+    # Scope the conversation tape here even inside a checkout. Workspace policy still uses cwd.
+    try:
+        with (d / "mlld-config.json").open("x", encoding="utf-8") as marker:
+            marker.write("{}\n")
+    except BaseException:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+        raise
     if cwd is None:
         project = False
         # Outside the session: trashing its conversation must not remove files a branch still works on.
