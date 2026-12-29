@@ -28,7 +28,7 @@ def test_native_request_matches_responses_body(launch, tmp_path, provider_call, 
         {"type": "reasoning", "id": "rs", "encrypted_content": "enc", "summary": []},
         {"type": "message", "id": "m", "role": "assistant", "content": [{"id": "nested", "text": "ok"}]},
         fakes.call("mlld", 1, source='show "hi"', description="Say hello"),
-        worker.host.provider.tool_result("call_mlld_1", "hi"),
+        fakes.result_row(run.providers.RESPONSES, "call_mlld_1", "hi"),
         {"type": "other", "id": "keep", "extra": None},
     ]
     cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
@@ -114,10 +114,19 @@ def test_native_settings_match_reference_pricing(launch, tmp_path, provider_call
 ])
 def test_native_digest_matches_responses(provider_call, output):
     reply = {"status": "incomplete", "usage": {"input_tokens": 10}, "output": output}
-    items, calls, answer = run.providers.Responses().digest(reply)
-    assert provider_call("digest", reply=reply) == {
-        "reply": {**reply, "output": items}, "calls": calls, "answer": answer,
-    }
+    plan = provider_call("digest", reply=reply)
+    if output is None:
+        assert plan == {"reply": {**reply, "output": []}, "calls": [], "answer": ""}
+    elif len(output) == 3:
+        assert plan["answer"] == ""
+        assert plan["calls"] == [{"call_id": None, "name": None, "arguments": "false"}]
+        assert [row["content"] for row in plan["reply"]["output"][:2]] == [[], None]
+    else:
+        assert plan["answer"] == "first second third fourth"
+        assert [row["arguments"] for row in plan["calls"]] == [output[6]["arguments"], "{}", "{}"]
+        items = plan["reply"]["output"]
+        assert items[0] == output[2] and "extra" not in items[1] and items[2] == output[4]
+        assert "status" not in items[4] and items[5] == output[7]
 
 
 @pytest.mark.parametrize("top_level", [True, False])

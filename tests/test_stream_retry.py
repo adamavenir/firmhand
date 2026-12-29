@@ -198,11 +198,18 @@ def test_stream_native_digest_keeps_provider_history_private(client, monkeypatch
         adapter.bridge = Mock()
         adapter.bridge.request.return_value = {"authenticated": True, "login": "fixture-user"}
     client.cfg.update(provider=provider, max_turns=1, keep_reasoning_items=keep)
-    expected, _, text = adapter.digest(reply, keep)
-    result = adapter.tool_result(key, "ok")
-    monkeypatch.setattr(adapter, "tool_result", lambda *_: pytest.fail("legacy result construction"))
+    text = "private answer"
+    if provider == providers.RESPONSES:
+        thought = {"type": "reasoning", "encrypted_content": "opaque", "summary": []}
+        message = {"type": "message", "role": "assistant", "id": "msg1", "content": say(text)["content"]}
+        expected = ([thought] if keep else []) + [output[2], message, call]
+    elif provider == providers.ANTHROPIC:
+        blocks = (output[:2] if keep else []) + [{"type": "text", "text": text}, output[-1]]
+        expected = [{"role": "assistant", "content": blocks}]
+    else:
+        expected = [output if keep else {k: output[k] for k in ("role", "content", "tool_calls")}]
+    result = fakes.result_row(provider, key, "ok")
     monkeypatch.setattr(adapter, "send", send)
-    monkeypatch.setattr(adapter, "digest", lambda *_: pytest.fail("legacy reply digestion"))
     ran = []
     client.execute_script = lambda data, k, *a, **kw: ran.append((data["source"], kw["seconds"])) or "ok"
     client.script = [reply]
@@ -797,8 +804,6 @@ def test_stream_native_image_and_reasoning_repairs(client, monkeypatch, provider
                         {"role": "user", "content": [text, {"type": "image_url"}, {"type": "input_image"},
                                                       {"type": "image"}]}]
         count = 3
-    for method in ("strip_images", "strip_reasoning"):
-        monkeypatch.setattr(client.provider, method, lambda *_: pytest.fail("legacy repair"))
     client.script = [providers.HTTPStatusError(400, "invalid image or invalid reasoning signature")] * 3
     assert client.run_turn()[0] == "error"
     first, second, last = map(str, client.sends)
@@ -877,7 +882,7 @@ def test_parseable_cut_off_call_is_not_executable(client, monkeypatch, provider)
     client.execute_script = lambda args, k, *a, **kw: ran.append(k) or "unexpected"
     client.script = [reply]
     assert client.run_turn()[0] == "stopped_max_turns"
-    assert not ran and not client.provider.open_calls(client.items)
+    assert not ran and client.repair_tool_pairs() == 0
     assert "cut off before this call was complete" in str(client.items)
 
 
@@ -933,7 +938,7 @@ def test_stream_formatter_clips_public_windows_and_formats_hook_errors(client, m
 @pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
 def test_stream_result_only_accepts_the_pending_slot(provider):
     marker = "[withheld: secret]"
-    item = providers.PROVIDERS[provider]().tool_result("pending", marker)
+    item = fakes.result_row(provider, "pending", marker)
     assert stream.result_text(provider, item, "pending", {"pending"}) == marker
     with pytest.raises(stream.HistoryError):
         stream.result_text(provider, item, "other", set())
@@ -1066,7 +1071,7 @@ def test_stream_duplicate_ids_reject_only_the_malformed_batch(client, monkeypatc
     assert ran == [(2, 1), (2, 2), (3, 1), (3, 2)]
     assert client.meta["model_calls"] == 3 and client.meta["tool_calls"] == 4
     assert "source" not in str(client.sends[1])
-    expected = [client.provider.tool_result(c["call_id"], f"outcome {i}") for i, c in enumerate(batch * 2, 1)]
+    expected = [fakes.result_row(provider, c["call_id"], f"outcome {i}") for i, c in enumerate(batch * 2, 1)]
     assert [row for row in fakes.transcript(client.h) if row in expected] == expected
     for items in (client.sends[1], fakes.transcript(client.h)):
         assert str(items).count("duplicate tool call IDs") == 1
@@ -1085,8 +1090,12 @@ def test_interrupt_closes_only_pending_slots_even_if_an_older_call_reused_an_id(
     first, reused, protected = [c["call_id"] for c in calls]
 
     client.before_submit()
-    prior = dict(output=tool_output(provider, [calls[1]]))
-    client.items = adapter.digest(prior, True)[0] + [adapter.tool_result(reused, "earlier")]
+    prior = tool_output(provider, [calls[1]])
+    if provider == providers.ANTHROPIC:
+        prior = [{"role": "assistant", "content": prior}]
+    elif provider != providers.RESPONSES:
+        prior = [prior]
+    client.items = prior + [fakes.result_row(provider, reused, "earlier")]
     client.withheld.add(protected)
     client.script = [dict(status="completed", output=tool_output(provider, calls))]
     client.execute_script = lambda *a, **kw: "completed"
@@ -1094,20 +1103,18 @@ def test_interrupt_closes_only_pending_slots_even_if_an_older_call_reused_an_id(
     with pytest.raises(agent.Cancelled):
         client.submit("run again")
     saved = fakes.transcript(client.h)
-    assert saved[-3:] == [adapter.tool_result(first, "completed"),
-                          adapter.tool_result(reused, "[interrupted by the user before this finished]"),
-                          adapter.tool_result(protected, "[withheld: secret]")]
+    assert saved[-3:] == [fakes.result_row(provider, first, "completed"),
+                          fakes.result_row(provider, reused, "[interrupted by the user before this finished]"),
+                          fakes.result_row(provider, protected, "[withheld: secret]")]
     assert client.meta["tool_calls"] == 1 and client.meta["status"] == "idle"
 
 
 @pytest.mark.parametrize("stop", ["tool_start", "tool_end"])
-def test_interrupt_inside_tool_observer_keeps_exactly_one_result(client, monkeypatch, stop):
+def test_interrupt_inside_tool_observer_keeps_exactly_one_result(client, stop):
     def observe(kind, data):
         if kind == stop:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(client.provider, "open_calls", lambda *_: pytest.fail("scanned older calls"))
-    monkeypatch.setattr(client.provider, "tool_result", lambda *_: pytest.fail("constructed result after cancellation"))
     client.observer = observe
     client.execute_script = lambda *a, **kw: "done"
     client.script = [dict(status="completed", output=[fakes.call("mlld", 1, source="show 1")])]
@@ -1231,10 +1238,9 @@ def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provid
     monkeypatch.setattr(client, "process_script", protected)
     assert client.run_turn()[0] == "stopped_max_turns"
     assert "[withheld: secret]" in str(fakes.transcript(client.h))
-    adapter = providers.PROVIDERS[provider]()
-    replacement = adapter.tool_result(key, "replaced private result")
-    public = adapter.tool_result("other", "public result")
-    masked = adapter.tool_result(key, "[withheld: secret]")
+    replacement = fakes.result_row(provider, key, "replaced private result")
+    public = fakes.result_row(provider, "other", "public result")
+    masked = fakes.result_row(provider, key, "[withheld: secret]")
     pure = stream.History.pure
 
     def check(self, module, function, **args):
@@ -1260,7 +1266,7 @@ def test_stream_protected_ids_survive_new_turns_edits_and_restart(client, provid
 
 @pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
 def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, provider, monkeypatch):
-    adapter = client.provider = providers.PROVIDERS[provider]()
+    client.provider = providers.PROVIDERS[provider]()
     ids = ["first", "answered", "third"]
     if provider == providers.RESPONSES:
         messages = [{"type": "function_call", "call_id": k, "arguments": "private arguments"} for k in ids]
@@ -1271,10 +1277,14 @@ def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, p
         calls = [{"id": k, "function": {"arguments": "private arguments"}} for k in ids]
         messages = [{"role": "assistant", "tool_calls": calls}]
     client.items = [{"role": "user", "content": "private prompt"}, *messages,
-                    adapter.tool_result("answered", "private result"),
+                    fakes.result_row(provider, "answered", "private result"),
                     {"role": "user", "content": "private follow-up"}]
-    expected = list(client.items)
-    assert adapter.pair_calls(expected, agent.NO_RESULT) == 2
+    missing = [fakes.result_row(provider, key, agent.NO_RESULT) for key in ("first", "third")]
+    if provider == providers.ANTHROPIC:
+        blocks = [dict(row["content"][0], is_error=True) for row in missing]
+        missing = [{"role": "user", "content": blocks}]
+    at = -1 if provider == providers.RESPONSES else -2
+    expected = client.items[:at] + missing + client.items[at:]
     plans = []
     pure = stream.History.pure
 
@@ -1284,28 +1294,26 @@ def test_stream_pair_repair_only_sends_identifiers_and_preserves_order(client, p
         return pure(self, module, function, **args)
 
     monkeypatch.setattr(stream.History, "pure", check)
-    monkeypatch.setattr(adapter, "pair_calls", lambda *_: pytest.fail("used legacy repair"))
     assert client.repair_tool_pairs() == 2
     assert client.items == expected == fakes.transcript(client.h)
     assert plans and plans[0][0] == "edits.mld"
     assert client.repair_tool_pairs() == 0
-    assert not adapter.open_calls(client.items)
 
 
 @pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.COPILOT, providers.ANTHROPIC])
 def test_restart_repairs_reused_ids_in_their_own_batch(client, provider):
-    adapter = client.provider = providers.PROVIDERS[provider]()
+    client.provider = providers.PROVIDERS[provider]()
     if provider == providers.RESPONSES:
         call = {"type": "function_call", "call_id": "same"}
     elif provider == providers.ANTHROPIC:
         call = {"role": "assistant", "content": [{"type": "tool_use", "id": "same"}]}
     else:
         call = {"role": "assistant", "tool_calls": [{"id": "same"}]}
-    answer = adapter.tool_result("same", "completed")
+    answer = fakes.result_row(provider, "same", "completed")
     boundary = {"role": "user", "content": "next"}
     client.items = [call, boundary, call, answer, boundary, call]
     assert client.repair_tool_pairs() == 2
-    missing = adapter.tool_result("same", agent.NO_RESULT)
+    missing = fakes.result_row(provider, "same", agent.NO_RESULT)
     if provider == providers.ANTHROPIC:
         missing["content"][0]["is_error"] = True
     assert client.items == [call, missing, boundary, call, answer, boundary, call, missing]

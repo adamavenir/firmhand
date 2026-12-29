@@ -369,33 +369,6 @@ def viewed_images(before: list[Any], after: list[Any]) -> list[dict[str, int]] |
     return [image_size(d) for d in added]
 
 
-def strip_image_parts(items: list[dict[str, Any]]) -> int:
-    """Replace every input_image part in *items* with a short text stand-in. Returns how many were removed."""
-    removed = 0
-    for it in items:
-        content = it.get("content")
-        if not isinstance(content, list):
-            continue
-        kept: list[dict[str, Any]] = []
-        for part in content:
-            if isinstance(part, dict) and part.get("type") == "input_image":
-                removed += 1
-                kept.append({"type": "input_text", "text": "[harness] an attached image was removed because the API "
-                                                           "rejected it as invalid image data]"})
-            else:
-                kept.append(part)
-        it["content"] = kept
-    return removed
-
-
-def strip_reasoning_items(items: list[dict[str, Any]]) -> int:
-    """Remove every reasoning item from *items* in place. Returns how many were removed."""
-    kept = [it for it in items if it.get("type") != "reasoning"]
-    removed = len(items) - len(kept)
-    items[:] = kept
-    return removed
-
-
 def dev_message(text: str) -> dict[str, Any]:
     return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
 
@@ -711,9 +684,9 @@ class SessionHost:
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
 
-    def repair_tool_pairs(self, pair_calls: Callable | None = None) -> int:
+    def repair_tool_pairs(self, pair_calls: Callable) -> int:
         """Give tool calls left without a result (a crash mid-turn) an error result, so the next request is valid."""
-        added = (pair_calls or self.provider.pair_calls)(self.items, NO_RESULT)
+        added = pair_calls(self.items, NO_RESULT)
         if added:
             if self.structured_notes:
                 self.notes.append(dict(kind="missing", count=added))
@@ -1025,17 +998,12 @@ class SessionHost:
         cost = f"${self.meta['cost_usd']:.2f}" if self.meta.get("cost_known", True) else "cost unknown"
         self.log(f"finished: {status} after {self.meta['turn']} turns, {cost}")
 
-    def restore_sdk_window(self) -> None:
-        self.provider.apply_window(self)
-
     def prepare(self) -> None:
         self.state_loaded = True
         previous = getattr(self, "provider", None)
         if hasattr(previous, "close"):
             previous.close()
         self.provider = _providers.get(self.cfg.get("provider"))
-        if self.provider.name == _providers.COPILOT:
-            self.restore_sdk_window()
         self.load_prompt()
         self.meta["src_hash"] = src_hash(RUNTIME_DIR)   # the code running now is what is on disk
 

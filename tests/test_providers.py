@@ -10,7 +10,7 @@ from fake_providers import FakeAnthropic, FakeChat, text, thinking, tool_use
 from fakes import expected_prompt, load_runtime, make_session, meta, transcript
 from firmhand import session
 from firmhand.host.stream import StreamingClient
-from fakes import native_request
+from fakes import native_request, result_row
 from firmhand.runtime import providers
 
 
@@ -168,18 +168,20 @@ def test_anthropic_without_a_key_says_which_variable_to_set(tmp_path, monkeypatc
     assert "FH_ANTHROPIC_KEY" in meta(h)["finish_summary"]
 
 
-def test_anthropic_transcript_helpers():
+def test_anthropic_transcript_helpers(tmp_path):
     p = providers.Anthropic()
     msg = p.user([{"type": "input_text", "text": "look"}, {"type": "input_image", "image_url": "data:image/png;base64,QUJD"}])
     assert msg == {"role": "user", "content": [{"type": "text", "text": "look"},
                                                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]}
     calls = [tool_use("mlld", 1, source="run cmd { a }"), tool_use("mlld", 2, source="run cmd { b }")]
     items = [msg, {"role": "assistant", "content": [thinking("x", "s"), *calls]},
-             p.tool_result("toolu_mlld_1", "ok"),
+             result_row(p.name, "toolu_mlld_1", "ok"),
              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": [msg["content"][1]]}]}]
-    assert p.open_calls(items) == ["toolu_mlld_2"]
-    assert p.strip_images(items) == 2 and '"type": "image"' not in json.dumps(items)
-    assert p.strip_reasoning(items) == 1 and all(b["type"] != "thinking" for b in items[1]["content"])
+    client = StreamingClient(tmp_path)
+    client.provider, client.items = p, items
+    assert client.strip_rejected("images") and str(client.items).count(providers.IMAGE_REMOVED) == 2
+    assert client.strip_rejected("reasoning") and all(b["type"] != "thinking" for b in client.items[1]["content"])
+
     def agent(model, items=()):
         return type("A", (), {"cfg": {"model": model, "reasoning_effort": "high"}, "prompt": "p", "items": list(items),
                               "tools": []})()
@@ -205,7 +207,9 @@ def test_anthropic_transcript_helpers():
     calls = [{"role": "user", "content": "go"},
               {"role": "assistant", "content": [tool_use("mlld", 1, source="run cmd { a }")]},
              {"role": "system", "content": "status"}]
-    assert p.pair_calls(calls, "none") == 1 and p.pair_calls(calls, "none") == 0
+    with client.private_planner() as planner:
+        assert planner.pair_calls(calls, "none", p.name) == 1
+        assert planner.pair_calls(calls, "none", p.name) == 0
     assert calls[2] == {"role": "user",
                         "content": [{"type": "tool_result", "tool_use_id": "toolu_mlld_1", "content": "none",
                                      "is_error": True}]}
@@ -214,12 +218,9 @@ def test_anthropic_transcript_helpers():
             {"role": "assistant", "content": [thinking("t", "s")]},
             {"role": "user", "content": [{"type": "text", "text": "b"}]},
             {"role": "user", "content": [{"type": "text", "text": "c"}]}]
-    client = agent("claude-opus-5-5", msgs)
-    client.request_ends = [2, 3, 4]
-    with StreamingClient.private_planner(SimpleNamespace(withheld=set())) as planner:
-        params = planner.pure("providers/anthropic.mld", "streamRequest", items=msgs,
-                              cfg=dict(client.cfg, provider_history=True, request_ends=client.request_ends))
-    assert params["points"] == [0, 2]
+    client.items, client.request_ends = msgs, [2, 3, 4]
+    client.cfg["model"] = "claude-opus-5-5"
+    assert client.provider_request("none")[1] == [0, 2]
 
 
 def strict_pairing(reply):
@@ -327,19 +328,22 @@ def test_anthropic_joins_only_messages_made_of_tool_results():
     assert json.dumps(items) == before                          # the transcript is not rewritten
 
 
-def test_responses_and_chat_repair_tool_calls_without_a_result():
-    r = providers.Responses()
+def test_responses_and_chat_repair_tool_calls_without_a_result(tmp_path):
+    client = StreamingClient(tmp_path)
     items = [{"type": "message", "role": "user", "content": []},
              {"type": "function_call", "call_id": "a"}, {"type": "function_call", "call_id": "b"},
              {"type": "function_call_output", "call_id": "a", "output": "ok"},
              {"type": "message", "role": "developer", "content": []}]
-    assert r.pair_calls(items, "none") == 1
-    assert items[4] == {"type": "function_call_output", "call_id": "b", "output": "none"} and r.open_calls(items) == []
-    c = providers.Chat()
+    with client.private_planner() as planner:
+        assert planner.pair_calls(items, "none") == 1
+        assert planner.pair_calls(items, "none") == 0
+    assert items[4] == {"type": "function_call_output", "call_id": "b", "output": "none"}
     msgs = [{"role": "assistant", "content": None, "tool_calls": [{"id": "a"}, {"id": "b"}]},
             {"role": "tool", "tool_call_id": "a", "content": "ok"}, {"role": "user", "content": "next"}]
-    assert c.pair_calls(msgs, "none") == 1 and msgs[1] == {"role": "tool", "tool_call_id": "b", "content": "none"}
-    assert c.open_calls(msgs) == []
+    with client.private_planner() as planner:
+        assert planner.pair_calls(msgs, "none", providers.CHAT) == 1
+        assert planner.pair_calls(msgs, "none", providers.CHAT) == 0
+    assert msgs[1] == {"role": "tool", "tool_call_id": "b", "content": "none"}
 
 
 # ---- OpenAI-compatible Chat Completions ------------------------------------------------------------------------- #
@@ -395,14 +399,18 @@ def test_chat_service_that_ignores_stream_still_works(tmp_path):
     assert meta(h)["finish_summary"] == "json ok" and srv.requests[0]["reasoning"] == {"effort": "low"}
 
 
-def test_chat_transcript_helpers():
+def test_chat_transcript_helpers(tmp_path):
     p = providers.Chat()
     assert p.user([{"type": "input_text", "text": "hi"}]) == {"role": "user", "content": "hi"}
     img = p.user([{"type": "input_text", "text": "see"}, {"type": "input_image", "image_url": "data:image/png;base64,QQ=="}])
     assert img["content"][1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,QQ=="}}
     items = [{"role": "assistant", "content": None, "reasoning_content": "r",
-              "tool_calls": [{"id": "a", "function": {}}, {"id": "b", "function": {}}]}, p.tool_result("a", "ok"), img]
-    assert p.open_calls(items) == ["b"] and p.strip_images(items) == 1 and p.strip_reasoning(items) == 1
+              "tool_calls": [{"id": "a", "function": {}}, {"id": "b", "function": {}}]},
+             result_row(p.name, "a", "ok"), img]
+    client = StreamingClient(tmp_path)
+    client.provider, client.items = p, items
+    assert client.strip_rejected("images") and client.strip_rejected("reasoning")
+    assert "reasoning_content" not in client.items[0] and providers.IMAGE_REMOVED in str(client.items)
 
 
 # ---- sessions -------------------------------------------------------------------------------------------------- #

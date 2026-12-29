@@ -147,6 +147,17 @@ def call(name, k, **args):
             "arguments": json.dumps(args)}
 
 
+def result_row(provider, key, content):
+    """Expected tool result in the provider's editable view."""
+    if provider == "openai-responses":
+        return {"type": "function_call_output", "call_id": key, "output": content}
+    if provider == "anthropic":
+        block = {"type": "tool_result", "tool_use_id": key, "content": content}
+        return {"role": "user", "content": [block]}
+    assert provider in ("openai-chat", "copilot")
+    return {"role": "tool", "tool_call_id": key, "content": content}
+
+
 def say(text):
     return {"type": "message", "id": "msg1", "role": "assistant", "status": "completed",
             "content": [{"type": "output_text", "text": text, "annotations": []}]}

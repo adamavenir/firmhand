@@ -97,8 +97,10 @@ def test_repair_plan_pairs_each_group_in_dispatch_order(agent_mlld, tmp_path):
     items = [call("one"), call("two"), call("three"),
              {"type": "function_call_output", "call_id": "two", "output": "done"},
              {"type": "message", "role": "user", "content": "next"}, call("four")]
-    expected = list(items)
-    assert run.providers.Responses().pair_calls(expected, run.agent.NO_RESULT) == 3
+    def missing(key):
+        return {"type": "function_call_output", "call_id": key, "output": run.agent.NO_RESULT}
+
+    expected = [*items[:4], missing("one"), missing("three"), *items[4:], missing("four")]
     with contextlib.closing(run.History(agent_mlld, tmp_path)) as history:
         assert history.pair_calls(items, run.agent.NO_RESULT) == 3
         assert items == expected

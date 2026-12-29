@@ -1,23 +1,7 @@
-"""Model providers: how the transcript is sent to an API and how the reply is added back to it.
+"""Provider-specific editing views, credential lookup and platform transports.
 
-Each provider keeps the transcript in its own API's native format, so what the model edits in transcript.json is what
-is sent. The agent loop only uses this interface:
-
-  image_part                  what an image is called in this API's transcript format (fills {image_part} in the prompt)
-  user(parts)                 a user message from Responses-style parts (input_text / input_image)
-  note(text)                  a harness note or status line; add_note(agent, text) appends one where the API allows
-  tool_result(call_id, text)  the result of one tool call
-  digest(resp)                (items to append, tool calls, reply text) from a normalized response
-  open_calls(items)           call IDs that have no result yet (after an interrupt)
-  pair_calls(items, text)     give every call without a result an error result in place (after a crash); returns count
-  strip_images / strip_reasoning(items)   recoveries after the API rejects an image or a reasoning item
-  send(agent, token, kind)    one model call; returns the normalized response or raises
-
-A normalized response is a dict with "output" (provider-native output), "usage" in the Responses shape
-(input_tokens incl. cached, input_tokens_details.cached_tokens / cache_write_tokens, output_tokens), "status"
-("completed" or "incomplete"), "incomplete_details" and "model".
-
-Standard library only, except the Anthropic provider, which imports the official `anthropic` SDK when it is used.
+The mlld adapters build requests, digest replies and plan repairs. Python retains WebSocket steering,
+Vertex Claude and Copilot SDK access, local image reads and conversions when switching transcript formats.
 """
 from __future__ import annotations
 
@@ -179,12 +163,6 @@ def _data_url(url: str) -> tuple[str, str] | None:
     return head, data
 
 
-def _text(parts: Any) -> str:
-    if isinstance(parts, str):
-        return parts
-    return "".join(p.get("text", "") for p in parts or [] if isinstance(p, dict) and p.get("type") in ("text", "output_text"))
-
-
 IMAGE_REMOVED = "[harness] an attached image was removed because the API rejected it as invalid image data]"
 
 
@@ -205,80 +183,6 @@ class Responses:
 
     def add_note(self, agent: Any, text: str) -> None:
         agent.items.append(self.note(text))
-
-    def pair_calls(self, items: list[dict[str, Any]], text: str) -> int:
-        """Each output goes after the run of calls and outputs its call belongs to."""
-        have = {it.get("call_id") for it in items if it.get("type") == "function_call_output"}
-        out: list[dict[str, Any]] = []
-        pending: list[Any] = []
-        added = 0
-        for it in items + [{}]:
-            if pending and it.get("type") not in ("function_call", "function_call_output"):
-                out += [{"type": "function_call_output", "call_id": c, "output": text} for c in pending]
-                added += len(pending)
-                pending = []
-            if it:
-                out.append(it)
-            if it.get("type") == "function_call" and it.get("call_id") not in have:
-                pending.append(it.get("call_id"))
-        items[:] = out
-        return added
-
-    def tool_result(self, call_id: str, output: str) -> dict[str, Any]:
-        return {"type": "function_call_output", "call_id": call_id, "output": output}
-
-    def digest(self, resp: dict[str, Any], keep_reasoning: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
-        kept: list[dict[str, Any]] = []
-        text = ""
-        for it in resp.get("output") or []:
-            t = it.get("type")
-            if t == "reasoning":
-                if keep_reasoning and it.get("encrypted_content"):
-                    kept.append({k: it[k] for k in ("type", "id", "summary", "encrypted_content", "content") if k in it})
-            elif t == "message" and it.get("role") == "user":     # steered in mid-turn: the person's words
-                kept.append(it)
-            elif t == "message":
-                kept.append({"type": "message", "role": it.get("role", "assistant"), "id": it.get("id"),
-                             "content": it.get("content", [])})
-                text += _text(it.get("content"))
-            elif t == "function_call":
-                kept.append({k: it[k] for k in ("type", "id", "call_id", "name", "arguments") if k in it})
-            else:
-                kept.append(it)
-        calls = [{"call_id": it.get("call_id"), "name": it.get("name"), "arguments": it.get("arguments") or "{}"}
-                 for it in resp.get("output") or [] if it.get("type") == "function_call"]
-        return kept, calls, text
-
-    def open_calls(self, items: list[dict[str, Any]]) -> list[str]:
-        answered = {i.get("call_id") for i in items if i.get("type") == "function_call_output"}
-        return [i.get("call_id") for i in items if i.get("type") == "function_call" and i.get("call_id") not in answered]
-
-    def strip_images(self, items: list[dict[str, Any]]) -> int:
-        removed = 0
-        for it in items:
-            content = it.get("content")
-            if not isinstance(content, list):
-                continue
-            kept: list[dict[str, Any]] = []
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "input_image":
-                    removed += 1
-                    kept.append({"type": "input_text", "text": IMAGE_REMOVED})
-                else:
-                    kept.append(part)
-            it["content"] = kept
-        return removed
-
-    def strip_reasoning(self, items: list[dict[str, Any]]) -> int:
-        kept = [it for it in items if it.get("type") != "reasoning"]
-        removed = len(items) - len(kept)
-        items[:] = kept
-        return removed
-
-    # Output items go back without their IDs: with store=false nothing refers to them, and an
-    # upstream that pools connections rejects an ID minted on another connection
-    # ("input item ID does not belong to this connection", 2 of 6 replays of one request, 0 of 6 without IDs).
-    UNSENT_ID = ("message", "reasoning", "function_call")
 
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         cfg = agent.cfg
@@ -631,59 +535,6 @@ class Chat:
     def add_note(self, agent: Any, text: str) -> None:
         agent.items.append(self.note(text))
 
-    def tool_result(self, call_id: str, output: str) -> dict[str, Any]:
-        return {"role": "tool", "tool_call_id": call_id, "content": output}
-
-    def pair_calls(self, items: list[dict[str, Any]], text: str) -> int:
-        """Missing tool messages go right after their assistant message, which must be followed by tool messages."""
-        missing = set(self.open_calls(items))
-        added = 0
-        i = 0
-        while i < len(items):
-            ids = [c.get("id") for c in items[i].get("tool_calls") or []] if items[i].get("role") == "assistant" else []
-            new = [{"role": "tool", "tool_call_id": c, "content": text} for c in ids if c in missing]
-            items[i + 1:i + 1] = new
-            added += len(new)
-            i += 1 + len(new)
-        return added
-
-    def digest(self, resp: dict[str, Any], keep_reasoning: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
-        msg = dict(resp.get("output") or {"role": "assistant", "content": ""})
-        if not keep_reasoning:
-            for k in ("reasoning_content", "reasoning", "reasoning_details"):
-                msg.pop(k, None)
-        calls = [{"call_id": c.get("id"), "name": (c.get("function") or {}).get("name"),
-                  "arguments": (c.get("function") or {}).get("arguments") or "{}"} for c in msg.get("tool_calls") or []]
-        return [msg], calls, _text(msg.get("content"))
-
-    def open_calls(self, items: list[dict[str, Any]]) -> list[str]:
-        answered = {i.get("tool_call_id") for i in items if i.get("role") == "tool"}
-        return [c.get("id") for i in items if i.get("role") == "assistant" for c in i.get("tool_calls") or []
-                if c.get("id") not in answered]
-
-    def strip_images(self, items: list[dict[str, Any]]) -> int:
-        removed = 0
-        for it in items:
-            if isinstance(it.get("content"), list):
-                new = []
-                for part in it["content"]:
-                    if isinstance(part, dict) and part.get("type") in ("image_url", "input_image", "image"):
-                        removed += 1
-                        new.append({"type": "text", "text": IMAGE_REMOVED})
-                    else:
-                        new.append(part)
-                it["content"] = new
-        return removed
-
-    def strip_reasoning(self, items: list[dict[str, Any]]) -> int:
-        removed = 0
-        for it in items:
-            for key in ("reasoning_content", "reasoning", "reasoning_details"):
-                if key in it:
-                    del it[key]
-                    removed += 1
-        return removed
-
     def send(self, agent: Any, token: str | None, kind: str) -> dict[str, Any]:
         if not agent.cfg.get("api_base"):
             raise HTTPStatusError(400, json.dumps({"error": {"message": "openai-chat needs api_base, e.g. "
@@ -788,82 +639,6 @@ class Anthropic:
             items.append({"role": "system", "content": text})
         else:
             items.append(self.note(text))
-
-    def pair_calls(self, items: list[dict[str, Any]], text: str) -> int:
-        """Missing results go in a user message right after their assistant message. On the wire it is joined with
-        the results that follow (joined_results), and the API merges it with a user message after it, so the
-        tool_result blocks come first, as they must."""
-        missing = set(self.open_calls(items))
-        added = 0
-        i = 0
-        while i < len(items):
-            content = items[i].get("content")
-            ids = [b.get("id") for b in content if isinstance(b, dict) and b.get("type") == "tool_use"] \
-                if items[i].get("role") == "assistant" and isinstance(content, list) else []
-            blocks = [{"type": "tool_result", "tool_use_id": t, "content": text, "is_error": True}
-                      for t in ids if t in missing]
-            if blocks:
-                items.insert(i + 1, {"role": "user", "content": blocks})
-                added += len(blocks)
-                i += 1
-            i += 1
-        return added
-
-    def tool_result(self, call_id: str, output: str) -> dict[str, Any]:
-        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call_id, "content": output}]}
-
-    @staticmethod
-    def clean_block(block: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in block.items() if v is not None}
-
-    def digest(self, resp: dict[str, Any], keep_reasoning: bool = True) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
-        blocks = [self.clean_block(b) for b in resp.get("output") or []
-                  if keep_reasoning or b.get("type") not in ("thinking", "redacted_thinking")]
-        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
-        calls = []
-        cut = resp.get("stop_reason") in ("max_tokens", "refusal")
-        for b in blocks:
-            if b.get("type") == "tool_use":
-                calls.append({"call_id": b.get("id"), "name": b.get("name"), "arguments": json.dumps(b.get("input")),
-                              "invalid": "the response was cut off before this call was complete; it was not run"
-                              if cut else None})
-        return ([{"role": "assistant", "content": blocks}] if blocks else []), calls, text
-
-    def open_calls(self, items: list[dict[str, Any]]) -> list[str]:
-        answered = {b.get("tool_use_id") for i in items if i.get("role") == "user" and isinstance(i.get("content"), list)
-                    for b in i["content"] if isinstance(b, dict) and b.get("type") == "tool_result"}
-        return [b.get("id") for i in items if i.get("role") == "assistant" and isinstance(i.get("content"), list)
-                for b in i["content"] if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") not in answered]
-
-    def strip_images(self, items: list[dict[str, Any]]) -> int:
-        removed = 0
-
-        def clean(content: list[Any]) -> list[Any]:
-            nonlocal removed
-            out = []
-            for b in content:
-                if isinstance(b, dict) and b.get("type") == "image":
-                    removed += 1
-                    out.append({"type": "text", "text": IMAGE_REMOVED})
-                elif isinstance(b, dict) and b.get("type") == "tool_result" and isinstance(b.get("content"), list):
-                    out.append({**b, "content": clean(b["content"])})
-                else:
-                    out.append(b)
-            return out
-
-        for it in items:
-            if isinstance(it.get("content"), list):
-                it["content"] = clean(it["content"])
-        return removed
-
-    def strip_reasoning(self, items: list[dict[str, Any]]) -> int:
-        removed = 0
-        for it in items:
-            if it.get("role") == "assistant" and isinstance(it.get("content"), list):
-                kept = [b for b in it["content"] if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"))]
-                removed += len(it["content"]) - len(kept)
-                it["content"] = kept
-        return removed
 
     @staticmethod
     def valid_image_source(source: Any) -> bool:
@@ -1044,26 +819,6 @@ class Copilot(Chat):
 
     def __init__(self) -> None:
         self.bridge = None
-        self._applied: tuple[Any, Any] | None = None
-        self._ceiling = 0
-
-    def apply_window(self, agent: Any) -> None:
-        cfg = agent.cfg
-        sample = agent.meta.get("copilot_window")
-        if not isinstance(sample, dict) or sample.get("model") != cfg.get("model"):
-            return
-        limit = sample.get("limit")
-        if type(limit) is not int or limit <= 0:
-            return
-        # A previous measurement must not become a permanent ceiling if the active tier changes.
-        if self._applied != (cfg["model"], cfg.get("context_window")):
-            configured = cfg.get("context_window")
-            try:
-                self._ceiling = int(configured) if not isinstance(configured, bool) else 0
-            except (TypeError, ValueError, OverflowError):
-                self._ceiling = 0
-        cfg["context_window"] = min(limit, self._ceiling) if self._ceiling > 0 else limit
-        self._applied = (cfg["model"], cfg["context_window"])
 
     def close(self) -> None:
         if self.bridge is not None:

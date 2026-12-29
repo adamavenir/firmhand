@@ -271,7 +271,7 @@ def test_chat_generated_ids_reserve_later_ids_and_pair_results(tmp_path, stream)
         assert len(set(ids)) == 4 and all(ids)
         assert ids[1:] == ["call_0", "call_2", "call_0_1"]
         assert [m for m in messages if m["role"] == "tool"] == [
-            client.provider.tool_result(key, f"result {i}") for i, key in enumerate(ids, 1)]
+            fakes.result_row(client.provider.name, key, f"result {i}") for i, key in enumerate(ids, 1)]
     finally:
         srv.close()
 
@@ -294,14 +294,14 @@ def test_chat_rebuilds_in_mlld_after_gateway_rejects_options(tmp_path, monkeypat
 
 
 def anthropic_history(client):
-    result = client.provider.tool_result
     client.items = [
         {"role": "user", "content": [text("intro")]},
         {"role": "system", "content": "note"},
         {"role": "assistant", "content": [thinking("unsigned", ""), text(""), {"type": "redacted_thinking"}]},
         {"role": "assistant", "content": [thinking("signed", "opaque")]},
         {"role": "assistant", "content": [tool_use("mlld", 1), tool_use("mlld", 2)]},
-        result("toolu_mlld_1", "one"), result("toolu_mlld_2", "two"),
+        fakes.result_row(providers.ANTHROPIC, "toolu_mlld_1", "one"),
+        fakes.result_row(providers.ANTHROPIC, "toolu_mlld_2", "two"),
         {"role": "system", "content": "must demote"},
         {"role": "user", "content": [text("tail")]},
     ]
@@ -377,7 +377,7 @@ def test_copilot_sdk_import_keeps_message_indexes_and_inline_parts(tmp_path):
     calls = [{"id": i, "function": {"name": "mlld", "arguments": '{"source":"show 1"}'}} for i in ("a", "b")]
     client.items = [{"role": "user", "content": [part, photo, part]},
                     {"role": "assistant", "content": [part], "tool_calls": calls},
-                    *[client.provider.tool_result(i, [part]) for i in ("a", "b")],
+                    *[fakes.result_row(client.provider.name, i, [part]) for i in ("a", "b")],
                     {"role": "assistant", "content": "done"}]
     expected = copilot_bridge.history(client.items)
     body, points = client.provider_request("copilot")
@@ -449,7 +449,6 @@ def test_copilot_stream_window_uses_configured_cap_after_restart(tmp_path, monke
                     "_provider_context_window": next(limits)}
 
     monkeypatch.setattr(copilot, "Bridge", Bridge)
-    monkeypatch.setattr(providers.Copilot, "apply_window", lambda *_: pytest.fail("legacy window planner"))
     root = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="test", context_window=300000)
     initial = (root / "config.json").read_bytes()
     first = StreamingClient(root)

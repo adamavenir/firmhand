@@ -703,7 +703,7 @@ def test_auto_uses_the_active_window_instead_of_an_unrelated_catalog_default(tmp
     agent = Agent(d)
     agent.start()
     agent.meta["copilot_window"] = {"model": "auto", "limit": 200000}
-    agent.provider.apply_window(agent)
+    agent.restore_sdk_window()
     assert agent.cfg["context_window"] == 200000
 
 

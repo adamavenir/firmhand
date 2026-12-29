@@ -376,6 +376,11 @@ class StreamingClient(agent.StreamHost):
         if not isinstance(body, dict) or body.get("model") != model:
             raise HistoryError("Invalid provider request destination")
 
+    def prepare(self):
+        super().prepare()
+        if self.provider.name == providers.COPILOT:
+            self.restore_sdk_window()
+
     def restore_sdk_window(self):
         self.sdk_display = None
         sample = self.meta.get("copilot_window")

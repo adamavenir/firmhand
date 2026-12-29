@@ -15,8 +15,6 @@ def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
     monkeypatch.setattr(run.agent, "truncate_middle", Mock(side_effect=AssertionError("Python rendered tool output")))
     assert not hasattr(run.agent, "Agent")
-    monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
-    monkeypatch.setattr(run.providers.Responses, "tool_result", Mock(side_effect=AssertionError("Python tool result")))
     monkeypatch.setattr(run.providers, "deployment", Mock(side_effect=AssertionError("Python chose deployment")))
     batches = []
     accept = run.Driver.accept

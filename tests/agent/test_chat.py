@@ -51,7 +51,6 @@ def test_three_prompts_one_driver_then_resume(launch, tmp_path, updates, monkeyp
         return req
 
     monkeypatch.setattr(run.mlldlive.LiveMlld, "request", record)
-    monkeypatch.setattr(run.providers.Responses, "pair_calls", Mock(side_effect=AssertionError("Python repair")))
     monkeypatch.setitem(run.agent.DEFAULT_CONFIG, "max_turns", 2)
     server.script = [[fakes.call("mlld", 1, source='show "one"')], [fakes.say("First answer.")],
                      [fakes.call("mlld", 2, source='show "two"')], [fakes.say("Second answer.")],
