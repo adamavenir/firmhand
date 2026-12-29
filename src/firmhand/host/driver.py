@@ -307,7 +307,7 @@ class Driver(WorkspaceTools):
         self.host.cfg["provider"] = providers.RESPONSES
 
     def tool_mlld(self, args, number):
-        return self.run_script(self.history, self.tool_id, args, number, self.tool_timeout)
+        return self.run_script(self.history, self.tool_id, args, number, self.tool_timeout, history=self.history)
 
     def show_session(self, turn):
         cfg = self.host.cfg

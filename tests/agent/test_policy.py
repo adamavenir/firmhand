@@ -188,3 +188,21 @@ def test_account_override_only_on_resume(launch, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         run.main()
     assert exc.value.code == 2 and not server.requests
+
+
+def test_policy_check_write_failure_prevents_execution(launch, tmp_path, monkeypatch):
+    server, _ = launch
+    Path("mlld-config.json").write_text("{}")
+    original = run.History.record
+
+    def interrupt(history, records):
+        if any(row.get("type") == "firmhand.policy" for row in records):
+            raise run.HistoryError("policy link unavailable")
+        return original(history, records)
+
+    monkeypatch.setattr(run.History, "record", interrupt)
+    server.script = [[fakes.call("mlld", 1, source='output "effect" to unexpected')], [fakes.say("Unexpected.")]]
+    assert run.main() == 1
+    assert not Path("unexpected").exists() and len(server.requests) == 1
+    folder, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert "policy link unavailable" in fakes.meta(folder)["finish_summary"]

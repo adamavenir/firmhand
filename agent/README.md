@@ -161,6 +161,13 @@ not started. Unmatched dispatch IDs leave missing outcomes unknown; recovery nev
 `--history` and `--fork` see only completed checkpoints until `--resume` saves the recovered turn. A session
 that stopped before its first reply or batch record has no turn to recover.
 
+When both a private history and a project policy session are active, the host records `firmhand.policy` on the
+private tape after checking a tool and before executing it. Within the ordered batch, `id` is the original call,
+`session` and `run` identify the project check, and `key` identifies the separate classification-only result, if any.
+The link contains no script, output or approval. It does not show that execution started. An interrupted check can
+lack a link, and a linked check can lack a result. Neither absence proves that retrying is safe. A failed link write
+stops the batch. Transient streams without a conversation tape do not create a private history for this purpose.
+
 ## Providers
 
 Run `uv run firmhand` to set up a missing login. Between prompts:

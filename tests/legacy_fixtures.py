@@ -62,7 +62,7 @@ class PrivatePolicyFixture(StreamingClient):
         return self.execute_script(args, k, self._run_mlld)
 
     def _run_mlld(self, live: _mlldlive.LiveMlld, args: dict[str, Any], cmd: str, timeout: int,
-                  write: Callable[[str], None]) -> dict[str, Any]:
+                  write: Callable[[str], None], *, link=None) -> dict[str, Any]:
         self._check_cancel()
         host = self._mlld_host(live)
         if host:

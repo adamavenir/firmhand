@@ -83,7 +83,7 @@ class Project(mlldlive.HostSession):
         return project
 
     @classmethod
-    def execute(cls, host, live, args, cmd, timeout, write):
+    def execute(cls, host, live, args, cmd, timeout, write, *, link):
         project = cls.for_tool(host, live)
         if not project:
             return host.process_script(live, cmd, timeout, write)
@@ -91,6 +91,8 @@ class Project(mlldlive.HostSession):
             host.meta.update(mlld_session=project.key["session"], mlld_store=False)
             host.save_meta()
             key, check = project.check(args)
+            if link is not None:
+                link(project.key["session"], project.tape, key)
             verdict = check.get("verdict")
             if verdict != "allow":
                 reason = "requires approval" if verdict == "ask" else "denied"
@@ -106,18 +108,20 @@ class Project(mlldlive.HostSession):
 class WorkspaceTools:
     """Shared execution boundary for console and streaming turns."""
 
-    def run_script(self, history, call_id, args, number, seconds):
-        return self.host.execute_script(args, number, self.dispatch, partial(history.tool_output, call_id),
+    def run_script(self, planner, call_id, args, number, seconds, *, history):
+        link = partial(history.policy_link, call_id) if history is not None else None
+        dispatch = partial(self.dispatch, link=link)
+        return self.host.execute_script(args, number, dispatch, partial(planner.tool_output, call_id),
                                         seconds=seconds, blocked=self.blocked)
 
     def blocked(self, reason):
         self.tool_status = "blocked"
         return reason
 
-    def dispatch(self, live, args, cmd, timeout, write):
+    def dispatch(self, live, args, cmd, timeout, write, *, link):
         self.host._check_cancel()
         try:
-            result = Project.execute(self.host, live, args, cmd, timeout, write)
+            result = Project.execute(self.host, live, args, cmd, timeout, write, link=link)
         except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
             self.host._check_cancel()
             raise Stop("Cannot verify or update workspace policy history; check mlld and the project tape.") from exc

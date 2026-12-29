@@ -938,7 +938,8 @@ class StreamTurn(WorkspaceTools):
                      incomplete=resp.get("incomplete_details"))
 
     def execute_tool(self, args, number):
-        return self.run_script(self.planner, self.calls[number - 1]["call_id"], args, number, self.seconds)
+        return self.run_script(self.planner, self.calls[number - 1]["call_id"], args, number, self.seconds,
+                               history=self.recorder.history if self.recorder else None)
 
     def tool_exchange(self, name, action):
         host = self.host

@@ -122,6 +122,12 @@ class History:
             raise HistoryError("Invalid tool intent")
         self.record(records)
 
+    def policy_link(self, call_id, session, run, key):
+        # Private evidence, not approval or proof of execution. The check run and subsequent
+        # classification-only result live in separate project tapes; only the latter carries key.
+        data = dict(id=call_id, session=session, run=run, key=key)
+        self.record([dict(kind="event", type="firmhand.policy", data=data)])
+
     def tool_output(self, key, text, limit, path, rc, duration, timeout, security):
         # Neither raw protected output nor the large middle of a tool log should cross the RPC boundary.
         if key in self.withheld or mlldlive._secret(security):

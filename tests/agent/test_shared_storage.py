@@ -13,7 +13,7 @@ from firmhand import session
 from firmhand.host import driver, sessions, stream
 from firmhand.host.workspace import Project
 
-from .support import configure_api, replay_screen
+from .support import configure_api, history_events, replay_screen
 
 
 def test_hosted_clients_use_one_batch_protocol(shared_session, monkeypatch):
@@ -449,6 +449,39 @@ def test_workspace_influence_survives_client_changes(shared_session, first, seco
     authors = [json.loads(f.read_text().splitlines()[0])["payload"]["host"].get("author") for f in files]
     assert authors.count("model") == (2 if operation == ".op:cmd" else 1)
     assert all("private question" not in path.read_text() for path in files)
+    events = history_events(folder)
+    links = [row["payload"]["data"] for row in events if row["type"] == "firmhand.policy"]
+    assert [link["id"] for link in links] == ["call_mlld_1", "call_mlld_2"]
+    assert len({link["key"] for link in links}) == len({link["run"] for link in links}) == 2
+    project = [json.loads(line) for path in files for line in path.read_text().splitlines()]
+    for index, link in enumerate(links):
+        assert set(link) == {"id", "session", "run", "key"} and link["session"] == key
+        assert any(row["type"] == "verdict" and row["session_id"] == link["run"] for row in project)
+        # A preflight refusal has no script settlement; an admitted but denied command does.
+        results = [row for row in project if row["payload"].get("tool_use_id") == link["key"]]
+        assert len(results) == (0 if index and operation == ".op:tool:w" else 1)
+        assert link["key"] not in json.dumps(server.requests)
+        assert link["id"] not in json.dumps(project)
+
+
+def test_stream_policy_link_write_failure_stops_batch(shared_session, monkeypatch):
+    server, folder = shared_session
+    policy_workspace(".op:cmd")
+    server.script = [[fakes.call("mlld", n, source='output "effect" to unexpected') for n in (1, 2)]]
+    with contextlib.closing(stream.StreamingClient(folder)) as web:
+        web.start()
+        original = driver.History.record
+
+        def interrupt(history, records):
+            if any(row.get("type") == "firmhand.policy" for row in records):
+                raise stream.HistoryError("policy link unavailable")
+            return original(history, records)
+
+        monkeypatch.setattr(driver.History, "record", interrupt)
+        with pytest.raises(stream.HistoryError, match="policy link unavailable"):
+            web.submit("first")
+        assert not Path("unexpected").exists() and len(server.requests) == 1
+        assert web.meta["tool_calls"] == 1
 
 
 def test_missing_workspace_policy_history_stops_stream_batch(shared_session):
