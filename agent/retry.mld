@@ -57,6 +57,7 @@ exe @delayPlan(failure, previous, clock, limit, budget, deadline) = [
   let @checkingUsage = @failure.code == "subscription_sharing_usage_unavailable"
   let @reason = match [
     @failure.http == 400 => "unclassified HTTP 400"
+    @layer == "stream" && @failure.has_code && !@failure.code => "unclassified stream error"
     @failure.status == "network" => "network error"
     @failure.status == "rate_limit" => "rate limit"
     * => @checkingUsage ? "subscription usage check failed" : "temporary provider failure"

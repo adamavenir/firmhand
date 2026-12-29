@@ -431,7 +431,10 @@ completed tools. Headless runs still return a nonzero status. Provider diagnosti
 HTTP status and recognized protocol codes, never arbitrary error bodies.
 For an unclassified Responses failure, the terminal shows the event or JSON format and distinguishes
 a missing code from an unrecognized one. It withholds the raw code and message because either can contain
-private input.
+private input. On the ChatGPT subscription route, `error` and `response.failed` stream events with an
+unrecognized code retry the pending request under `stream_max_retries` and `retry_budget_s`. The journal
+records `unclassified stream error`, not the code or message. Known permanent errors, missing codes and
+malformed completions do not qualify for this fallback. No tool from a failed response runs.
 
 ChatGPT can report a temporary failure to check subscription usage after the stream opens
 (`subscription_sharing_usage_unavailable`). Firmhand retries the pending request within the stream retry

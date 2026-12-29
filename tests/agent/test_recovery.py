@@ -120,7 +120,7 @@ def test_provider_errors_are_sanitized(launch, tmp_path, monkeypatch, capsys, ki
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
     assert run.main() == 1
     execute.assert_not_called()
-    assert len(server.requests) == {"unknown": 5, "error": 6, "unavailable": 6}.get(kind, 1)
+    assert len(server.requests) == {"unknown": 5, "error": 6, "unavailable": 6, "unrecognized": 6}.get(kind, 1)
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert expected in fakes.meta(directory)["finish_summary"]
     out, err = capsys.readouterr()
@@ -642,3 +642,79 @@ def test_chatgpt_400_refuses_structured_detail_or_spent_retry(launch, monkeypatc
     assert run.main() == 1
     assert len(server.requests) == (2 if mixed else 1)
     assert store.access_token.call_count == 1
+
+
+@pytest.mark.parametrize("source", ["error", "response.failed"])
+def test_unknown_chatgpt_stream_code_continues_after_tool(launch, tmp_path, monkeypatch, capsys, source):
+    server, store = launch
+    original = fakes.send_sse
+    execute = Mock(return_value="one recorded result")
+    monkeypatch.setattr(run.Driver, "tool_mlld", execute)
+    private = "not_a_public_protocol_code"
+
+    def send(handler, events):
+        frames = list(events)
+        if len(server.requests) in (2, 3):
+            error = {"code": private, "message": "sensitive detail", "retry_after_ms": 0}
+            # Even a fully assembled tool item cannot be dispatched from a failed response.
+            frames[-1] = ({"type": source, **error} if source == "error" else
+                          {"type": source, "response": {"status": "failed", "error": error}})
+        original(handler, frames)
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    failed = [fakes.call("mlld", 2, source="show 999")]
+    server.script = [[fakes.call("mlld", 1, source="show 1")], failed, failed, [fakes.say("Recovered.")]]
+    assert run.main() == 0
+    execute.assert_called_once()
+    assert len(server.requests) == 4 and server.requests[1] == server.requests[2] == server.requests[3]
+    assert store.access_token.call_count == 1
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    meta = fakes.meta(directory)
+    assert meta["model_calls"] == meta["turn"] == 2 and meta["tool_calls"] == 1
+    assert "Recovered." in meta["finish_summary"]
+    assert replay_screen(directory)["items"] == fakes.transcript(directory)
+    rows = [json.loads(line) for line in (directory / "log" / "journal.jsonl").read_text().splitlines()]
+    retries = [row for row in rows if row["kind"] == "provider_retry"]
+    assert [row["attempt"] for row in retries] == [1, 2]
+    assert all(row["layer"] == "stream" and row["reason"] == "unclassified stream error" for row in retries)
+    output = "".join(capsys.readouterr())
+    for marker in [private, "sensitive detail"]:
+        assert marker not in output
+        assert all(marker.encode() not in path.read_bytes() for path in directory.rglob("*") if path.is_file())
+
+
+@pytest.mark.parametrize("settings, delay, attempts", [
+    ({"stream_max_retries": 0}, 0, 1), ({"stream_max_retries": 1}, 0, 2), ({"retry_budget_s": 0.1}, 500, 1),
+])
+def test_unknown_chatgpt_stream_code_is_bounded(launch, tmp_path, monkeypatch, settings, delay, attempts):
+    server, store = launch
+    config = tmp_path / ".firmhand" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps(settings))
+    original = fakes.send_sse
+
+    def send(handler, events):
+        original(handler, [{"type": "error", "error": {"code": "new_provider_code", "retry_after_ms": delay}}])
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    assert run.main() == 1
+    assert len(server.requests) == attempts and store.access_token.call_count == 1
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert "error, unrecognized error code" in fakes.meta(directory)["finish_summary"]
+
+
+@pytest.mark.parametrize("error", [
+    {"code": "novel_subcode", "type": "invalid_request_error"},
+    {"code": "novel_subcode", "type": "permission_error"},
+    {"code": "invalid_token"}, {"code": "insufficient_quota"}, {"code": "content_policy_violation"},
+])
+def test_chatgpt_terminal_stream_errors_do_not_probe(launch, monkeypatch, error):
+    server, store = launch
+    original = fakes.send_sse
+
+    def send(handler, events):
+        original(handler, [{"type": "error", "error": {**error, "retry_after_ms": 0}}])
+
+    monkeypatch.setattr(fakes, "send_sse", send)
+    assert run.main() == 1
+    assert len(server.requests) == store.access_token.call_count == 1

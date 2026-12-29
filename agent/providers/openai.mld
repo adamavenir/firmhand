@@ -15,6 +15,7 @@ const @permanent = [
   "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
   "chatpass_v2_invalid_authorization_context", "insufficient_quota", "quota_exceeded", "usage_limit_reached",
   "billing_hard_limit_reached", "invalid_api_key", "authentication_error", "permission_error",
+  "expired_token", "token_expired", "access_token_expired", "invalid_token", "invalid_grant",
   "invalid_request_error", "context_length_exceeded", "model_not_found", "content_policy_violation",
   "data_residency_mismatch", "bio_policy", "misalignment_policy_violation", "image_content_policy_violation"
 ]
@@ -78,7 +79,12 @@ exe @failure(body, http, advice, source = null) = [
     "failed_to_download_image", "image_file_not_found",
     "rate_limit_exceeded", "rate_limit_error", "bad_request", "unsupported_parameter", "invalid_tool_arguments"
   ]
-  let @codeName = @known.includes(@code) ? @code : null
+  >> A novel subcode can still identify a permanent failure through its enclosing error type.
+  let @codeName = match [
+    @known.includes(@code) => @code
+    @permanent.includes(@fields.type) => @fields.type
+    * => null
+  ]
   let @unknown = @source && !@codeName ? { source: @source, has_code: @code && @code != @source ? true : false } : {}
   let @failed = {
     status: @reason, "http"?: @http, "code"?: @codeName, category: @http ? "http" : "provider", ...@unknown
@@ -319,6 +325,12 @@ exe @complete(cfg, items) = [
   ]
   let @elapsed = @end.seconds - @start.seconds + (@end.nanos - @start.nanos) / 1000000000
   let @reply = @r.reply ?? @assemble(@r.body, @cfg.diagnostic, @retryAfter(@r.headers["retry-after"], @end))
+  >> Only the subscription stream: an unfamiliar terminal error can clear on the next request.
+  >> Never infer a retry from missing output, a malformed completion or an HTTP/JSON rejection.
+  let @terminal = @reply.source == "error" || @reply.source == "response.failed"
+  if @terminal && @reply.status == "failed" && @reply.has_code && !@reply.code && !@reply.repair [
+    => { ...@reply, layer: "stream" }
+  ]
   => { ...@reply, _latency_s: @elapsed > 0 ? @elapsed : 0 }
 ]
 
