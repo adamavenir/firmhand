@@ -1223,7 +1223,12 @@ def credential_commands(sub: Any, *, google: bool = True) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    raw = sys.argv[1:] if argv is None else list(argv)
+    if argv is None:
+        # Both the frozen launcher and python -m firmhand.cli enter here. The console passes
+        # explicit argv back for management commands only.
+        from firmhand.host.driver import console
+        return console()
+    raw = list(argv)
     if sys.platform == "win32" and not any(a in ("-h", "--help", "--version") for a in raw):
         print(
             "Firmhand does not run natively on Windows yet.\n"
@@ -1335,7 +1340,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--effort", default="low", choices=["low", "medium", "high"], help="reasoning effort (default low)")
     p.set_defaults(func=cmd_check)
     commands = set(sub.choices)
-    rest, first = first_message(sys.argv[1:] if argv is None else list(argv), commands)
+    rest, first = first_message(raw, commands)
     args = parse(parser, rest)
     args.first = first
     if first is not None and args.task is not None:

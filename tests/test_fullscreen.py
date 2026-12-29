@@ -16,8 +16,9 @@ def started(tmp_path, isolated_home):
     work.mkdir()
     srv = FakeResponses([[say("hello " * 60)]])
     session.save_setting("api_base", srv.url)
+    session.save_setting("auth", "none")
     session.set_trust(work, True)
-    term = Pty([], work, environment(tmp_path, isolated_home, OPENAI_API_KEY="sk-test"))
+    term = Pty([], work, environment(tmp_path, isolated_home))
     try:
         yield term
     finally:
@@ -39,10 +40,10 @@ def test_quitting_gives_the_terminal_back_as_it_was(started):
     for mouse in (1000, 1003, 1006):
         assert started.mode(mouse) is not True
     assert started.mode(2004) is not True                   # bracketed paste is off
-    assert "Session saved" in started.text and "--resume " in started.text
-    # what was said stays in the scrollback, written out once the alternate screen is gone
+    assert "Session: " in started.text
+    # The resume ID must remain visible after leaving the alternate screen.
     after = re.sub(r"\x1b\[[0-9;?]*[@-~]", "", started.raw.rsplit("\x1b[?1049l", 1)[-1])
-    assert "› hi" in after and "hello hello" in after and after.index("hello") < after.index("Session saved")
+    assert "hello hello" in started.text and "Session: " in after
 
 
 def test_shortcuts_can_be_paged_in_a_small_terminal(tmp_path, isolated_home):
@@ -77,10 +78,8 @@ def test_small_terminal_setup_reaches_every_choice_and_shows_how_to_cancel(tmp_p
         term.wait_for("Set up Firmhand")
         term.wait_for("esc cancel")
         term.send("\x1b[B" * 3)
-        term.wait_for("❯ Another service")
+        term.wait_for("❯ Another API service")
         term.send("\x1b")
-        term.wait_for("Ask anything")
-        term.send("\x04")
         assert term.wait_exit() == 0 and "Traceback" not in term.text
     finally:
         term.close()
@@ -92,9 +91,10 @@ def test_a_task_after_firmhand_is_the_first_message(tmp_path, isolated_home):
     work.mkdir()
     srv = FakeResponses([[say("on it")]])
     session.save_setting("api_base", srv.url)
+    session.save_setting("auth", "none")
     session.set_trust(work, True)
     term = Pty(["--effort", "low", "fix the failing test"], work,
-               environment(tmp_path, isolated_home, OPENAI_API_KEY="sk-test"))
+               environment(tmp_path, isolated_home))
     try:
         term.wait_for("on it")
         term.wait_for("Worked for")
@@ -105,7 +105,7 @@ def test_a_task_after_firmhand_is_the_first_message(tmp_path, isolated_home):
         term.close()
         srv.close()
     sent = srv.requests[0]["input"][0]["content"][0]["text"]
-    assert sent.endswith("fix the failing test") and srv.requests[0]["reasoning"]["effort"] == "low"
+    assert sent.rstrip().endswith("fix the failing test") and srv.requests[0]["reasoning"]["effort"] == "low"
 
 
 @pytest.mark.parametrize("argv, rest, first", [

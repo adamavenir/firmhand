@@ -1,4 +1,4 @@
-"""Run the original Python UI: its own process in a pseudo-terminal, so it takes the full screen. repl_driver
+"""Run the native terminal client: its own process in a pseudo-terminal, so it takes the full screen. repl_driver
 hands the UI a console and so never reaches that mode; what a terminal is left in afterwards only shows here."""
 from __future__ import annotations
 
