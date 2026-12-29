@@ -1,0 +1,42 @@
+>> Only the editor sees draft text, shell commands, credentials, paste bodies and paths.
+exe @submit(event, facts) = [
+  let @command = @event.command
+  if @command == null [
+    if @event.slash && !@event.path [
+      => { action: "warn", text: "Unknown command. See /help for available commands." }
+    ]
+    if @event.bangs [
+      let @shared = @event.bangs == 1
+      => { action: "shell", share: @shared, history: @shared }
+    ]
+    if @facts.needsLogin [
+      => { action: "warn", text: "Choose /login or /accounts before sending another message." }
+    ]
+    => { action: "prompt", history: true }
+  ]
+  if ["/quit", "/context"].includes(@command) && @event.hasArgument [
+    => { action: "hint", text: `Use ${@command} without arguments.` }
+  ]
+  if ["/login", "/accounts", "/logout"].includes(@command) [
+    if @event.hasArgument [
+      let @warning = "Use the command alone. Only enter credentials in the sign-in dialog."
+      => { action: "warn", clear: true, text: @warning }
+    ]
+    if !@facts.waiting || @facts.pending [
+      => { action: "hint", clear: true, text: "Manage credentials between prompts." }
+    ]
+    => { action: "credentials" }
+  ]
+  => match [
+    @command == "/quit" => { action: "quit" }
+    @command == "/context" => { action: "context" }
+    @command == "/tool" => { action: "tool" }
+    ["/sessions", "/resume", "/new", "/fork", "/rename"].includes(@command) => { action: "navigation" }
+    ["/model", "/provider", "/effort"].includes(@command) => { action: "target" }
+    ["/vim", "/mouse", "/thinking", "/theme"].includes(@command) => { action: "preference" }
+    ["/help", "/status", "/usage", "/skills", "/mcp", "/copy", "/export"].includes(@command) => { action: "local" }
+    * => bail "Unknown editor command"
+  ]
+]
+
+export { @submit }

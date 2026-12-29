@@ -400,70 +400,91 @@ class Composer(tui.InputArea):
         if host.shell:
             self.flash("Wait for the shell or press Esc to stop it")
             return
-        shell = self.shell_mode()
         name = text.split(maxsplit=1)[0]
         command = ui.ALIASES.get(name, name)
-        # Keep typos and unsupported local actions out of chat, prompt recall and steering. A path is not a command.
-        if name.startswith("/") and "/" not in name[1:] and command not in self.commands:
-            host.renderer.notice("Unknown command. See /help for available commands.", "warn")
-            return
-        if command in ("/quit", "/context") and text != name:
-            host.renderer.notice(f"Use {command} without arguments.")
-            return
-        if command in self.credentials and text != command:
+        command = command if command in self.commands else None
+        slash = name.startswith("/")
+        path = slash and "/" in name[1:]
+        bangs = 2 if draft.startswith("!!") else int(self.shell_mode())
+        plan = host._plan("submit", command=command, hasArgument=text != name, slash=slash, path=path, bangs=bangs)
+        match plan:
+            case {"action": ("warn" | "hint") as action, "text": str(note)}:
+                if plan.get("clear") and command in self.credentials:
+                    buf.reset()
+                host.renderer.notice(clean(note), "warn" if action == "warn" else "dim")
+                return
+            case {"action": "prompt", "history": True} if not bangs and (not slash or path) and not host.needs_login:
+                self._remember(draft, literal=True)
+                buf.reset()
+                self._text_changed()
+                self._queue(text, draft)
+                return
+            case {"action": "shell", "share": bool(share), "history": bool(recall)} if bangs:
+                # A malformed plan must never make private input shareable or eligible for recall.
+                if share == recall == (bangs == 1):
+                    if recall:
+                        self._remember(draft, literal=False)
+                    buf.reset()
+                    self._text_changed()
+                    host.start_shell(text[bangs:], share)
+                    return
+            case {"action": str(action)} if command:
+                buf.reset()
+                self._text_changed()
+                self._command(action, command, text[len(name):].strip())
+                return
+        if command in self.credentials:
             buf.reset()
-            host.renderer.notice("Use the command alone. Only enter credentials in the sign-in dialog.", "warn")
-            return
-        if command not in self.commands and not shell and host.needs_login:
-            host.renderer.notice("Choose /login or /accounts before sending another message.", "warn")
-            return
-        if command not in self.commands and not draft.startswith("!!"):
-            # A literal prompt must stay literal on recall, even after expanding a pasted block.
-            kept = host.for_history(draft).rstrip()
-            if not shell and kept.startswith("!"):
-                kept = " " + kept
-            history = buf.history.get_strings()
-            if kept and (not history or history[-1] != kept):
-                buf.history.append_string(kept)
-        buf.reset()
-        self._text_changed()
-        if shell:
-            host.start_shell(text)
-        elif command in self.navigation:
-            raw = " ".join(text.split()[1:]) or None
+        host.renderer.notice("Could not process local command." if command else "Could not process input.", "warn")
+
+    def _remember(self, draft, *, literal):
+        # A literal prompt must stay literal on recall, even after expanding a pasted block.
+        kept = self.host.for_history(draft).rstrip()
+        if literal and kept.startswith("!"):
+            kept = " " + kept
+        history = self.buffer.history
+        previous = history.get_strings()
+        if kept and (not previous or previous[-1] != kept):
+            history.append_string(kept)
+
+    def _command(self, action, command, arg):
+        host = self.host
+        if action == "navigation" and command in self.navigation:
+            raw = " ".join(arg.split()) or None
             host._dispatch("navigation", command=command, argument=decimal_token(raw),
                            display=clean(raw).strip() if raw else None)
-        elif command == "/quit":
+        elif action == "quit" and command == "/quit":
             self.app.exit()
             if host.busy:
                 host.interrupt()
-        elif command in ("/model", "/provider", "/effort"):
-            host._choose(*text.split())
-        elif command in self.credentials:
-            if not host.waiting or not host.messages.empty():
-                host.renderer.notice("Manage credentials between prompts.")
-                return
+        elif action == "target" and command in ("/model", "/provider", "/effort"):
+            host._choose(command, *arg.split())
+        elif action == "credentials" and command in self.credentials and not arg:
             host.viewing = False
             host.loading = True
             self.app.exit(result=command)
-        elif command in self.preferences:
-            host._preference(command, text[len(command):].strip())
-        elif command in ("/help", "/usage", "/status", "/copy", "/export", "/skills", "/mcp"):
-            host._local(command, text[len(command):].strip())
-        elif text == "/context":
+        elif action == "preference" and command in self.preferences:
+            host._preference(command, arg)
+        elif action == "local":
+            host._local(command, arg)
+        elif action == "context":
             host._toggle_context()
-        elif command == "/tool":
-            host._tool_command(text.removeprefix("/tool").strip())
+        elif action == "tool":
+            host._tool_command(arg)
         else:
-            host.viewing = False
-            host.waiting = False
-            expanded, images, labels, problems = host.compose(text)
-            for problem in problems:
-                host.renderer.notice(clean(problem), "warn")
-            message = attachments.Message(expanded, tuple(data for _, data in images), tuple(labels))
-            host.messages.put(Queued(message, draft, host.images, host.image_paths, host.pastes))
-            host.images, host.image_paths, host.pastes = {}, {}, {}
-            host.log.bottom()
+            host.renderer.notice("Could not process local command.", "warn")
+
+    def _queue(self, text, draft):
+        host = self.host
+        host.viewing = False
+        host.waiting = False
+        expanded, images, labels, problems = host.compose(text)
+        for problem in problems:
+            host.renderer.notice(clean(problem), "warn")
+        message = attachments.Message(expanded, tuple(data for _, data in images), tuple(labels))
+        host.messages.put(Queued(message, draft, host.images, host.image_paths, host.pastes))
+        host.images, host.image_paths, host.pastes = {}, {}, {}
+        host.log.bottom()
 
     def _bindings(self):
         keys = super()._bindings()
@@ -724,9 +745,8 @@ class Terminal(ui.PasteBuffer):
             return entry.draft
         return None
 
-    def start_shell(self, text):
-        share = not text.startswith("!!")
-        command = self.expand_pastes(text[1 if share else 2:]).strip()
+    def start_shell(self, text, share):
+        command = self.expand_pastes(text).strip()
         self.images, self.image_paths, self.pastes = {}, {}, {}
         if command:
             self.viewing = False
@@ -1001,11 +1021,18 @@ class Terminal(ui.PasteBuffer):
                                height=size.rows - 3, hint="↑/↓ choose  ·  Enter open  ·  Esc cancel")
 
     def _plan(self, kind, **event):
-        facts = dict(waiting=self.waiting, pending=not self.messages.empty(), session=self.session_id, turn=self.turn)
-        # The editor thread doesn't inherit the launcher's pinned project ContextVar.
-        module = self.controller.directory / "app/controller.mld"
+        facts = dict(waiting=self.waiting, pending=not self.messages.empty())
+        # A broken local command module must not prevent the next ordinary prompt. Use the same trusted
+        # snapshot for both calls: the editor thread doesn't inherit the launcher's project ContextVar.
+        if kind == "submit":
+            facts["needsLogin"] = self.needs_login
+            module, function = "input.mld", "submit"
+        else:
+            facts.update(session=self.session_id, turn=self.turn)
+            module, function = "controller.mld", "dispatch"
+        source = self.controller.directory / "app" / module
         try:
-            result = self.controller.request("call", module=str(module), function="dispatch", noEffects=True,
+            result = self.controller.request("call", module=str(source), function=function, noEffects=True,
                                              args=dict(event=dict(kind=kind, **event), facts=facts), timeout_s=2)
             return result.get("value") if isinstance(result, dict) else None
         except (HistoryError, OSError):

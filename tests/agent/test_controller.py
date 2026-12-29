@@ -82,3 +82,109 @@ def test_local_copy_and_export_stay_local(launch, tmp_path):
         assert copied == [("Older", "reply 2 from the end")]
         assert screen.messages.get_nowait() == ("/export", "file name.md")
     assert not server.requests
+
+
+def test_submission_routes_and_history(provider_call):
+    from firmhand.host.terminal import Composer
+
+    def plan(command=None, *, argument=False, bangs=0, path=False, slash=False, **facts):
+        event = dict(kind="submit", command=command, hasArgument=argument, bangs=bangs, slash=slash, path=path)
+        return provider_call("submit", module="./app/input.mld", event=event, facts={"waiting": True, **facts})
+
+    assert plan() == plan(slash=True, path=True) == {"action": "prompt", "history": True}
+    assert plan(slash=True)["action"] == "warn"
+    assert plan(needsLogin=True)["action"] == "warn"
+    assert plan(bangs=1, needsLogin=True) == {"action": "shell", "share": True, "history": True}
+    assert plan(bangs=2) == {"action": "shell", "share": False, "history": False}
+    for command in Composer.commands:
+        assert plan(command, needsLogin=True)["action"] not in ("prompt", "shell", "warn")
+        assert not plan(command).get("history")
+    for command in ("/context", "/quit"):
+        assert plan(command, argument=True) == {"action": "hint", "text": f"Use {command} without arguments."}
+    for command in Composer.credentials:
+        assert plan(command, argument=True)["clear"] is True
+        assert plan(command, waiting=False)["action"] == plan(command, pending=True)["action"] == "hint"
+        assert plan(command, needsLogin=True)["action"] == "credentials"
+
+
+def test_editor_submission_privacy_and_recall(launch, monkeypatch):
+    server, _ = launch
+    with navigation_terminal() as (keys, screen):
+        calls = []
+        request = screen.controller.request
+
+        def observe(method, **kwargs):
+            calls.append(kwargs["args"])
+            assert kwargs["noEffects"]
+            return request(method, **kwargs)
+
+        monkeypatch.setattr(screen.controller, "request", observe)
+        buf = screen.editor.buffer
+        keys.send_text("/login private-argument\r")
+        wait_until(lambda: any("sign-in dialog" in screen.log.plain(i) for i in range(len(screen.log.lines))))
+        assert not buf.text and not buf.history.get_strings()
+        keys.send_text("/typo-private details\r")
+        wait_until(lambda: any("Unknown command" in screen.log.plain(i) for i in range(len(screen.log.lines))))
+        assert buf.text == "/typo-private details" and screen.messages.empty()
+        screen.needs_login = True
+        keys.send_text("\x15not-sent-private\r")
+        wait_until(lambda: any("before sending" in screen.log.plain(i) for i in range(len(screen.log.lines))))
+        assert buf.text == "not-sent-private" and not buf.history.get_strings()
+        screen.needs_login = False
+        keys.send_text("\x15/tmp/private-path\r")
+        wait_until(lambda: screen.queued)
+        assert screen.queued == ["/tmp/private-path"] and buf.history.get_strings() == screen.queued
+        assert len(calls) == 4 and "private" not in str(calls)
+    assert not server.requests
+
+
+def test_failed_submission_keeps_draft_and_attachments(launch):
+    from firmhand.host import driver
+
+    server, _ = launch
+    (driver.AGENT_DIR / "app/input.mld").write_text('bail "unavailable"')
+    with navigation_terminal() as (keys, screen):
+        body = "pasted " * 300
+        token = screen.on_paste(body)
+        screen.images[1] = ("sample", b"image")
+        draft = token + "[Image #1]"
+        keys.send_text(draft + "\r")
+        wait_until(lambda: any("Could not process input" in screen.log.plain(i) for i in range(len(screen.log.lines))))
+        assert screen.editor.buffer.text == draft and screen.pastes == {1: body} and 1 in screen.images
+        assert screen.messages.empty() and not screen.editor.buffer.history.get_strings()
+    assert not server.requests
+
+
+def test_malformed_plan_never_sends_a_command_or_shares_private_shell(launch, monkeypatch):
+    server, _ = launch
+    with navigation_terminal() as (keys, screen):
+        monkeypatch.setattr(screen, "_plan", lambda *args, **kwargs: {"action": "prompt", "history": True})
+        keys.send_text("/status\r")
+        wait_until(lambda: any("Could not process local command" in screen.log.plain(i)
+                               for i in range(len(screen.log.lines))))
+        assert screen.messages.empty()
+        plan = {"action": "shell", "share": True, "history": True}
+        monkeypatch.setattr(screen, "_plan", lambda *args, **kwargs: plan)
+        keys.send_text("!!echo private\r")
+        wait_until(lambda: any("Could not process input" in screen.log.plain(i) for i in range(len(screen.log.lines))))
+        assert screen.messages.empty() and not screen.editor.buffer.history.get_strings()
+        assert not screen.shell and screen.editor.buffer.text == "!!echo private"
+    assert not server.requests
+
+
+def test_literal_paste_and_quit_alias(launch):
+    server, _ = launch
+    with navigation_terminal() as (keys, screen):
+        pasted = "!!literal " + "x" * 1600
+        token = screen.on_paste(pasted)
+        keys.send_text(token + "\r")
+        wait_until(lambda: screen.queued)
+        assert screen.messages.get_nowait().message.text == pasted
+        assert screen.editor.buffer.history.get_strings() == [" " + pasted]
+        keys.send_text("/exit extra\r")
+        wait_until(lambda: any("Use /quit without arguments" in screen.log.plain(i)
+                               for i in range(len(screen.log.lines))))
+        assert screen.editor.buffer.text == "/exit extra"
+        keys.send_text("\x15/exit\r")
+        assert screen.closed.wait(3)
+    assert not server.requests

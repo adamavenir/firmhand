@@ -226,6 +226,10 @@ The new connection uses its own model defaults unless overridden. A saved sessio
 
 ## Implementation
 
+- `app/input.mld` routes submitted editor input from its shape and a recognized command name, not raw drafts,
+  credential arguments or shell contents. It decides login restrictions, shell sharing and recall eligibility.
+  A separate pure call in the pinned controller interpreter keeps ordinary prompts independent of a failed
+  local command module. Editing, paste expansion and attachment handling stay in the terminal.
 - `app/controller.mld` dispatches terminal events in a separate, credential-free interpreter. `navigation.mld`
   plans session changes. `targets.mld` selects the model, provider and effort menus from displayable catalog data.
   `preferences.mld` plans display and input changes, including toggles and their persistent values.
