@@ -12,7 +12,7 @@ workspace execution. The project is bundled in the Python wheel. An experimental
 [standalone launcher](agent/README.md#standalone-workspace-execution) runs without Python using OpenAI or
 Anthropic API keys or an unkeyed endpoint.
 Terminal, standalone, web, desktop and ACP share one mlld turn loop and native HTTP stream readers.
-Web, desktop and ACP retain their existing editable session format. The benchmark runtime still uses the Python agent.
+Web, desktop and ACP retain their existing editable session format. Harbor runs the standalone launcher.
 
 ## Running
 

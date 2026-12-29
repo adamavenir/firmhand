@@ -199,6 +199,13 @@ def test_stalled_refresh_does_not_hold_up_command(tmp_path, monkeypatch, end):
     mod = load_runtime(h)
     agent = mod.Agent(h)
     disconnected = threading.Event()
+    times = {}
+
+    def observe(kind, data):
+        if kind in ("tool_start", "tool_end"):
+            times[kind] = time.monotonic()
+
+    agent.observer = observe
 
     def stall(handler, body):
         if end == "cancel":
@@ -214,7 +221,6 @@ def test_stalled_refresh_does_not_hold_up_command(tmp_path, monkeypatch, end):
 
     srv.answer_keepalive = stall
     try:
-        start = time.monotonic()
         if end == "cancel":
             with pytest.raises(mod.Cancelled):
                 agent.run()
@@ -222,7 +228,8 @@ def test_stalled_refresh_does_not_hold_up_command(tmp_path, monkeypatch, end):
             assert agent.run() == 0
             expected = "killed after 1s timeout" if end == "timeout" else "exit 0"
             assert expected in json.dumps(transcript(h))
-        assert time.monotonic() - start < 3
+        # Measure the tool itself, excluding mlld startup and the next inference.
+        assert times.get("tool_end", time.monotonic()) - times["tool_start"] < 3
         assert len(srv.keepalives) == 1 and disconnected.wait(1)
     finally:
         srv.close()

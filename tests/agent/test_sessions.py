@@ -182,7 +182,7 @@ def test_sessions_offline_workspace_only(launch, tmp_path, monkeypatch, capsys):
 
 def test_fork_offline_then_continue_independently(launch, tmp_path, monkeypatch, capsys):
     server, store = launch
-    monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
+    assert not hasattr(run.agent, "Agent")
     image = tmp_path / "workspace" / "example.gif"
     image.write_bytes(b"GIF89a")
 

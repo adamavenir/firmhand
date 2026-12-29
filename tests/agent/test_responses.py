@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 import fakes
+from legacy_fixtures import BillingReference
 from firmhand.host import driver as run
 
 
@@ -30,7 +31,7 @@ def test_native_request_matches_responses_body(launch, tmp_path, provider_call, 
         worker.host.provider.tool_result("call_mlld_1", "hi"),
         {"type": "other", "id": "keep", "extra": None},
     ]
-    reference = run.agent.Agent(tmp_path / "reference")
+    reference = BillingReference(tmp_path / "reference")
     reference.cfg.update(worker.host.cfg)
     reference.user, reference.prompt = worker.host.user, worker.host.prompt
     reference.items, reference.meta = worker.host.items, worker.host.meta.copy()
@@ -80,7 +81,7 @@ def test_native_settings_match_reference_pricing(launch, tmp_path, provider_call
     home.mkdir()
     pricing = {"input": 0.002, "long_above": 4000}
     (home / "models.json").write_text(json.dumps({"models": {model: {"pricing": pricing}}}))
-    reference = run.agent.Agent(tmp_path / "reference")
+    reference = BillingReference(tmp_path / "reference")
     reference.cfg.update(worker.host.cfg)
     expected = reference._rates(0)
     cfg = provider_call("settings", module="./settings.mld", **worker.settings_inputs())
@@ -133,7 +134,7 @@ def test_native_refusal_discards_pending_calls(provider_call, top_level):
 ])
 def test_native_usage_matches_python(launch, tmp_path, monkeypatch, rates):
     server, _ = launch
-    reference = run.agent.Agent(tmp_path / "reference")
+    reference = BillingReference(tmp_path / "reference")
     original = fakes.send_sse
     load = run.Driver.load_config
 
@@ -206,7 +207,7 @@ def test_response_plan_routes_answer_and_counts_only_consecutive_blanks(provider
 
 
 def test_native_balance_and_journal_match_python(tmp_path, provider_call):
-    reference = run.agent.Agent(tmp_path / "reference")
+    reference = BillingReference(tmp_path / "reference")
     reference.cfg.update(model="unpriced")
     cfg = {"model": reference.cfg["model"], "rates": {}, "long_above": run.agent.LONG_CONTEXT_ABOVE}
     balance = {key: reference.meta[key] for key in ("cost_usd", "cost_known", "model_latency_s")}

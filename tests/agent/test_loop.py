@@ -13,9 +13,8 @@ from .support import history_events
 
 def test_subscription_turn(launch, tmp_path, capsys, monkeypatch):
     server, store = launch
-    assert not issubclass(run.Driver, run.agent.Agent)
     monkeypatch.setattr(run.agent, "truncate_middle", Mock(side_effect=AssertionError("Python rendered tool output")))
-    monkeypatch.setattr(run.agent.Agent, "__init__", Mock(side_effect=AssertionError("Python agent created")))
+    assert not hasattr(run.agent, "Agent")
     monkeypatch.setattr(run.providers.Responses, "body", Mock(side_effect=AssertionError("Python built a request")))
     monkeypatch.setattr(run.providers.Responses, "digest", Mock(side_effect=AssertionError("Python parsed a reply")))
     monkeypatch.setattr(run.providers.Responses, "tool_result", Mock(side_effect=AssertionError("Python tool result")))
@@ -318,7 +317,6 @@ def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatc
     server, _ = launch
     execute = Mock(return_value="ran")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
-    monkeypatch.setattr(run.agent, "invalid_arguments", Mock(side_effect=AssertionError("Python validated arguments")))
     good = {"source": "show 42", "description": "Show the answer", "timeout_s": " 10 "}
     calls = [
         {**fakes.call("mlld", 1), "arguments": '{"source":"show 1",}'},
@@ -342,7 +340,7 @@ def test_rejected_tools_return_errors_in_call_order(launch, tmp_path, monkeypatc
     assert fakes.meta(directory)["tool_calls"] == len(calls)
 
 
-def test_native_tool_arguments_match_python(launch, monkeypatch):
+def test_native_tool_argument_validation(launch, monkeypatch):
     server, _ = launch
     arguments = [
         None, [], "text", False, {}, {"source": 1}, {"description": "x" * 600}, {"source": ""},
@@ -353,7 +351,14 @@ def test_native_tool_arguments_match_python(launch, monkeypatch):
     execute = Mock(return_value="ran")
     monkeypatch.setattr(run.Driver, "tool_mlld", execute)
     assert run.main() == 0
-    expected = [run.agent.invalid_arguments("mlld", args) for args in arguments]
+    missing = "mlld: missing or invalid argument(s) source; nothing was run. Received: "
+    expected = [
+        *(["mlld: arguments must be a JSON object; nothing was run"] * 4),
+        *(missing + json.dumps(args)[:500] for args in arguments[4:7]),
+        None, None,
+        *(["mlld: timeout_s must be a number of seconds; nothing was run"] * 5),
+        None, None, None, None,
+    ]
     outputs = [item["output"] for item in server.requests[1]["input"] if item["type"] == "function_call_output"]
     assert outputs == [error or "ran" for error in expected]
     assert [call.args[0] for call in execute.call_args_list] == [

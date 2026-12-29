@@ -56,7 +56,8 @@ def test_tier_reaches_the_wire_with_either_credential(tmp_path, monkeypatch, aut
                          api_key_env="OPENAI_API_KEY")
         mod = load_runtime(h)
         monkeypatch.setenv("OPENAI_API_KEY", "fixture-api-key")
-        monkeypatch.setattr(mod._auth.Store, "access_token", lambda self, force=False: "fixture-plan-token")
+        from fakes import signed_in_store
+        signed_in_store(mod._auth.home(), access="fixture-plan-token")
         agent = mod.Agent(h)
         agent.start()
         agent.steerable = transport != "http"
@@ -97,7 +98,8 @@ def test_rejected_tier_does_not_retry_downgrade_or_switch_credentials(tmp_path, 
         h = make_session(tmp_path, url, auth=auth, service_tier="priority", api_key_env="OPENAI_API_KEY")
         mod = load_runtime(h)
         monkeypatch.setenv("OPENAI_API_KEY", "fixture-api-key")
-        monkeypatch.setattr(mod._auth.Store, "access_token", lambda self, force=False: "fixture-plan-token")
+        from fakes import signed_in_store
+        signed_in_store(mod._auth.home(), access="fixture-plan-token")
         assert mod.Agent(h).run() != 0
     finally:
         srv.shutdown()

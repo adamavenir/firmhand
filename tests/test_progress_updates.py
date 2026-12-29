@@ -130,13 +130,13 @@ def test_elapsed_time_counts_tool_work_but_never_interrupts_it(tmp_path, monkeyp
         a = agent(tmp_path, srv, progress_updates=True)
         completed = []
 
-        def tool(args, n):
+        def tool(args, n, dispatch, render, **kwargs):
             assert progress.REMINDER not in json.dumps(a.items)
             clock.now += 61
             completed.append(True)
-            return "the long operation finished"
+            return render("the long operation finished", 40000, "", 0, "0.1", None, {})
 
-        a.tool_mlld = tool
+        a.execute_script = tool
         assert a.submit("long job") == ("replied", "Done.")
         assert completed == [True] and len(srv.requests) == 2
         assert progress.REMINDER in json.dumps(srv.requests[1])

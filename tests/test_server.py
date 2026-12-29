@@ -1402,10 +1402,7 @@ def test_streaming_controller_uses_native_tool_plans_and_turn_limits(project, mo
 
     monkeypatch.setattr(mlldlive.LiveMlld, "request", observe)
 
-    def no_legacy(*args, **kwargs):
-        raise AssertionError("streaming clients must not invoke the Python turn loop")
-
-    monkeypatch.setattr(agent.Agent, "run_turn", no_legacy)
+    assert not hasattr(agent, "Agent")
     actions = []
     service = stream.StreamTurn.service
 

@@ -39,7 +39,10 @@ exe @transportFailure(error) = [
   let @retryable = !@error.code && !@message.includes("certificate") && @message.includes("http request to ")
   let @network = @message.match(/network error:|connection failed:|timed out|timeout|dns error:/)
   let @closed = @message.includes("connection closed before http status line")
-  if @retryable && (@network || @closed) [ => { status: "network", layer: "request" } ]
+  if @retryable && (@network || @closed) [
+    let @refused = @message.includes("connection refused")
+    => { status: "network", layer: "request", "refused"?: @refused }
+  ]
   let @category = match [
     @message.includes("certificate") => "certificate"
     @message.includes("policy denied") => "policy"

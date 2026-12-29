@@ -359,7 +359,7 @@ def test_chat_rejects_partial_calls_and_refusals(provider_call):
 @pytest.mark.parametrize("host, model", [("api.mistral.ai", "mistral-large-4"), ("api.deepseek.com", "deepseek-v4"),
                                          ("openrouter.ai", "anthropic/claude-opus-4-8")])
 def test_chat_wire_parity(provider_call, tmp_path, host, model):
-    reference = run.agent.Agent(tmp_path / "reference")
+    reference = run.agent.StreamHost(tmp_path / "reference")
     reference.cfg.update(provider=run.providers.CHAT, api_base=f"https://{host}/v1", model=model,
                          reasoning_effort="high", max_output_tokens=123, request_extra={"temperature": 0.25})
     reference.user, reference.prompt = "example", "Instructions"

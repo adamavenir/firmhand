@@ -17,7 +17,7 @@ import pytest
 import test_web_e2e as e2e
 from fakes import FakeResponses, call, say, send_json, send_sse, stream_events, shell_script
 from firmhand import server, session
-from firmhand.runtime.agent import Agent
+from firmhand.host.stream import StreamingClient as Agent
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5E"
                        "rkJggg==")

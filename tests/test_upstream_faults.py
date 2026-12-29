@@ -14,18 +14,12 @@ def anthropic_session(tmp_path, url, monkeypatch):
                         pricing_per_token=None)
 
 
-def fast(h):
-    mod = load_runtime(h)
-    mod.RETRY_DELAY_S = 0.01
-    return mod
-
-
 def test_a_claude_stream_cut_before_message_stop_is_retried_not_kept(tmp_path, monkeypatch):
     srv = FakeAnthropic([("cut", [thinking("I'm thinking through how to", "")]),
                          [text("Done."), text("ok")]])
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch)
-        assert fast(h).Agent(h).run() == 0
+        assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
     assert len(srv.requests) == 2 and meta(h)["status"] == "done"
@@ -79,7 +73,7 @@ def test_responses_200_bodies_that_are_not_a_finished_response_are_retried(tmp_p
     srv = _Server(lambda handler, k, body: send_json(handler, 200, replies[k]))
     try:
         h = make_session(tmp_path, srv.url, stream=False)
-        assert fast(h).Agent(h).run() == 0
+        assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
     assert len(srv.requests) == 4 and meta(h)["status"] == "done"
@@ -115,7 +109,7 @@ def test_chat_json_replies_that_are_not_finished_are_retried(tmp_path, monkeypat
     srv = _Server(lambda handler, k, body: send_json(handler, 200, replies[k]))
     try:
         h = chat_session(tmp_path, srv.url, monkeypatch)
-        assert fast(h).Agent(h).run() == 0
+        assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
     assert len(srv.requests) == 4 and meta(h)["status"] == "done"

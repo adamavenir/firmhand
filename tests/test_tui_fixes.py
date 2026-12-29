@@ -11,7 +11,6 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import InMemoryHistory
@@ -23,6 +22,7 @@ from rich.console import Console
 from rich.text import Text
 
 from fakes import FakeResponses, call, say, shell_script
+from firmhand.host.stream import StreamingClient
 from firmhand import inputs, session, style, tui, ui
 from firmhand.runtime import agent as runtime
 from repl_driver import Driver, wait_until
@@ -217,7 +217,7 @@ def test_transport_fallback_is_shown_once_without_a_retry_count():
     assert not r.partial and "attempt" not in r.retrying
 
 
-def test_a_refused_connection_to_this_machine_is_said_soon_with_what_to_start(tmp_path, monkeypatch):
+def test_a_refused_connection_to_this_machine_is_said_soon_with_what_to_start(tmp_path):
     import socket
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -225,22 +225,21 @@ def test_a_refused_connection_to_this_machine_is_said_soon_with_what_to_start(tm
     s.close()                                                             # nothing listens there now
     d = session.create(tmp_path, interactive=True, overrides={
         "provider": "openai-chat", "api_base": f"http://127.0.0.1:{port}/v1", "model": "m", "api_key_env": None})
-    a = runtime.Agent(d)
+    a = StreamingClient(d)
     a.log_to_stderr = False
     a.start()
     waits = []
     a._sleep = lambda s: waits.append(s)
-    with pytest.raises(runtime.ModelError) as got:
-        a.call_model()
-    assert len(waits) == runtime.LOCAL_REFUSED_TRIES - 1                  # a couple of tries, not five minutes
-    text = a.failure_text(got.value)
+    status, text = a.run_turn()
+    assert status == "error"
+    assert len(waits) == 2
     assert f"nothing is listening at 127.0.0.1:{port}" in text and "start the server" in text
     assert runtime.refused_here(ConnectionRefusedError(), "http://localhost:1")
     assert not runtime.refused_here(ConnectionRefusedError(), "https://api.openai.com/v1")
 
 
 def test_a_refused_key_is_fixed_with_login_in_the_terminal(tmp_path):
-    a = runtime.Agent(session.create(tmp_path, interactive=True))
+    a = StreamingClient(session.create(tmp_path, interactive=True))
     a.start()
     err = runtime.ModelError(401, json.dumps({"error": {"message": "bad key"}}))
     assert "`firmhand login`" in a.failure_text(err)

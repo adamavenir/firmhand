@@ -49,7 +49,9 @@ exe @failure(body, http, advice) = [
   let @error = @body.isObject() ? (@body.error ?? @body) : @body
   let @fields = @error.isObject() ? @error : {}
   let @code = @error.isString() ? @error : (@fields.code ?? @fields.type)
-  let @category = @providerCode(@code)
+  >> Apple FM reports this as server_error even in a successful HTTP stream.
+  let @overflow = @fields.message == "The session's transcript exceeded the model's context size."
+  let @category = @providerCode(@overflow ? "context_length_exceeded" : @code)
   let @reason = @category.status
   let @failed = { status: @reason, "http"?: @http, "code"?: @category.code, category: @http ? "http" : "provider" }
   if @reason == "failed" && (!@category.permanent || @code == "invalid_request_error") [

@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from fakes import FakeResponses, call, make_session, say, transcript
+from firmhand.host.stream import StreamingClient
 from firmhand import cli, hooks, mcp, server, session, stats
 from firmhand.runtime import agent as runtime
 from firmhand.runtime import shellenv, wsclient
@@ -88,7 +89,7 @@ def test_pre_and_post_bash_hooks_block_and_record(tmp_path):
     ])
     try:
         h = make_session(tmp_path, srv.url)
-        agent = runtime.Agent(h)
+        agent = StreamingClient(h)
         hooks.attach(agent, h, tmp_path / "work")
         assert agent.run() == 0
     finally:
@@ -191,7 +192,7 @@ def test_wsclient_connect_proxy_and_responses_fallback_on_network_error(tmp_path
     srv = FakeResponses([[say("via-http")]])
     try:
         h = make_session(tmp_path, srv.url, mid_turn_steering=True)
-        agent = runtime.Agent(h)
+        agent = StreamingClient(h)
         agent.steerable = True
         monkeypatch.setattr(wsclient, "WebSocket", lambda *a, **kw: (_ for _ in ()).throw(OSError("proxy blocked")))
         assert agent.run() == 0
@@ -204,7 +205,7 @@ def test_wsclient_connect_proxy_and_responses_fallback_on_network_error(tmp_path
 # ---- 4. Concurrency lock, Content-Length validation, timeout bounds ------------------------------------------------ #
 def test_session_lock_rejects_concurrent_writer(tmp_path):
     h = make_session(tmp_path, "http://127.0.0.1:1")
-    a1, a2 = runtime.Agent(h), runtime.Agent(h)
+    a1, a2 = StreamingClient(h), StreamingClient(h)
     with a1._session_lock():
         with pytest.raises(runtime.SessionBusy):
             with a2._session_lock():
@@ -218,11 +219,11 @@ def test_main_leaves_a_busy_session_untouched(tmp_path, monkeypatch):
     meta_before = json.dumps({"turn": 4, "session_id": "keep-this"})
     (h / "transcript.json").write_text(transcript_before)
     (h / ".state" / "meta.json").write_text(meta_before)
-    agent = runtime.Agent(h)
+    agent = StreamingClient(h)
     agent.log_to_stderr = False
-    monkeypatch.setattr(runtime, "Agent", lambda: agent)
     with agent._session_lock():
-        assert runtime.main() == 2
+        with pytest.raises(runtime.SessionBusy):
+            agent.run()
     assert (h / "transcript.json").read_text() == transcript_before
     assert (h / ".state" / "meta.json").read_text() == meta_before
     assert not (h / ".state" / "last_error.txt").exists()
@@ -234,12 +235,11 @@ def test_main_does_not_truncate_when_metadata_is_malformed(tmp_path, monkeypatch
     transcript_before = json.dumps({"items": [{"role": "user", "content": "keep me"}]})
     (h / "transcript.json").write_text(transcript_before)
     (h / ".state" / "meta.json").write_text("{not json")
-    agent = runtime.Agent(h)
+    agent = StreamingClient(h)
     agent.log_to_stderr = False
-    monkeypatch.setattr(runtime, "Agent", lambda: agent)
-    assert runtime.main() == 1
+    with pytest.raises(json.JSONDecodeError):
+        agent.run()
     assert (h / "transcript.json").read_text() == transcript_before
-    assert "JSONDecodeError" in (h / ".state" / "last_error.txt").read_text()
 
 
 def test_server_rejects_negative_and_non_numeric_content_length(tmp_path):
@@ -262,11 +262,11 @@ def test_server_rejects_negative_and_non_numeric_content_length(tmp_path):
 
 def test_tool_mlld_validates_timeout_bounds(tmp_path):
     h = make_session(tmp_path, "http://127.0.0.1:1")
-    agent = runtime.Agent(h)
+    agent = StreamingClient(h)
     agent.start()
-    assert "between 1 and 86400" in agent.tool_mlld({"source": "run cmd { echo hi }", "timeout_s": 0}, 1)
-    assert "between 1 and 86400" in agent.tool_mlld({"source": "run cmd { echo hi }", "timeout_s": -5}, 2)
-    assert "between 1 and 86400" in agent.tool_mlld({"source": "run cmd { echo hi }", "timeout_s": 999999}, 3)
+    for number, value in enumerate((0, -5, 999999), 1):
+        result = agent.execute_script({"source": "run cmd { echo hi }", "timeout_s": value}, number, None)
+        assert "between 1 and 86400" in result
 
 
 # ---- 5. Doctor, GC, Catalog sync, Stats, Snapshots, MCP sanitization & persistent daemon --------------------------- #

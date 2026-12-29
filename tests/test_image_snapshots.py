@@ -10,7 +10,7 @@ from fake_providers import FakeChat
 from fakes import FakeResponses, make_session, say, transcript
 from firmhand import session
 from firmhand.runtime import providers
-from firmhand.runtime.agent import Agent
+from firmhand.host.stream import StreamingClient as Agent
 from test_anthropic_images import PNG
 
 
@@ -38,6 +38,7 @@ def test_snapshot_is_stable_across_edits_restarts_and_same_name_reuse(tmp_path):
         path.write_bytes(PNG)
         a = Agent(h)
         a.start()
+        a.before_submit()
         add(h, picture(path.as_uri()), picture(path.name))
         assert a.submit("inspect")[0] == "replied"
         first = sent_images(srv.requests[0])
@@ -66,6 +67,7 @@ def test_missing_or_invalid_image_does_not_remove_valid_neighbors(tmp_path):
         (work / "b.png").write_text("not an image")
         agent = Agent(h)
         agent.start()
+        agent.before_submit()
         agent.items = [agent.provider.user([{"type": "input_image", "image_url": url} for url in
                        ("a.png", "./b.png", "file:///nonexistent/image.png", "https://example.test/ok.png")])]
         agent.save_transcript()
@@ -113,6 +115,7 @@ def test_only_explicit_local_user_attachments_are_read(tmp_path, bad):
         add(h, picture(bad), {"type": "text", "text": "file:///tmp/text.png"})
         a = Agent(h)
         a.start()
+        a.before_submit()
         a.save_meta()
         assert a.run() == 0
         sent = srv.requests[0]["messages"][1]["content"]
@@ -132,6 +135,7 @@ def test_oversize_and_damaged_snapshots_are_not_sent(tmp_path):
         (work / "large.png").write_bytes(PNG + b"oversize")
         a = Agent(h)
         a.start()
+        a.before_submit()
         add(h, picture("small.png"), picture("large.png"))
         assert a.submit("inspect")[0] == "replied"
         assert len(sent_images(srv.requests[0])) == 1
@@ -149,7 +153,10 @@ def test_legacy_history_resolves_localhost_uri_before_first_request(tmp_path):
         path = tmp_path / "work" / "plot #1.png"
         path.write_bytes(PNG)
         add(h, picture(path.as_uri().replace("file:///", "FILE://localhost/")))
-        Agent(h).save_meta()
+        a = Agent(h)
+        a.start()
+        a.before_submit()
+        a.save_meta()
         assert Agent(h).run() == 0
         assert sent_images(srv.requests[0])[0]["url"].endswith(base64.b64encode(PNG).decode())
         assert "firmhand-image:" in json.dumps(transcript(h))

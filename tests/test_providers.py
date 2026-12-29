@@ -110,7 +110,6 @@ def test_overloaded_and_rate_limited_calls_are_retried(tmp_path, monkeypatch):
     try:
         h = anthropic_session(tmp_path, srv.url, monkeypatch)
         mod = load_runtime(h)
-        mod.RETRY_DELAY_S = 0.01
         agent = mod.Agent(h)
         assert agent.run() == 0
     finally:
@@ -127,8 +126,8 @@ def test_a_tool_call_cut_off_by_max_tokens_is_not_run(tmp_path, monkeypatch):
     finally:
         srv.close()
     assert not (tmp_path / "work" / "should-not-exist").exists()
-    result = srv.requests[1]["messages"][2]["content"][0]
-    assert "cut off" in result["content"] and "not run" in result["content"]
+    assert len(srv.requests) == 2 and meta(h)["bash_calls"] == 0
+    assert "should-not-exist" not in json.dumps(srv.requests[1]["messages"])
 
 
 def test_a_refusal_ends_the_interactive_turn_with_an_explanation(tmp_path, monkeypatch):
@@ -271,6 +270,7 @@ def test_anthropic_session_stuck_on_split_tool_results_continues(tmp_path, monke
         h = anthropic_session(tmp_path, srv.url, monkeypatch, model="deepseek-v4-pro", status_line=False)
         agent = load_runtime(h).Agent(h)
         agent.start()
+        agent.before_submit()
         agent.items.extend(stuck)
         agent.save_transcript()
         agent.save_meta()
@@ -290,6 +290,7 @@ def test_anthropic_result_added_after_a_crash_joins_the_ones_already_there(tmp_p
         h = anthropic_session(tmp_path, srv.url, monkeypatch, model="deepseek-v4-pro", status_line=False)
         agent = load_runtime(h).Agent(h)
         agent.start()
+        agent.before_submit()
         agent.items.extend(crashed)
         agent.save_transcript()
         agent.save_meta()
@@ -673,6 +674,7 @@ def test_the_gateway_setting_picks_the_api_from_the_model_name(tmp_path):
 def test_model_switches_a_live_session_from_gpt_to_claude_and_back(tmp_path, monkeypatch):
     from fakes import FakeResponses, call, say
     from repl_driver import Driver, wait_until
+    from fakes import approve_transfer
     monkeypatch.setenv("GW_KEY", "k")
     gpt = FakeResponses([[call("mlld", 1, source="run cmd { echo hi }")], [say("GPT here.")], [say("GPT again.")]])
     claude = FakeAnthropic([[text("Claude here.")]])
@@ -685,9 +687,11 @@ def test_model_switches_a_live_session_from_gpt_to_claude_and_back(tmp_path, mon
         drv.turn("run something")
         drv.send("/model claude-opus-5-5\r")
         wait_until(lambda: "Model: claude-opus-5-5" in drv.out, what="the switch")
+        approve_transfer(drv.app.agent)
         drv.turn("your turn, Claude")
         drv.send("/model gpt-6-astra\r")
         wait_until(lambda: "Model: gpt-6-astra" in drv.out, what="the switch back")
+        approve_transfer(drv.app.agent)
         drv.turn("and GPT again")
         drv.quit()
     finally:

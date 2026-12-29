@@ -8,7 +8,8 @@ import shutil
 
 import pytest
 
-from fakes import load_runtime, make_session
+from fakes import make_session
+from legacy_fixtures import PrivatePolicyFixture
 from firmhand import session
 from firmhand.runtime import mlldlive
 from test_mlld_live import server
@@ -31,8 +32,7 @@ export { @rules }
 
 def test_project_influence_persists_across_restart_and_branch(tmp_path, installed_mlld):
     h, work = policy_project(tmp_path, installed_mlld)
-    mod = load_runtime(h)
-    agent = mod.Agent(h)
+    agent = PrivatePolicyFixture(h)
     agent.start()
     attempt = {"source": "run cmd { touch unexpected }"}
     try:
@@ -52,7 +52,7 @@ def test_project_influence_persists_across_restart_and_branch(tmp_path, installe
     for fork in (False, True):
         target = session.fork(h, items=[]) if fork else h
         original = saved.read_bytes()
-        agent = mod.Agent(target)
+        agent = PrivatePolicyFixture(target)
         agent.start()
         try:
             assert "denied" in agent.tool_mlld(attempt, 3)
@@ -62,7 +62,7 @@ def test_project_influence_persists_across_restart_and_branch(tmp_path, installe
         if fork:
             assert saved.read_bytes() == original
     saved.unlink()
-    agent = mod.Agent(h)
+    agent = PrivatePolicyFixture(h)
     agent.start()
     try:
         with pytest.raises(RuntimeError, match="mlld history"):
@@ -84,7 +84,7 @@ for line in sys.stdin:
     print(json.dumps({"id": req["id"], "result": result}), flush=True)
 '''.replace("VERDICT", repr(verdict)))
     h = make_session(tmp_path, "", mlld_bin=binary, mlld_host_session=True)
-    agent = load_runtime(h).Agent(h)
+    agent = PrivatePolicyFixture(h)
     agent.start()
     hooks = []
     agent.post_bash_hook = lambda *args: hooks.append(args)
@@ -113,7 +113,7 @@ for line in sys.stdin:
     print(json.dumps({"id": rid, "result": result}), flush=True)
 ''')
     h = make_session(tmp_path, "", mlld_bin=binary, mlld_host_session=True)
-    agent = load_runtime(h).Agent(h)
+    agent = PrivatePolicyFixture(h)
     agent.start()
     try:
         assert "[REDACTED]" in agent.tool_mlld({"source": "show 1"}, 1)
@@ -136,7 +136,7 @@ for line in sys.stdin:
     print(json.dumps(dict(reply, id=req["id"])), flush=True)
 """)
     h = make_session(tmp_path, "", mlld_bin=binary, mlld_host_session=True)
-    agent = load_runtime(h).Agent(h)
+    agent = PrivatePolicyFixture(h)
     agent.start()
     try:
         with pytest.raises(RuntimeError, match="CHECK_UNAVAILABLE"):
@@ -159,7 +159,7 @@ def test_tape_reassembles_run_suffixes_and_whole_payloads(tmp_path):
 
 def test_import_existing_project_tape_once(tmp_path, installed_mlld):
     h, work = policy_project(tmp_path, installed_mlld)
-    agent = load_runtime(h).Agent(h)
+    agent = PrivatePolicyFixture(h)
     agent.start()
     live = mlldlive.LiveMlld([installed_mlld, "serve", "live", "--stdio"], str(work), dict(os.environ),
                              str(tmp_path / "stderr"))

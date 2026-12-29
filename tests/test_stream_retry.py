@@ -4,6 +4,7 @@ import ssl
 from unittest.mock import Mock
 
 import pytest
+from legacy_fixtures import BillingReference
 
 import fakes
 from fakes import make_session, say
@@ -143,7 +144,7 @@ def test_request_retries_reset_after_stream_failure_without_spending_turns(clien
 }])
 def test_stream_bills_responses_in_live_loop(client, tmp_path, rates):
     client.cfg.update(pricing_per_token=rates)
-    reference = agent.Agent(tmp_path / "reference")
+    reference = BillingReference(tmp_path / "reference")
     reference.cfg.update(client.cfg)
     usage = dict(input_tokens=1000, output_tokens=100, cost_usd=0.1234567, private="private-extra",
                  input_tokens_details=dict(cached_tokens=800, cache_write_tokens=10),

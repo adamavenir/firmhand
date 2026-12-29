@@ -160,8 +160,9 @@ def test_strict_gateway_accepts_snapshots_without_embedding_bytes_in_history(
         h = make_session(tmp_path, srv.url, provider="anthropic", model="claude-opus-5-5",
                          api_key_env="FH_ANTHROPIC_KEY", max_turns=5)
         agent = load_runtime(h).Agent(h)
-        agent.start()
         if not edited:
+            agent.start()
+            agent.before_submit()
             agent.items.extend(copy.deepcopy(additions))
             agent.save_transcript()
             agent.save_meta()
@@ -199,6 +200,7 @@ def test_image_rejection_is_stripped_and_retried(tmp_path, monkeypatch, status, 
                          api_key_env="FH_ANTHROPIC_KEY", max_turns=5)
         agent = load_runtime(h).Agent(h)
         agent.start()
+        agent.before_submit()
         agent.items.extend(messages({"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                                                  "data": "invalid-payload"}}, nested))
         agent.save_transcript()
@@ -226,6 +228,7 @@ def test_recovery_does_not_loop_or_strip_images_for_unrelated_422(tmp_path, monk
                          api_key_env="FH_ANTHROPIC_KEY", max_turns=5)
         agent = load_runtime(h).Agent(h)
         agent.start()
+        agent.before_submit()
         if has_image:
             agent.items.extend(messages({"type": "image", "source": {"type": "url",
                                                                      "url": "https://example.invalid/image.png"}}))

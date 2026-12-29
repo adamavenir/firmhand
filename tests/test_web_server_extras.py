@@ -12,7 +12,7 @@ from fakes import FakeResponses, say, send_sse, stream_events
 from repl_driver import wait_until
 from test_server import Client
 from firmhand import server, session
-from firmhand.runtime.agent import Agent
+from firmhand.host.stream import StreamingClient as Agent
 
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5E"
                        "rkJggg==")

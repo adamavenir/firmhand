@@ -1,23 +1,4 @@
-#!/usr/bin/env python3
-"""Shared stdlib host primitives and the legacy Python runner for benchmark containers.
-
-A run lives in a session directory, $FIRMHAND_SESSION (default /firmhand). Only transcript edits are adopted at run
-time:
-
-  prompt.md         system prompt; loaded once at startup
-  config.json       runtime settings; loaded once at startup (each key documented in the file)
-  task.md           the task statement (first user message)
-  transcript.json   the input items sent to the model, rewritten after every turn; an edited file replaces the in-memory
-                    transcript before the next call (reverted, with the error shown, if the API rejects it)
-  src/              this code when the runtime is copied into a container; edits are not reloaded
-  log/              journal.jsonl (every call/tool/note), harness.log, outputs/ (full tool outputs), result.md
-
-The call trace (every request as sent, every outcome, every context edit: calltrace.py) is kept outside this tree, in
-calltrace.trace_dir(root), where the model does not look for the context it removed.
-  .state/           meta.json (counters, hashes), transcript.last_good.json, last_error.txt
-
-Standard library only, Python 3.9+: the runtime is copied into task containers that only have a system python3.
-"""
+"""Standard-library session and transport primitives for the hosted mlld agent."""
 from __future__ import annotations
 
 import base64
@@ -29,7 +10,6 @@ import hashlib
 import http.client
 import json
 import os
-import random
 import re
 import shutil
 import socket
@@ -37,7 +17,6 @@ import ssl
 import sys
 import threading
 import time
-import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -51,19 +30,17 @@ except ImportError:
 
 try:                                   # imported as firmhand.runtime.agent
     from . import auth as _auth
-    from . import providers as _providers
-    from . import compaction as _compaction
     from . import progress as _progress
+    from . import providers as _providers
     from . import shellenv as _shellenv
     from . import calltrace as _trace
     from . import imagefiles as _images
     from . import mlldlive as _mlldlive
-except ImportError:                    # run as a script (container mode): its own directory holds the siblings
+except ImportError:                    # stdlib-only imports with the runtime directory on sys.path
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
+    import progress as _progress
     import providers as _providers  # noqa: E402
-    import compaction as _compaction  # noqa: E402
-    import progress as _progress  # noqa: E402
     import shellenv as _shellenv  # noqa: E402
     import calltrace as _trace  # noqa: E402
     import imagefiles as _images  # noqa: E402
@@ -77,7 +54,6 @@ VERSION = "0.1.5"
 H = Path(os.environ.get("FIRMHAND_SESSION", "/firmhand"))
 RUNTIME_DIR = Path(__file__).resolve().parent
 RETRY_DELAY_S = 0.2
-CONNECTION_RETRY_DELAY_S = 5.0
 NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, OSError)
 USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 
@@ -87,7 +63,6 @@ USAGE_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 # Benchmark runs pin flat gpt-6-astra rates instead (integrations/harbor.py). Prices change: pricing_per_token
 # in a session's config.json overrides this table.
 CATALOG = _providers.CATALOG
-NON_RETRYABLE_CODES = set(CATALOG["provider_codes"]["permanent"])
 LONG_CONTEXT_ABOVE = CATALOG["long_above"]
 PRICING: dict[str, dict[str, Any]] = CATALOG["pricing"]
 
@@ -125,7 +100,6 @@ def base_model(model: Any) -> str:
 
 DEFAULT_CONFIG: dict[str, Any] = {
     **CATALOG["defaults"],
-    "compaction": dict(_compaction.DEFAULTS),
     "_doc": {
         "model": "logical model name sent to the API (the proxy at api_base maps it to deployments)",
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
@@ -270,25 +244,11 @@ def image_part(data: bytes) -> dict[str, Any] | None:
             "detail": "auto"}
 
 
-REQUIRED_ARGS = {TOOL: ("source",)}
 NO_RESULT = "[harness] this tool call has no result: the agent process stopped before it returned"
 # The APIs' answers to a tool call without a result (Messages, Responses, Chat Completions).
 UNPAIRED = re.compile(r"`tool_use` ids were found without `tool_result` blocks|No tool output found for function call|"
                       r"must be followed by tool messages responding to each|number of function response parts|"
                       r"not the same number of function calls and responses", re.I)
-
-
-def invalid_arguments(name: str | None, args: Any) -> str | None:
-    """Why a tool call cannot run as given, or None. Streamed tool inputs can arrive truncated or mistyped."""
-    if not isinstance(args, dict):
-        return f"{name}: arguments must be a JSON object; nothing was run"
-    missing = [k for k in REQUIRED_ARGS.get(str(name), ()) if not isinstance(args.get(k), str)]
-    if missing:
-        return f"{name}: missing or invalid argument(s) {', '.join(missing)}; nothing was run. Received: {json.dumps(args)[:500]}"
-    t = args.get("timeout_s") if name == TOOL else None
-    if t is not None and not (isinstance(t, (int, float)) or (isinstance(t, str) and t.strip().isdigit())):
-        return f"{TOOL}: timeout_s must be a number of seconds; nothing was run"
-    return None
 
 
 IMAGE_TOKENS_EST = 1500                # a rough per-image figure for the display's estimate (not billed, not sent)
@@ -454,6 +414,33 @@ def truncate_middle(text: str, limit: int, full_path: str | None) -> str:
     return text[:head] + f"\n…[{removed} chars truncated{where}]…\n" + text[-tail:]
 
 
+def estimate_context(value: Any) -> int:
+    def chars(v: Any) -> int:
+        if isinstance(v, str):
+            return len(v)
+        if isinstance(v, list):
+            return sum(chars(x) for x in v)
+        if isinstance(v, dict):
+            if v.get("type") in ("image", "input_image", "image_url"):
+                return 4800
+            return sum(chars(x) for k, x in v.items()
+                       if k not in ("id", "signature", "encrypted_content", "thought_signature"))
+        return 0
+    return (chars(value) + 3) // 4
+
+
+def context_overflow(exc: Any) -> bool:
+    body = str(getattr(exc, "body", ""))
+    if re.search(r"rate limit|too many requests|throttl", body, re.I):
+        return False
+    return (getattr(exc, "status", None) == 413 or getattr(exc, "code", None) == "context_length_exceeded"
+            or bool(re.search(r"context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|"
+                              r"maximum context|prompt (?:is )?too long|input token count.*exceeds|"
+                              r"maximum prompt length|exceeded model token limit|context window exceeds|"
+                              r"reduce the length of the messages|exceeds the available context size|"
+                              r"exceeded the model's context size", body, re.I)))
+
+
 class ModelError(Exception):
     """An API call that failed for good. *status* 0: no answer at all (the connection, not the service)."""
 
@@ -511,8 +498,6 @@ def _connection_problem(exc: BaseException | None) -> str:
     return str(exc) if exc else "no answer"
 
 
-LOCAL_REFUSED_TRIES = 3          # attempts at an address on this machine that refuses, before the turn says so
-
 
 def refused_here(exc: BaseException, api_base: Any) -> bool:
     """A connection refused by an address on this machine (localhost, 127.x, ::1): nothing listens there."""
@@ -566,10 +551,6 @@ def _innermost(message: str) -> str:
             if deeper != "no details" and not deeper.startswith("{"):
                 return deeper
     return re.sub(r"\s+", " ", message).strip()[:400]
-
-
-def retry_delay(attempt: int) -> float:
-    return RETRY_DELAY_S * 2 ** min(attempt, 32) * random.uniform(0.9, 1.1)
 
 
 def connection_failure(exc: BaseException) -> bool:
@@ -696,7 +677,6 @@ class SessionHost:
             data = json.loads(raw.decode("utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("config.json must be a JSON object")
-            _compaction.validate(data.get("compaction"))
             if "progress_updates" in data and type(data["progress_updates"]) is not bool:
                 raise ValueError("progress_updates must be true or false")
         except Exception as exc:  # noqa: BLE001
@@ -1293,11 +1273,11 @@ class StreamHost(SessionHost):
         self.log(f"{message} {detail}")
         self.observe("transport_fallback", message=message, detail=detail[:2000])
 
-    def _send_once(self, token: str | None, kind: str, *, request: Any = None) -> dict[str, Any]:
+    def _send_once(self, token: str | None, kind: str) -> dict[str, Any]:
         self._response_started = False
         self._last_transport = "http"
         try:
-            return self._receive_once(lambda: self.provider.send(request or self, token, kind))
+            return self._receive_once(lambda: self.provider.send(self, token, kind))
         except _providers.RequestConfigError as exc:
             raise ModelError(0, str(exc)) from None
 
@@ -1440,9 +1420,6 @@ class StreamHost(SessionHost):
             self.repair_tool_pairs()
         return resumed
 
-    def run(self) -> int:
-        return self.run_task(self.start, self.run_turn)
-
     def add_user_context(self, text: str) -> None:
         """Interactive, between turns: something the person shares without asking for a turn (e.g. `!command`).
         Raises SessionBusy while another Firmhand process runs a turn of this session."""
@@ -1534,7 +1511,7 @@ class StreamHost(SessionHost):
         message = error_detail(exc.body).lower()
         reasoning = exc.status == 400 and (exc.code == "invalid_encrypted_content" or any(
             re.search(pattern, message) for pattern in CATALOG["reasoning_rejections"]))
-        return dict(http=exc.status, overflow=_compaction.overflow(exc), context=bool(context),
+        return dict(http=exc.status, overflow=context_overflow(exc), context=bool(context),
                     usage=exc.code == USAGE_LIMIT_CODE, unpaired=bool(UNPAIRED.search(exc.body)),
                     effort=bool(re.search(r"\beffort\b|\breasoning_effort\b", exc.body, re.I)),
                     image=image_input_error(exc.body), edit=self.edited_pending and exc.rejects_transcript_edit(),
@@ -1641,7 +1618,7 @@ class StreamHost(SessionHost):
         m = self.meta
         # The next disposable session imports the new tool output too. Keep this estimate out of billing.
         if calls and self.cfg.get("provider") == _providers.COPILOT:
-            self.context_est = m["last_context_tokens"] + _compaction.estimate(self.items[response_start:])
+            self.context_est = m["last_context_tokens"] + estimate_context(self.items[response_start:])
         self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
         self.flush_notes()                                 # so transcript.json is exactly what the next call sends
 
@@ -1650,560 +1627,3 @@ class StreamHost(SessionHost):
             self.append_note(line)
         self.save_stream_checkpoint(record)
         self.log(line[10:] + f" | {len(calls)} tool calls | {len(self.items)} items")
-
-
-class Agent(StreamHost):
-    """Legacy Python runner. Only this loop can replace history with an automatic summary."""
-
-    def __init__(self, root: Path = H) -> None:
-        super().__init__(root)
-        self._compacting = False
-        self._summary_request: Any = None
-        self._last_cache_tokens = 0
-
-    def _on_stream(self, kind: str, data: dict[str, Any]) -> None:
-        if self._compacting:
-            self._check_cancel()
-            return
-        super()._on_stream(kind, data)
-
-    def _rates(self, inp: int) -> dict[str, Any]:
-        pr = self.pricing()
-        return pr["long"] if pr.get("long") and inp > int(pr.get("long_above") or LONG_CONTEXT_ABOVE) else pr
-
-    def account(self, resp: dict[str, Any], *, keepalive: bool = False) -> None:
-        u = resp.get("usage") or {}
-        counts = self.token_counts(u)
-        inp, cached, written = counts["input_tokens"], counts["cached_tokens"], counts["cache_write_tokens"]
-        out, reasoning = counts["output_tokens"], counts["reasoning_tokens"]
-        priced = str(self.cfg.get("model"))
-        rate = self._rates(inp)
-        m = self.meta
-        reported_cost = u.get("cost_usd")
-        if rate:
-            plain = max(inp - cached - written, 0)          # input tokens neither read from nor written to the cache
-            cost = (plain * float(rate.get("input", 0)) + cached * float(rate.get("cached_input", 0))
-                    + written * float(rate.get("cache_write", rate.get("input", 0)))
-                    + out * float(rate.get("output", 0)))
-            has_cost = True
-        elif isinstance(reported_cost, (int, float)):
-            cost = float(reported_cost)
-            has_cost = True
-        else:
-            cost = 0.0
-            has_cost = False
-            m["cost_known"] = False
-        m["input_tokens"] += inp
-        m["cached_tokens"] += cached
-        m["cache_write_tokens"] = m.get("cache_write_tokens", 0) + written
-        m["output_tokens"] += out
-        m["reasoning_tokens"] += reasoning
-        m["cost_usd"] = round(m["cost_usd"] + cost, 6)
-        if keepalive:
-            # Even a partial rewrite can cost more than many reads. Don't pay for another one.
-            hit = cached >= self._last_cache_tokens and not written and not out
-            if not hit:
-                self._last_wire = None
-            m["cache_keepalives"] = m.get("cache_keepalives", 0) + 1
-            m["cache_keepalive_cost_usd"] = round(m.get("cache_keepalive_cost_usd", 0.0) + cost, 6)
-            self.journal("cache_keepalive", ok=True, hit=hit, input_tokens=inp, cached_tokens=cached,
-                         cache_write_tokens=written, output_tokens=out, cost_usd=round(cost, 6) if has_cost else None)
-            return
-        m["model_calls"] += 1
-        context = resp.get("_provider_context_tokens") if self.cfg.get("provider") == _providers.COPILOT else None
-        m["last_context_tokens"] = context if type(context) is int and context > 0 else inp
-        self.context_est = None
-        m["model_latency_s"] = round(m["model_latency_s"] + float(resp.get("_latency_s") or 0), 1)
-        self.journal("model_call", request=self._req, model=resp.get("model"), request_model=priced,
-                     **({"purpose": "compaction"} if self._compacting else {}),
-                     status=resp.get("status"), input_tokens=inp, cached_tokens=cached,
-                     cache_write_tokens=written,
-                     output_tokens=out, reasoning_tokens=reasoning, cost_usd=round(cost, 6) if has_cost else None,
-                     latency_s=round(float(resp.get("_latency_s") or 0), 1), incomplete=resp.get("incomplete_details"))
-
-    def tool_mlld(self, args: dict[str, Any], k: int) -> str:
-        return self.execute_script(args, k, self._run_mlld)
-
-    def _run_mlld(self, live: _mlldlive.LiveMlld, args: dict[str, Any], cmd: str, timeout: int,
-                  write: Callable[[str], None]) -> dict[str, Any]:
-        self._check_cancel()
-        host = self._mlld_host(live)
-        if host:
-            call_id, check = host.check(args)
-            if check.get("verdict") != "allow":
-                verdict = check.get("verdict")
-                reason = "requires approval" if verdict == "ask" else "denied"
-                write(f"{TOOL}: project policy {reason}; the script was not run\n")
-                denial = {"verdict": verdict, "check": check.get("check")}
-                return {"status": "denied", "denials": [denial]}
-        result = self.process_script(live, cmd, timeout, write)
-        if host and not self._cancel.is_set():
-            # A hard timeout may have ended the connection that owned the check.
-            live.host_session(host.session, host.parent, host.store).record(call_id, result)
-        return result
-
-    def _mlld_host(self, live: _mlldlive.LiveMlld) -> _mlldlive.HostSession | None:
-        enabled = self.cfg.get("mlld_host_session")
-        if enabled is None:
-            cwd = Path(live.cwd).resolve()
-            enabled = "mlld_session" in self.meta or "mlld_parent_session" in self.meta or any(
-                (folder / "mlld-config.json").is_file() for folder in (cwd, *cwd.parents))
-        if not isinstance(enabled, bool):
-            raise ValueError("mlld_host_session must be true, false or null")
-        if not enabled:
-            return None
-        current, parent = self.meta.get("mlld_session"), self.meta.get("mlld_parent_session")
-        store = _mlldlive.TapeStore(self.state_dir / "mlld.jsonl", bool(self.meta.get("mlld_store")))
-        if not store.required and (current or parent):
-            store.migrate(live, current or parent)
-            self.meta["mlld_store"] = True
-            self.save_meta()
-        host = live.host_session(current or uuid.uuid4().hex, parent, store)
-        if not current:
-            self.meta.update(mlld_session=host.session, mlld_store=True)
-            self.save_meta()
-        return host
-
-    def strip_rejected(self, kind):
-        if kind == "images":
-            return self.provider.strip_images(self.items)
-        return self.provider.strip_reasoning(self.items)
-
-    def receive_stream(self, resp, checkpoint=None):
-        m = self.meta
-        self.begin_response()
-        if resp.get("_steered"):
-            self.steered(list(resp["_steered"]))
-        self.account(resp)
-        if checkpoint is not None:
-            self.meta["compaction_usage"] = {**checkpoint, "tokens": m["last_context_tokens"]}
-        refused = self.handle_refusal(resp)
-        if refused:
-            self.save_transcript()
-            self.save_meta()
-            return refused
-        new_items, calls, reply = self.provider.digest(resp, bool(self.cfg.get("keep_reasoning_items", True)))
-        return new_items, calls, reply
-
-    def interrupted(self) -> None:
-        for call_id in self.provider.open_calls(self.items):
-            self.items.append(self.provider.tool_result(call_id, "[interrupted by the user before this finished]"))
-        super().interrupted()
-
-    def _cache_keepalive(self) -> Callable[[threading.Event, float], None] | None:
-        interval = self.cfg.get("cache_keepalive_s")
-        if not self._last_wire or type(interval) not in (int, float) or not 0 < interval < 300:
-            return None
-        rates = self._rates(self.meta["last_context_tokens"])
-        read = float(rates.get("cached_input") or 0)
-        write = float(rates.get("cache_write", rates.get("input")) or 0)
-        if not 0 < read < write:
-            return None
-        # A refresh is only useful while its cost is less than the write it can save.
-        cap = self.cfg.get("cache_keepalive_max")
-        stop_at = self.meta["cost_usd"] + self._last_cache_tokens * (write - read)
-        budget = self.cfg.get("max_cost_usd")
-        remaining = cap if isinstance(cap, int) else 200
-
-        def tick(done: threading.Event, deadline: float) -> None:
-            nonlocal remaining
-            if not self._last_wire or remaining <= 0 or self._cancel.is_set():
-                return
-            age = time.monotonic() - self._cache_t0
-            if age < interval or age >= 300:  # already expired: refreshing would buy another write
-                return
-            after = self.meta["cost_usd"] + self._last_cache_tokens * read
-            if after >= stop_at or (budget and after > float(budget)):
-                return
-            remaining -= 1
-            try:
-                self._refresh_cache(done, deadline)
-            except Exception as exc:  # noqa: BLE001 -- even failure to start the worker must not abandon the process
-                self._last_wire = None
-                self.log(f"prompt cache keep-alive failed ({exc.__class__.__name__})")
-
-        return tick
-
-    def _refresh_cache(self, done: threading.Event, deadline: float) -> None:
-        def read(token, wire, tracker):
-            return self.provider.keepalive(self, token, wire, tracker)
-
-        result = self._read_cache(done, deadline, read)
-        if result is None:
-            self._last_wire = None
-            return
-        usage, status = result
-        if usage is None:
-            self._last_wire = None
-            self._keepalive_off = status in (400, 404, 422)
-            self.journal("cache_keepalive", ok=False, status=status)
-            return
-        self.account({"usage": usage}, keepalive=True)
-
-    def _backoff(self, wait: float, reason: str, attempt: int, status: int | None = None, detail: str = "",
-                 *, layer: str = "stream", max_retries: int | None = None) -> bool:
-        # An explicitly configured legacy budget remains an additional cap on waits, not a request deadline.
-        budget = self.cfg.get("retry_budget_s")
-        if budget is not None and self._retry_waited + wait > float(budget):
-            return False
-        self.wait_retry(wait, reason, attempt, status, detail, layer=layer, max_retries=max_retries)
-        return True
-
-    def _send_request(self, token: str | None, kind: str) -> dict[str, Any]:
-        limit = self._retry_limit("request_max_retries")
-        for attempt in range(limit + 1):
-            self._check_cancel()
-            try:
-                return self._send_once(token, kind, request=self._summary_request)
-            except _providers.HTTPStatusError as exc:
-                err = ModelError(exc.status, exc.body)
-                # Some servers (Apple's `fm serve`) report an overflow as a 5xx; resending cannot make it fit.
-                if exc.status < 500 or err.code in NON_RETRYABLE_CODES or _compaction.overflow(err) or attempt == limit:
-                    raise
-                wait = exc.retry_after if exc.retry_after is not None else retry_delay(attempt)
-                if not self._backoff(wait, f"HTTP {exc.status}", attempt, exc.status, error_detail(exc.body),
-                                     layer="request", max_retries=limit):
-                    raise self._gave_up(err) from None
-            except NETWORK_ERRORS as exc:
-                self._check_cancel()
-                if not network_error(exc):
-                    raise
-                cause = getattr(exc, "reason", exc)
-                if isinstance(cause, ssl.SSLCertVerificationError):
-                    raise ModelError(0, _connection_problem(exc)) from None
-                if self._response_started:
-                    raise StreamInterrupted(_connection_problem(exc)) from None
-                local = refused_here(exc, self.cfg.get("api_base"))
-                if local and attempt >= LOCAL_REFUSED_TRIES - 1:
-                    raise self._gave_up(exc, local=True) from None
-                if attempt == limit:
-                    raise
-                if not self._backoff(retry_delay(attempt), _connection_problem(exc), attempt,
-                                     layer="request", max_retries=min(limit, 2) if local else limit):
-                    raise self._gave_up(exc) from None
-        raise AssertionError("request retry loop exhausted")
-
-    def call_model(self) -> dict[str, Any]:
-        force_refresh = refreshed = False
-        unreadable = retries = connection_retries = 0
-        limit = self._retry_limit("stream_max_retries")
-        self._retry_waited = 0.0
-        last: Exception | None = None
-        while True:
-            self._check_cancel()
-            retry_after, status, detail = None, None, ""
-            try:
-                token, kind = self.credentials(force_refresh)
-            except _auth.NeedLogin:
-                raise
-            except _auth.AuthError as exc:
-                self._check_cancel()
-                if retries >= limit or not self._backoff(retry_delay(retries), f"sign-in refresh: {exc}", retries,
-                                                         max_retries=limit):
-                    raise self._gave_up(exc) from None
-                retries += 1
-                continue
-            force_refresh = False
-            self.meta["auth"] = kind
-            try:
-                return self._send_request(token, kind)
-            except json.JSONDecodeError as exc:
-                self._check_cancel()
-                unreadable += 1
-                last = ModelError(200, f"the API returned a response that could not be parsed ({exc})")
-                if unreadable > 1:
-                    raise last from None
-                reason, status = "the response could not be read", 200
-            except _providers.HTTPStatusError as exc:
-                self._check_cancel()
-                last = ModelError(exc.status, exc.body)
-                if exc.status == 401 and kind in ("chatgpt", "google") and not refreshed:
-                    refreshed = force_refresh = True
-                    continue
-                if last.code in NON_RETRYABLE_CODES:
-                    raise last from None
-                # HTTP 5xx has already used its request retries. Only server advice permits another batch.
-                rate_limit = last.code in ("rate_limit_exceeded", "rate_limit_error")
-                if not (exc.status in (408, 409) or (exc.status == 429 and rate_limit)
-                        or (exc.status == 429 or exc.status >= 500) and exc.retry_after is not None):
-                    raise self._gave_up(last) from None
-                retry_after, status = exc.retry_after, exc.status
-                reason, detail = f"HTTP {status}", error_detail(exc.body)
-            except StreamFailure as exc:
-                self._check_cancel()
-                last = ModelError(429 if exc.code == USAGE_LIMIT_CODE else 200, exc.body)
-                if (exc.code in NON_RETRYABLE_CODES or image_input_error(exc.body) or _compaction.overflow(last)
-                        or (self.edited_pending and last.rejects_transcript_edit())):
-                    raise last from None
-                retry_after = exc.retry_after
-                if exc.code in ("server_overloaded", "policy_capacity_unavailable") and retry_after is None:
-                    raise last from None
-                status, reason, detail = last.status, f"the stream failed ({exc.code})", error_detail(exc.body)
-            except StreamInterrupted as exc:
-                self._check_cancel()
-                last, reason = exc, _connection_problem(exc)
-                detail = str(exc)
-            except Cancelled:
-                raise
-            except NETWORK_ERRORS as exc:
-                self._check_cancel()
-                last, reason = exc, _connection_problem(exc)
-                if refused_here(exc, self.cfg.get("api_base")):
-                    raise self._gave_up(exc, local=True) from None
-                if not network_error(exc):
-                    raise
-                # Timeouts have a bounded stream budget; a lost network can recover without a new user turn.
-                if connection_failure(exc) and self.cfg.get("unbounded_connection_retries", True):
-                    wait = min(CONNECTION_RETRY_DELAY_S * 2 ** min(connection_retries, 4), 60.0)
-                    if not self._backoff(wait, reason, connection_retries, detail=reason, layer="connection"):
-                        break
-                    connection_retries += 1
-                    continue
-            except Exception:
-                self._check_cancel()
-                raise
-            self._check_cancel()
-            if retries >= limit:
-                if getattr(self, "_last_transport", None) == "websocket" and not getattr(self, "_ws_off", False):
-                    if retry_after is not None:
-                        if not self._backoff(retry_after, reason, retries, status, detail, max_retries=limit):
-                            break
-                    self.fallback_http(detail or reason)
-                    retries = 0
-                    continue
-                break
-            wait = retry_after if retry_after is not None else retry_delay(retries)
-            if not self._backoff(wait, reason, retries, status, detail, max_retries=limit):
-                break
-            retries += 1
-        raise self._gave_up(last)
-
-    def recover_stream(self, exc):
-        facts = self.rejection_facts(exc)
-        if exc.status == 400 and facts["effort"]:
-            return self.stream_failure("error", exc)
-        if facts["overflow"]:
-            return self.stream_failure("context_full", exc)
-        reason = f"HTTP {exc.status}" if exc.status in (400, 422) else "stream validation"
-        edit_note = (f"[harness] the API rejected your edited transcript ({reason}); "
-                     "the last accepted transcript was restored.")
-        if facts["edit"] and self.apply_stream_repair("edit", exc, edit_note):
-            return None
-        if exc.status == 400 and facts["unpaired"] and self.apply_stream_repair("pairs", exc, None):
-            return None
-        image = (exc.status in (400, 422) and (facts["vision"] or facts["image"]) or
-                 exc.status == 200 and facts["image"])
-        image_note = (f"[harness] the API rejected an attached image ({reason}), "
-                      "so every image attached so far was removed from your transcript. "
-                      "Inspect such files with a script before viewing them.")
-        if image and self.apply_stream_repair("images", exc, image_note if exc.status != 200 else None):
-            return None
-        reason_note = ("[harness] the API rejected earlier reasoning items (HTTP 400), so "
-                       "they were removed from your transcript.")
-        if exc.status == 400 and facts["reasoning"] and self.apply_stream_repair("reasoning", exc, reason_note):
-            return None
-        if facts["usage"]:
-            return self.stream_failure("stopped_usage_limit", exc)
-        return self.stream_failure("context_full" if facts["context"] else "error", exc)
-
-    def compaction_event(self, kind: str, **fields: Any) -> None:
-        self.journal(kind, **fields)
-        self.observe(kind, **fields)
-
-    def compact_context(self, *, force: bool = False) -> bool:
-        opts = _compaction.settings(self.cfg)
-        before = _compaction.context_tokens(self)
-        # Off, compaction is still a last resort at the window's edge: a turn that overflows is lost anyway, and a
-        # model that keeps its own context short never gets there. The person's start point is for opting in.
-        limit = _compaction.threshold(self.cfg, opts if opts["enabled"] else {**opts, "threshold_tokens": None})
-        if not force and (limit is None or before <= limit):
-            return False
-        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
-        if prepared is None:
-            return False
-        self._check_cancel()
-        original, original_cfg = self.items, self.cfg
-        last_context, context_est = self.meta["last_context_tokens"], self.context_est
-        original_sha = self.transcript_sha
-        reason = "overflow" if force else "threshold" if opts["enabled"] else "fallback"
-        self.observe("compaction_start", tokens_before=before, reason=reason)
-        summary = ""
-        try:
-            self._compacting = True
-            request = self._summary_request = _compaction.SummaryRequest(self)
-            parts = []
-            tasks = [(prepared["history"], prepared["previous"], False)]
-            if prepared["prefix"]:
-                tasks.append((prepared["prefix"], "", True))
-            for messages, previous, split in tasks:
-                if not messages and not previous:
-                    continue
-                content = _compaction.prompt(messages, self.provider, previous, split)
-                request.items = [self.provider.user([{"type": "input_text", "text": content}])]
-                cap = int(original_cfg.get("max_output_tokens") or 16384)
-                window = original_cfg.get("context_window")
-                if window:
-                    cap = min(cap, int(window) - _compaction.estimate(request.items)
-                              - _compaction.estimate(request.prompt) - 1024)
-                if cap < 256:
-                    raise ValueError("not enough context space to generate a summary")
-                extra = dict(original_cfg.get("request_extra") or {})
-                for key in ("tools", "tool_choice", "parallel_tool_calls", "messages", "input", "system",
-                            "instructions", "max_tokens", "max_completion_tokens", "max_output_tokens",
-                            "response_format", "text"):
-                    extra.pop(key, None)
-                request.cfg = {**original_cfg, "max_output_tokens": cap, "mid_turn_steering": "off",
-                               "parallel_tool_calls": True, "request_extra": extra}
-                resp = self.call_model()
-                self.account(resp)
-                self.meta["last_context_tokens"], self.context_est = last_context, context_est
-                _, calls, reply = self.provider.digest(resp, False)
-                if (resp.get("status") != "completed" or calls or not reply.strip()
-                        or resp.get("refusal") or resp.get("stop_reason") == "refusal"
-                        or any(p.get("type") == "refusal" for item in resp.get("output") or []
-                               if isinstance(item, dict) for p in item.get("content") or []
-                               if isinstance(p, dict))):
-                    raise ValueError("the summary was empty, incomplete, refused, or contained tool calls")
-                parts.append(("## Current Task (Early Messages)\n" if split else "") + reply.strip())
-            summary = "\n\n".join(parts)
-        except Cancelled:
-            raise
-        except (ModelError, _auth.NeedLogin, ValueError, OSError) as exc:
-            # Keep the error out of model context; the person's original history remains authoritative.
-            error = self.failure_text(exc) if isinstance(exc, ModelError) else str(exc)
-            self.compaction_event("compaction_failed", error=error)
-            return False
-        finally:
-            self._compacting = False
-            self._summary_request = None
-            self.meta["last_context_tokens"], self.context_est = last_context, context_est
-            self.save_meta()
-        self._check_cancel()
-        replacement = [self.provider.user([{"type": "input_text", "text":
-                                           _compaction.PREFIX + summary + _compaction.SUFFIX}]), *prepared["kept"]]
-        if not summary or _compaction.estimate(replacement) >= _compaction.estimate(original):
-            self.compaction_event("compaction_failed", error="the summary would not reduce the context")
-            return False
-        # A concurrent transcript edit must win over the summary of the old version.
-        self.load_transcript_if_edited()
-        if self.transcript_sha != original_sha:
-            self.compaction_event("compaction_failed", error="the transcript changed while summarizing; kept the edit")
-            return False
-        archive = self.out_dir / f"compaction-{self.meta['turn']:04d}-{uuid.uuid4().hex[:8]}.json"
-        write_json(archive, {"items": original})
-        self.trace.edit(self.meta["turn"], "compaction", original, replacement)
-        self.items = replacement
-        self.request_ends = []
-        self.meta.pop("compaction_usage", None)
-        self.context_est = _compaction.context_tokens(self)
-        self.edited_pending = True
-        self.save_transcript()
-        self.save_meta()
-        self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
-                              old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason=reason, fallback=not opts["enabled"])
-        return True
-
-    def run_turn(self, interactive: bool = False) -> tuple[str, str]:
-        """Call the model and run its tools until the turn ends; returns (status, summary). A turn ends when the model
-        replies without a tool call (summary = the reply; status "done" headless, "replied" interactive) or a stop
-        condition is reached."""
-        # Keep session-wide turn numbers while giving each run its own loop budget.
-        start_turn = self.meta["turn"]
-        empty_replies = 0
-        progress = _progress.Reminder() if self.cfg.get("progress_updates") is True else None
-        overflow_compacted = False
-        while True:
-            m = self.meta
-            if m["turn"] - start_turn >= int(self.cfg.get("max_turns") or 10**9):
-                return "stopped_max_turns", f"max_turns={self.cfg.get('max_turns')} reached"
-            if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
-                return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
-            self.stage_stream()
-            m["turn"] += 1
-            if not overflow_compacted:
-                self.compact_context()
-            if self.cfg.get("max_cost_usd") and m["cost_usd"] >= float(self.cfg["max_cost_usd"]):
-                return "stopped_max_cost", f"max_cost_usd={self.cfg.get('max_cost_usd')} reached"
-            self.start_stream(progress)
-            checkpoint = _compaction.usage_checkpoint(self) if _compaction.settings(self.cfg)["enabled"] else None
-            try:
-                resp = self.call_model()
-            except ModelError as exc:
-                failure = self.recover_stream(exc)
-                if not failure:
-                    continue
-                if (failure[0] == "context_full" and not overflow_compacted and _compaction.overflow(exc)
-                        and self.compact_context(force=True)):
-                    overflow_compacted = True
-                    continue
-                return failure
-            except _auth.NeedLogin as exc:
-                return "error", f"{exc}"
-            received = self.receive_stream(resp, checkpoint)
-            if isinstance(received, str):
-                return "stopped_refusal", received
-            overflow_compacted = False
-            new_items, calls, reply = received
-            if not calls and not reply.strip() and resp.get("status") != "incomplete":
-                # A completed API request can still contain no answer. Retry without adding empty assistant turns
-                # or extra harness notes to the context; the trace and usage keep every attempt.
-                empty_replies += 1
-                self.items.extend(item for item in new_items if item.get("role") == "user")
-                error = self.empty_stream(empty_replies, empty_replies < 3)
-                if error:
-                    return "error", error
-                self._sleep(RETRY_DELAY_S)
-                continue
-            empty_replies = 0
-            notices = []
-            if resp.get("status") == "incomplete":
-                detail = json.dumps(resp.get("incomplete_details"))
-                notices.append(f"[harness] the model response was cut off: {detail}")
-            response_start = self.accept_stream(resp, new_items, reply, progress, notices)
-            for k, call in enumerate(calls, 1):
-                self._check_cancel()
-                name = call.get("name")
-                try:
-                    args = json.loads(call.get("arguments") or "{}")
-                except json.JSONDecodeError as exc:
-                    args, result = {}, f"{name}: arguments are not valid JSON ({exc})"
-                else:
-                    result = call.get("invalid") or invalid_arguments(name, args)
-                result = self.start_tool(k, call, args, result, self.tool_mlld)
-                self.finish_tool(call, args, result, self.provider.tool_result(call.get("call_id"), result))
-            self.prepare_stream_checkpoint(response_start, calls)
-            self.commit_stream(calls, self.status_line())
-            # A reply cut off by the output limit is not the model's decision to stop: it gets another call.
-            if not calls and resp.get("status") != "incomplete":
-                return ("replied" if interactive else "done"), reply
-
-
-def main() -> int:
-    agent = Agent()
-    try:
-        return agent.run()
-    except SystemExit:
-        raise
-    except SessionBusy as exc:
-        # Another process owns the session. Its files are current; this process loaded nothing to save.
-        agent.log(f"not started: {exc}")
-        return 2
-    except BaseException:  # noqa: BLE001
-        tb = traceback.format_exc()
-        agent.log("crash:\n" + tb)
-        agent.meta["status"] = "error"
-        agent.meta["crashes"] += 1
-        agent.meta["finish_summary"] = "harness process crashed; see .state/last_error.txt"
-        if agent.state_loaded:
-            try:
-                agent.save_transcript(good=False)
-                agent.save_meta()
-            except Exception:  # noqa: BLE001
-                pass
-        (agent.state_dir / "last_error.txt").write_text(tb, encoding="utf-8")
-        return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

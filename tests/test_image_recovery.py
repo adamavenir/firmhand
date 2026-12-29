@@ -73,8 +73,9 @@ def test_streamed_image_rejection_allows_the_agent_to_fix_the_input(tmp_path, ev
         h = make_session(tmp_path, f"http://127.0.0.1:{server.server_address[1]}", auth="none", max_turns=8)
         mod = load_runtime(h)
         agent = mod.Agent(h)
-        agent.start()
         if not edited:
+            agent.start()
+            agent.before_submit()
             agent.items.append(agent.provider.user([
                 {"type": "input_text", "text": "Keep the completed investigation."},
                 {"type": "input_image", "image_url": bad_url},

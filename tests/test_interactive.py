@@ -16,8 +16,9 @@ from rich.console import Console
 
 from fakes import FakeResponses, call, developer_texts, load_runtime, make_session, say, transcript, shell_script
 from repl_driver import Driver, wait_until
+from firmhand.host.stream import StreamingClient
 from firmhand import cli, session, ui
-from firmhand.runtime import agent as runtime, progress
+from firmhand.runtime import progress
 
 
 # ---- turns ------------------------------------------------------------------------------------------------------------ #
@@ -147,6 +148,7 @@ def test_reasoning_items_rejected_after_a_model_switch_are_dropped(tmp_path):
         h = make_session(tmp_path, url, stream=False)
         agent = load_runtime(h).Agent(h)
         agent.start()
+        agent.before_submit()
         agent.items.append({"type": "reasoning", "id": "rs_old", "summary": [], "encrypted_content": "from-another-model"})
         assert agent.submit("hi") == ("replied", "fine")
     finally:
@@ -205,12 +207,12 @@ def test_sessions_are_listed_per_directory_most_recent_first(tmp_path):
     try:
         session.save_setting("api_base", srv.url)
         first = session.create(tmp_path, interactive=True)
-        a = runtime.Agent(first)
+        a = StreamingClient(first)
         a.start()
         a.submit(session.context_block(tmp_path) + "first task")
         time.sleep(0.05)
         second = session.create(tmp_path, interactive=True)
-        b = runtime.Agent(second)
+        b = StreamingClient(second)
         b.start()
         b.submit("second task")
         session.create(tmp_path, interactive=True)             # never used: not listed

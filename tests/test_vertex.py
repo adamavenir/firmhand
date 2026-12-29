@@ -153,10 +153,11 @@ def run_with_tokens(rt, monkeypatch, tokens):
     given = iter(tokens)
     asked = []
 
-    def token(force_refresh=False):
+    def token(force_refresh=False, **kwargs):
         asked.append(force_refresh)
         return next(given)
     monkeypatch.setattr(rt._auth, "google_token", token)
+    monkeypatch.setattr(rt._auth, "google_source", lambda *args: "fixture-google")
     return asked
 
 

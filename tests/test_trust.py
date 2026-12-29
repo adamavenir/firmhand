@@ -43,7 +43,6 @@ def test_commands_run_with_the_persons_permissions(tmp_path):
         srv.close()
     assert (tmp_path / "work" / ".git" / "hook").read_text() == "hook\n"
     assert outputs(h)[0].startswith("written\n[exit 0")
-    assert runtime.invalid_arguments("mlld", {"source": "run cmd { ls }", "sandbox_permissions": "anything"}) is None
 
 
 # ---- trust --------------------------------------------------------------------------------------------------------- #

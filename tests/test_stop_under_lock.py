@@ -16,7 +16,8 @@ from rich.console import Console
 from fakes import FakeResponses, call, say, transcript
 from repl_driver import wait_until
 from firmhand import server, session, ui
-from firmhand.runtime.agent import Agent, Cancelled, SessionBusy
+from firmhand.runtime.agent import Cancelled, SessionBusy
+from firmhand.host.stream import StreamingClient as Agent
 
 
 def journal(d):
@@ -150,14 +151,14 @@ def test_a_message_run_without_the_interface_is_tidied_once_under_the_lock(tmp_p
         console = Console(file=io.StringIO(), width=80, force_terminal=False)
         (d / "task.md").write_text("say first")
         assert ui.run_headless(d, console=console)[0] == 0
-        finish, was_free = ui.Agent.finish, []
+        finish, was_free = ui.StreamingClient.finish, []
 
         def stop(self, kind, **data):
             if kind == "tool_start":
                 raise KeyboardInterrupt
 
-        monkeypatch.setattr(ui.Agent, "observe", stop)
-        monkeypatch.setattr(ui.Agent, "finish", lambda self, *a: (was_free.append(free(d)), finish(self, *a)))
+        monkeypatch.setattr(ui.StreamingClient, "observe", stop)
+        monkeypatch.setattr(ui.StreamingClient, "finish", lambda self, *a: (was_free.append(free(d)), finish(self, *a)))
         assert ui.run_headless(d, console=console, message="run a command") == (130, "")
     finally:
         srv.close()
@@ -210,5 +211,8 @@ def test_cancel_before_server_registration_never_runs_the_script(tmp_path):
     agent.start()
     agent.cancel()
     with pytest.raises(Cancelled):
-        agent.tool_mlld({"source": "run cmd { touch should-not-exist }"}, 1)
+        from firmhand.host.workspace import WorkspaceTools
+        tools = WorkspaceTools()
+        tools.host = agent
+        agent.execute_script({"source": "run cmd { touch should-not-exist }"}, 1, tools.dispatch)
     assert not (tmp_path / "should-not-exist").exists()

@@ -14,7 +14,7 @@ import pytest
 
 from firmhand import cli, connections, copilot_bridge, session, ui
 from firmhand.runtime import auth, copilot, providers
-from firmhand.runtime.agent import Agent
+from firmhand.host.stream import StreamingClient as Agent
 from fakes import make_session, meta, transcript, shell_script
 
 
@@ -296,17 +296,18 @@ def test_sdk_session_is_disposable_one_turn_and_declaration_only(monkeypatch, su
 def test_provider_real_firmhand_loop_executes_mlld_and_sees_edited_transcript(tmp_path, monkeypatch):
     sent = []
     class Bridge:
-        def request(self, operation, data, **kwargs):
+        def request(self, operation, data=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
             sent.append(copy.deepcopy(data))
             assert operation == "call" and data["tools"][0]["name"] == "mlld"
             if len(sent) == 1:
                 args = {"source": shell_script("echo done > result.txt"), "description": "Write result"}
-                output = {"role": "assistant", "content": "", "tool_calls": [{"id": "one", "type": "function",
-                    "function": {"name": "mlld", "arguments": json.dumps(args)}}]}
+                output = {"toolRequests": [{"toolCallId": "one", "name": "mlld", "arguments": args}]}
             else:
-                assert any(i.get("role") == "tool" and "exit 0" in i["content"] for i in data["items"])
-                output = {"role": "assistant", "content": "done"}
-            return {"output": output, "usage": {"input_tokens": 30, "output_tokens": 4}, "status": "completed"}
+                assert "exit 0" in json.dumps(data["events"])
+                output = {"content": "done"}
+            return {"model": data["model"], "messages": [output], "usage": {"inputTokens": 30, "outputTokens": 4}}
     monkeypatch.setattr(copilot, "Bridge", Bridge)
     h = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="test")
     agent = Agent(h)
@@ -630,8 +631,10 @@ def test_active_window_reaches_the_model_and_survives_resume(tmp_path, monkeypat
     seen = []
 
     class Bridge:
-        def request(self, operation, data, **kwargs):
-            seen.append(copy.deepcopy(data["items"]))
+        def request(self, operation, data=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            seen.append(copy.deepcopy([event["data"] for event in data["events"]]))
             turn = copilot_bridge.Turn(lambda msg: None)
             if len(seen) == 1:
                 turn.event({"type": "session.usage_info", "data": {"tokenLimit": 200000, "currentTokens": 171329}})
@@ -640,7 +643,7 @@ def test_active_window_reaches_the_model_and_survives_resume(tmp_path, monkeypat
             turn.event({"type": "session.usage_info", "data": {"tokenLimit": True}})
             turn.event({"type": "assistant.usage", "data": {"inputTokens": 171329, "outputTokens": 3}})
             turn.event({"type": "assistant.message", "data": {"content": "ok"}})
-            return turn.result(data["model"])
+            return turn.result(data["model"], native=True)
 
     monkeypatch.setattr(copilot, "Bridge", Bridge)
     h = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="test", context_window=configured)
@@ -663,9 +666,11 @@ def test_copilot_can_report_a_larger_window_on_a_later_turn(tmp_path, monkeypatc
     limits = iter([128000, 272000])
 
     class Bridge:
-        def request(self, operation, data, **kwargs):
-            return {"output": {"role": "assistant", "content": "ok"}, "usage": {"input_tokens": 30},
-                    "status": "completed", "_provider_context_window": next(limits)}
+        def request(self, operation, data=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            return {"model": data["model"], "messages": [{"content": "ok"}], "usage": {"inputTokens": 30},
+                    "_provider_context_window": next(limits)}
 
     monkeypatch.setattr(copilot, "Bridge", Bridge)
     h = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="test", context_window=1048576)
@@ -678,9 +683,11 @@ def test_copilot_can_report_a_larger_window_on_a_later_turn(tmp_path, monkeypatc
 
 def test_window_tracks_imported_history_instead_of_disposable_summary(tmp_path, monkeypatch):
     class Bridge:
-        def request(self, operation, data, **kwargs):
-            return {"output": {"role": "assistant", "content": "ok"}, "usage": {"input_tokens": 6230},
-                    "status": "completed", "_provider_context_window": 200000, "_provider_context_tokens": 198000}
+        def request(self, operation, data=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            return {"model": data["model"], "messages": [{"content": "ok"}], "usage": {"inputTokens": 6230},
+                    "_provider_context_window": 200000, "_provider_context_tokens": 198000}
 
     monkeypatch.setattr(copilot, "Bridge", Bridge)
     h = make_session(tmp_path, providers.Copilot.api_base, provider="copilot", model="test", context_window=1048576)
@@ -721,14 +728,15 @@ def test_copilot_status_includes_new_tool_output_without_billing_it(tmp_path, mo
     seen = []
 
     class Bridge:
-        def request(self, operation, data, **kwargs):
-            seen.append(copy.deepcopy(data["items"]))
-            output = {"role": "assistant", "content": "ok"}
+        def request(self, operation, data=None, **kwargs):
+            if operation == "status":
+                return {"authenticated": True, "login": "fixture-user"}
+            seen.append(copy.deepcopy([event["data"] for event in data["events"]]))
+            output = {"content": "ok"}
             if len(seen) == 1:
-                output = {"role": "assistant", "content": "", "tool_calls": [
-                    {"id": "one", "type": "function", "function": {"name": "mlld",
-                     "arguments": json.dumps({"source": "run cmd { printf '%04000d' 1 }"})}}]}
-            return {"output": output, "usage": {"input_tokens": 30}, "status": "completed",
+                args = {"source": "run cmd { printf '%04000d' 1 }"}
+                output = {"toolRequests": [{"toolCallId": "one", "name": "mlld", "arguments": args}]}
+            return {"model": data["model"], "messages": [output], "usage": {"inputTokens": 30},
                     "_provider_context_window": 200000, "_provider_context_tokens": 150000}
 
     monkeypatch.setattr(copilot, "Bridge", Bridge)

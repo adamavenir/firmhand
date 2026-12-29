@@ -13,7 +13,7 @@ from fake_providers import FakeChat
 from fakes import FakeResponses, say
 from firmhand import cli, connections, session, ui
 from firmhand.runtime import auth, providers
-from firmhand.runtime.agent import Agent
+from firmhand.host.stream import StreamingClient as Agent
 
 OPENAI, ANTHROPIC, OTHER = "sk-openai-made-up", "sk-ant-made-up", "sk-other-made-up"
 

@@ -92,6 +92,8 @@ def identity(host, credentials=None):
         data = auth.Store().load()
         active = data.get("active")
         account = data["accounts"].get(active)
+        if not account and credentials is None:
+            raise auth.NeedLogin("not signed in with ChatGPT; run `firmhand login`")
         if not account or (credentials is not None and account.get("access_token") != token):
             raise auth.NeedLogin(CHANGED)
         return kind, active

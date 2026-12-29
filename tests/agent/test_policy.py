@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 import fakes
+from legacy_fixtures import PrivatePolicyFixture
 from firmhand.host import driver as run
 from firmhand.host.workspace import Project
 from .support import history_events
@@ -52,9 +53,8 @@ export { @rules }
     server.script = [[fakes.call("mlld", 1, source='const .untrusted @x = "orchid"\nshow @x')],
                      [fakes.say("Done.")], [fakes.call("mlld", 2, source="show 2")], [fakes.say("Next.")]]
     with monkeypatch.context() as patch:
-        # Only the original driver knows how to write the pre-migration policy store.
-        patch.setattr(run.agent, "SessionHost", run.agent.Agent)
-        patch.setattr(Project, "execute", run.agent.Agent._run_mlld)
+        patch.setattr(run.agent.SessionHost, "_mlld_host", PrivatePolicyFixture._mlld_host, raising=False)
+        patch.setattr(Project, "execute", PrivatePolicyFixture._run_mlld)
         assert run.main() == 0
     directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
     assert fakes.meta(directory)["mlld_store"]

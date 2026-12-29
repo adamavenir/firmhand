@@ -367,7 +367,7 @@ def test_standalone_resume_guards(standalone, tmp_path):
     sid = invoke([fakes.say("First")])["session"]
     folder = tmp_path / ".firmhand/sessions" / sid
     invoke(resume="../" + sid, reject="Unknown session")
-    with run.agent.Agent(folder)._session_lock():
+    with run.agent.SessionHost(folder)._session_lock():
         invoke(resume=sid, reject="Session is busy")
     invoke(resume=sid, api_base=server.url + "/other", reject="--allow-account-change")
     path = folder / "transcript.json"

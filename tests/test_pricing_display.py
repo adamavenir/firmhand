@@ -4,15 +4,14 @@ from __future__ import annotations
 import io
 
 import pytest
+from legacy_fixtures import BillingReference
 from rich.console import Console
 
-from fakes import load_runtime
 from firmhand import ui
 
 
 def charge(tmp_path, model, usage, pricing=None):
-    mod = load_runtime(tmp_path / "s")
-    agent = mod.Agent(tmp_path / "s")
+    agent = BillingReference(tmp_path / "s")
     agent.cfg.update(model=model, pricing_per_token=pricing)
     agent.account({"usage": usage})
     return agent.meta
@@ -99,8 +98,7 @@ def test_context_edit_notice_reports_the_size_change():
 
 
 def test_plan_sign_in_cost_is_labelled_as_api_equivalent(tmp_path):
-    mod = load_runtime(tmp_path / "s")
-    agent = mod.Agent(tmp_path / "s")
+    agent = BillingReference(tmp_path / "s")
     agent.meta.update(input_tokens=1000, cost_usd=0.42, auth="chatgpt")
     assert "≈$0.42 at API prices" in ui.status_text(agent)
     agent.meta["auth"] = "api_key"

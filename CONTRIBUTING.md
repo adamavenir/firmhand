@@ -57,8 +57,8 @@ loads [AGENTS.md](AGENTS.md), and disclose AI assistance in the pull request tem
 ```
 agent/                   canonical mlld agent, providers, tool dispatch and conversation history
 src/firmhand/host/       Python hosts for the mlld loop; driver.console is the installed CLI entry point
-src/firmhand/runtime/    shared stdlib host primitives and the legacy Python runner used in task containers
-src/firmhand/cli.py      utility commands and legacy Python CLI; ui.py rendering; tui.py input and pickers;
+src/firmhand/runtime/    shared stdlib session, workspace and transport primitives
+src/firmhand/cli.py      utility commands; ui.py rendering; tui.py input and pickers;
                          session.py sessions and first-message context; export.py the HTML export
 src/firmhand/control.py  a session driven by a program; server.py and web/ the browser interface on top of it
 src/firmhand/mcp.py      MCP client behind `firmhand mcp`
@@ -69,9 +69,8 @@ tests/                   offline tests against scripted fake model APIs
 ```
 
 The installed CLI and streaming clients use `agent/loop.mld`. See [the agent README](agent/README.md) for
-the minimum mlld build. Benchmark containers copy `runtime/` alone and may have only Python 3.9 and no packages.
-Keep legacy behavior on `runtime.agent.Agent`, not on the shared `SessionHost` or `StreamHost` classes.
-Implement new agent behavior in mlld, not in the legacy runner.
+the minimum mlld build. Harbor stages the standalone launcher and packaged mlld project in task
+containers, not a second Python runner. Implement agent behavior in mlld, not in the host primitives.
 
 ## Reporting bugs
 

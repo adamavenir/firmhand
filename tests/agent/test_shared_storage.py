@@ -8,6 +8,7 @@ import pytest
 
 import fake_providers as api
 import fakes
+from legacy_fixtures import PrivatePolicyFixture
 from firmhand import session
 from firmhand.host import driver, sessions, stream
 from firmhand.host.workspace import Project
@@ -467,8 +468,8 @@ def test_web_migrates_existing_policy_influence(shared_session, monkeypatch):
                      [fakes.say("Second")]]
     with contextlib.closing(stream.StreamingClient(folder)) as web, monkeypatch.context() as patch:
         web.start()
-        patch.setattr(web, "_mlld_host", driver.agent.Agent._mlld_host.__get__(web), raising=False)
-        patch.setattr(Project, "execute", driver.agent.Agent._run_mlld)
+        patch.setattr(web, "_mlld_host", PrivatePolicyFixture._mlld_host.__get__(web), raising=False)
+        patch.setattr(Project, "execute", PrivatePolicyFixture._run_mlld)
         assert web.submit("first")[0] == "replied"
     assert fakes.meta(folder)["mlld_store"]
     with contextlib.closing(stream.StreamingClient(folder)) as web:

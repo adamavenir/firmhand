@@ -4,8 +4,9 @@ from __future__ import annotations
 import io
 from rich.console import Console
 
+from firmhand.host.stream import StreamingClient
 from firmhand import hooks, session, ui, usercommands
-from firmhand.runtime import agent as rt, auth
+from firmhand.runtime import auth
 
 
 def test_commands_come_from_files_skills_and_firmhand_and_expand_with_their_arguments(tmp_path, isolated_home):
@@ -43,7 +44,7 @@ def test_run_headless_uses_session_workdir_for_hooks_renderer_and_commands(tmp_p
     monkeypatch.setattr(hooks, "attach", lambda ag, sdir, wd: seen.setdefault("hook_cwd", wd))
     monkeypatch.setattr(session, "credentials_problem", lambda cfg: None)
     monkeypatch.setattr(
-        rt.Agent,
+        StreamingClient,
         "submit",
         lambda self, text, images=None, **_: (seen.setdefault("submitted", text), ("replied", "ok"))[1],
     )

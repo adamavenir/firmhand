@@ -42,7 +42,6 @@ def test_requests_are_rebuilt_exactly_failures_kept_and_edits_name_what_they_cut
     try:
         h = make_session(tmp_path, url)
         mod = load_runtime(h)
-        mod.RETRY_DELAY_S = 0.01
         assert mod.Agent(h).run() == 0
     finally:
         server.shutdown()
@@ -52,21 +51,23 @@ def test_requests_are_rebuilt_exactly_failures_kept_and_edits_name_what_they_cut
     r = calltrace.Reader(calltrace.trace_dir(h))
     assert sorted(r.requests) == [1, 2, 3, 4] and len(sent) == 4
     for n in r.requests:                                       # exactly the bytes that went over the wire
-        assert r.check(n) and json.dumps(r.body(n)).encode() == sent[n - 1]
+        assert r.check(n) and json.dumps(r.body(n), separators=(",", ":"), ensure_ascii=False).encode() == sent[n - 1]
     first = r.responses[1][0]
     assert not first["ok"] and first["status"] == 503 and "overloaded" in first["error"]
     assert r.requests[2]["keep"] == r.requests[2]["items"] and r.requests[2]["add"] == []   # the retry: same list
     assert r.output(4)[1]["content"][0]["text"] == "done " + "很长" * 3000      # nothing cut
     journal = [json.loads(line) for line in (h / "log" / "journal.jsonl").read_text().splitlines()]
     (ed,) = r.edits
-    assert ed["after"] == r.requests[4]["list"][:1] and len(ed["removed"]) > 3 and not ed["added"]
+    # The wire serializer orders object keys differently from the working file. Compare the resolved items.
+    assert [r.blobs[key] for key in ed["after"]] == r.body(4)["input"][:1]
+    assert len(ed["removed"]) > 3 and not ed["added"]
     assert all(x in r.blobs for x in ed["removed"])                                         # what was cut is kept
     assert next(e for e in journal if e["kind"] == "model_call")["request"] == 2
 
 
 def test_the_trace_command_lists_rebuilds_and_verifies(tmp_path, monkeypatch, capsys):
     from firmhand import cli, session
-    from firmhand.runtime.agent import Agent
+    from firmhand.host.stream import StreamingClient as Agent
     from fakes import FakeResponses, call
     srv = FakeResponses([[call("mlld", 1, source="run cmd { echo hi }")], [say("ok")]])
     try:

@@ -1,7 +1,6 @@
-"""Provider HTTP headers on the wire, including the standalone runtime copied into containers."""
+"""Provider HTTP headers on the wire, including requests from a fresh process."""
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import threading
@@ -12,14 +11,15 @@ import pytest
 
 from fake_providers import FakeChat, _Server
 from fakes import FakeResponses, make_session, meta, say, send_json
+from firmhand.host.stream import StreamingClient
 from firmhand import __version__, cli
 from firmhand.runtime import agent as runtime, auth, providers
 
 
 @pytest.mark.parametrize("provider", ["openai-chat", "openai-responses"])
 @pytest.mark.parametrize("stream", [False, True], ids=["json", "sse"])
-@pytest.mark.parametrize("standalone", [False, True], ids=["package", "standalone"])
-def test_provider_http_user_agent_passes_gateway_check(tmp_path, monkeypatch, provider, stream, standalone):
+@pytest.mark.parametrize("subprocess_mode", [False, True], ids=["package", "subprocess"])
+def test_provider_http_user_agent_passes_gateway_check(tmp_path, monkeypatch, provider, stream, subprocess_mode):
     if provider == "openai-chat":
         entry = {"content": "ok"}
         srv = FakeChat([entry if stream else ("json", entry)])
@@ -41,13 +41,12 @@ def test_provider_http_user_agent_passes_gateway_check(tmp_path, monkeypatch, pr
     monkeypatch.setattr(handler_class, "do_POST", check_user_agent)
     try:
         h = make_session(tmp_path, srv.url + "/v1", provider=provider, stream=stream)
-        if standalone:
-            result = subprocess.run([sys.executable, "-I", str(h / "src" / "agent.py")],
-                                    env={**os.environ, "FIRMHAND_SESSION": str(h)},
-                                    capture_output=True, text=True, timeout=20)
+        if subprocess_mode:
+            from fakes import run_runner
+            result = run_runner(h)
             assert result.returncode == 0, result.stderr
         else:
-            assert runtime.Agent(h).run() == 0
+            assert StreamingClient(h).run() == 0
     finally:
         srv.close()
     assert meta(h)["finish_summary"] == "ok"
@@ -73,7 +72,7 @@ def test_post_user_agent_preserves_explicit_headers_and_uses_running_version(tmp
     if header_name:
         headers[header_name] = expected = "custom-client/1.0"
     original_headers = dict(headers)
-    agent = runtime.Agent(tmp_path / "session")
+    agent = StreamingClient(tmp_path / "session")
     # Resuming a session from an older release must not misidentify the running client.
     agent.meta["version"] = "0.0.0"
     body = {"model": "fake", "stream": False}
@@ -95,7 +94,7 @@ def test_post_user_agent_does_not_hide_unrelated_forbidden_errors(tmp_path):
     srv = _Server(respond)
     try:
         with pytest.raises(providers.HTTPStatusError) as error:
-            providers._post(runtime.Agent(tmp_path / "session"), srv.url, {}, {}, None)
+            providers._post(StreamingClient(tmp_path / "session"), srv.url, {}, {}, None)
     finally:
         srv.close()
     assert error.value.status == 403 and "permission denied" in error.value.body
@@ -112,17 +111,18 @@ def test_mistral_hosted_deepseek_passes_strict_schema_and_tool_round_trip(tmp_pa
         return {"tool_calls": [("mlld", {"source": "run cmd { echo firmhand-check }"})]}
 
     srv = FakeChat([strict_reply, {"content": "ok"}])
-    post = providers._post
+    inputs = StreamingClient.request_inputs
 
-    def local_post(agent, url, *args, **kwargs):
-        assert url == "https://api.mistral.ai/v1/chat/completions"
-        return post(agent, srv.url + "/v1/chat/completions", *args, **kwargs)
+    def mistral_inputs(client, kind):
+        options, items = inputs(client, kind)
+        options["hostname"] = "api.mistral.ai"
+        return options, items
 
-    monkeypatch.setattr(providers, "_post", local_post)
+    monkeypatch.setattr(StreamingClient, "request_inputs", mistral_inputs)
     try:
-        h = make_session(tmp_path, "https://api.mistral.ai/v1", provider="openai-chat",
+        h = make_session(tmp_path, srv.url + "/v1", provider="openai-chat",
                          model="deepseek-v4-1-flash-1017", reasoning_effort=effort)
-        assert runtime.Agent(h).run() == 0
+        assert StreamingClient(h).run() == 0
     finally:
         srv.close()
     assert meta(h)["finish_summary"] == "ok"
@@ -174,7 +174,7 @@ def test_model_list_and_sign_in_requests_pass_the_gateway_check(gateway):
                     ("POST", "/oauth/token", f"firmhand/{__version__}")]
 
 
-def test_standalone_auth_requests_pass_the_gateway_check(gateway):
+def test_subprocess_mode_auth_requests_pass_the_gateway_check(gateway):
     url, seen = gateway
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import auth; "
             "auth.get_json(sys.argv[2] + '/v1/models'); auth.post_form(sys.argv[2] + '/oauth/token', {})")

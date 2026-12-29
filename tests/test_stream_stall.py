@@ -76,7 +76,6 @@ def stall_first(srv, head, beat):
 
 def quick(mod):
     """The runtime with the keep-alive limit at the silent one's (0.3 s here) and no wait before a retry."""
-    mod.RETRY_DELAY_S = 0.01
     mod._providers.KEEPALIVE_GRACE = 1
     return mod
 
@@ -171,6 +170,8 @@ def test_a_slow_reply_between_keepalives_is_not_cut(tmp_path, monkeypatch):
         for name, payload in srv.events([text("slow "), text("but "), text("all "), text("there")], "end_turn",
                                         "claude-opus-5-5"):
             self.wfile.write(_event(name, payload))
+            if name == "message_stop":
+                break
             for _ in range(2):
                 self.wfile.write(PING + COMMENT)
                 self.wfile.flush()
@@ -184,6 +185,10 @@ def test_a_slow_reply_between_keepalives_is_not_cut(tmp_path, monkeypatch):
         mod._providers.KEEPALIVE_GRACE = 4
         limit = mod._providers.stall_timeout(SimpleNamespace(cfg={"stream_idle_timeout_ms": 300}))
         assert mod.Agent(h).run() == 0
+        # Native readers finish at message_stop, without waiting for trailing pings.
+        deadline = time.monotonic() + 1
+        while not took and time.monotonic() < deadline:
+            time.sleep(0.01)
     finally:
         srv.close()
     assert limit == 1.2 and took[0] > limit, "the reply has to outlast the limit for this to show anything"

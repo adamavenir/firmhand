@@ -101,7 +101,9 @@ exe @nativePart(block) = [
     => { type: "text", text: @block.text, ...@mark }
   ]
   if !["image_url", "input_image", "image"].includes(@block.type) [ => @block ]
-  if @block.type == "image_url" && @block.image_url.url.isString() && @block.image_url.url [ => @block ]
+  if @block.type == "image_url" && @block.image_url.isObject() [
+    if @block.image_url.url.isString() && @block.image_url.url [ => @block ]
+  ]
   let @image = @imageUrl(@block)
   if !@image.url.isString() || !@image.url [
     => { type: "text", text: "[harness] image not sent: missing or invalid image URL or source.", ...@mark }

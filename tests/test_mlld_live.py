@@ -42,7 +42,7 @@ for line in sys.stdin:
     finally:
         srv.close()
     result = next(i["output"] for i in transcript(h) if i.get("type") == "function_call_output")
-    assert "public[REDACTED]" in result and f"[exit {int(fail)}" in result
+    assert result == "[withheld: secret]"
     assert "orchid" not in json.dumps(srv.requests)
     assert all(b"orchid" not in path.read_bytes() for path in (h / "log").rglob("*") if path.is_file())
     journal = [json.loads(line) for line in (h / "log/journal.jsonl").read_text().splitlines()]
@@ -116,11 +116,18 @@ def test_cancel_agent_reuses_live_process(tmp_path, installed_mlld):
     mod = load_runtime(h)
     agent = mod.Agent(h)
     agent.start()
+    from firmhand.host.workspace import WorkspaceTools
+    tools = WorkspaceTools()
+    tools.host = agent
+
+    def execute(args, number):
+        return agent.execute_script(args, number, tools.dispatch)
+
     stopped = threading.Event()
 
     def run():
         with pytest.raises(mod.Cancelled):
-            agent.tool_mlld({"source": 'show "ready"\nrun cmd { sleep 10 }'}, 1)
+            execute({"source": 'show "ready"\nrun cmd { sleep 10 }'}, 1)
         stopped.set()
 
     thread = threading.Thread(target=run)
@@ -135,7 +142,7 @@ def test_cancel_agent_reuses_live_process(tmp_path, installed_mlld):
         thread.join(4)
         assert stopped.is_set()
         agent.reset_cancel()
-        assert agent.tool_mlld({"source": 'show "after"'}, 2).startswith("after\n[exit 0")
+        assert execute({"source": 'show "after"'}, 2).startswith("after\n[exit 0")
         assert agent._live.proc is proc
     finally:
         agent.close()

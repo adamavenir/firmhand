@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import base64
-import importlib.util
+from types import SimpleNamespace
 import json
 import os
 import shutil
@@ -24,12 +24,21 @@ TEST_PRICING = {"input": 1e-5, "cached_input": 1e-6, "output": 5e-5}
 
 
 def load_runtime(session: Path):
-    os.environ["FIRMHAND_SESSION"] = str(session)
-    spec = importlib.util.spec_from_file_location("firmhand_runtime_under_test", RUNTIME / "agent.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["firmhand_runtime_under_test"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    """Expose the live mlld client under the historical fixture name, without mutating the runtime module."""
+    from firmhand.host.stream import StreamingClient
+    from firmhand.runtime import agent
+
+    return SimpleNamespace(**vars(agent), Agent=StreamingClient)
+
+
+def approve_transfer(client):
+    from firmhand.host.transfer import Confirmation
+    try:
+        client.destination.authorize(client, None)
+    except Confirmation as exc:
+        client.destination.authorize(client, exc.challenge)
+    else:
+        raise AssertionError("No confirmation for provider switch")
 
 
 def send_json(handler, status, payload, headers=None):
@@ -128,7 +137,7 @@ def say(text):
 
 
 def make_session(tmp_path: Path, url: str, **config) -> Path:
-    """A session dir as container mode lays it out: src/ (the runtime), prompt.md, task.md, config.json."""
+    """A pre-migration session including the old src/ snapshot and task.md."""
     h = tmp_path / "session"
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
@@ -143,8 +152,9 @@ def make_session(tmp_path: Path, url: str, **config) -> Path:
 
 
 def run_runner(h: Path, timeout=120) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(h / "src" / "run.sh")], env={**os.environ, "FIRMHAND_SESSION": str(h)},
-                          capture_output=True, text=True, timeout=timeout)
+    entry = "from firmhand.host.stream import StreamingClient; raise SystemExit(StreamingClient().run())"
+    env = {**os.environ, "FIRMHAND_SESSION": str(h)}
+    return subprocess.run([sys.executable, "-c", entry], env=env, capture_output=True, text=True, timeout=timeout)
 
 
 def expected_prompt(h: Path, image_part: str = "an input_image part") -> str:

@@ -88,7 +88,6 @@ def test_failure_inside_the_stream(tmp_path, code, retried):
     try:
         h = make_session(tmp_path, url)
         mod = load_runtime(h)
-        mod.RETRY_DELAY_S = 0.01
         rc = mod.Agent(h).run()
     finally:
         server.shutdown()
@@ -116,7 +115,6 @@ def test_a_stream_that_ends_early_is_retried(tmp_path):
     try:
         h = make_session(tmp_path, url)
         mod = load_runtime(h)
-        mod.RETRY_DELAY_S = 0.01
         assert mod.Agent(h).run() == 0
     finally:
         server.shutdown()
@@ -234,15 +232,14 @@ def test_an_unreadable_response_is_retried_once_then_reported(tmp_path):
 
     server, url = serve(Handler)
     try:
-        h = make_session(tmp_path, url, stream=False)
+        h = make_session(tmp_path, url, stream=False, stream_max_retries=1)
         mod = load_runtime(h)
-        mod.RETRY_DELAY_S = 0.01
         assert mod.Agent(h).run() == 1
     finally:
         server.shutdown()
         server.server_close()
     assert len(hits) == 2
-    assert meta(h)["status"] == "error" and "could not be parsed" in meta(h)["finish_summary"]
+    assert meta(h)["status"] == "error" and "before the reply was finished" in meta(h)["finish_summary"]
 
 
 def test_an_https_request_reaches_the_network_on_every_python():

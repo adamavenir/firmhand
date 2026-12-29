@@ -43,7 +43,8 @@ from rich.text import Text
 from firmhand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, session,
                       style, tui, usercommands)
 from firmhand.runtime import auth, providers
-from firmhand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
+from firmhand.host.stream import StreamingClient
+from firmhand.runtime.agent import Cancelled, SessionBusy, image_part, plan_signs
 from firmhand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from firmhand.terminal_theme import TerminalTheme
 
@@ -183,7 +184,7 @@ def viewed_note(viewed: list[dict[str, Any]]) -> str:
     return f"{len(viewed)} image{'s' if len(viewed) != 1 else ''} · {shown}"
 
 
-def cost_text(agent: Agent, long: bool = True) -> str:
+def cost_text(agent: StreamingClient, long: bool = True) -> str:
     return session_cost(agent.meta, long)
 
 
@@ -203,7 +204,7 @@ def usage_text(m: dict[str, Any]) -> str:
             f"out {m['output_tokens']:,}" + (f" · {price}" if price else ""))
 
 
-def status_text(agent: Agent) -> str:
+def status_text(agent: StreamingClient) -> str:
     m, cfg = agent.meta, agent.cfg
     cached = f" ({100 * m['cached_tokens'] / m['input_tokens']:.0f}% cached)" if m["input_tokens"] else ""
     cost = f" · {cost_text(agent)}" if cost_text(agent) else ""
@@ -214,7 +215,7 @@ def status_text(agent: Agent) -> str:
             f"session in {kfmt(m['input_tokens'])}{cached} out {kfmt(m['output_tokens'])}{cost}")
 
 
-def context_share(agent: Agent) -> float | None:
+def context_share(agent: StreamingClient) -> float | None:
     """The share of the context window the last request used, or None before the first one."""
     window, used = agent.cfg.get("context_window"), agent.meta.get("last_context_tokens") or 0
     return min(1.0, used / window) if window and used else None
@@ -224,7 +225,7 @@ def footer_cost(m: dict[str, Any]) -> str:
     return session_cost(m, long=False) if m.get("cost_usd", 0) >= 0.01 else ""
 
 
-def footer_parts(agent: Agent) -> tuple[str, str]:
+def footer_parts(agent: StreamingClient) -> tuple[str, str]:
     """The footer around its context bar: model and effort before it, cost after."""
     cfg = agent.cfg
     return f"{cfg.get('model')} · {cfg.get('reasoning_effort')}", footer_cost(agent.meta)
@@ -270,7 +271,7 @@ def service_text(cfg: dict[str, Any], kind: str = "") -> str:
 NAME_A_KEY = "--api-key-env names one"     # ends what plan_text says of another address that is sent no key
 
 
-def plan_text(agent: Agent) -> str:
+def plan_text(agent: StreamingClient) -> str:
     """How this session signs its requests: which credential, and the service when it is not the provider's own
     (a gateway). Its words match /status's list of credentials, so the two never seem to disagree."""
     provider = str(agent.cfg.get("provider") or "openai-responses")
@@ -1486,7 +1487,7 @@ class Interactive(PasteBuffer):
 
     def open(self, session_dir: Path) -> None:
         self.dir = session_dir
-        self.agent = Agent(session_dir)
+        self.agent = StreamingClient(session_dir)
         self.agent.log_to_stderr = False
         self.agent.login_hint = "/login"           # a failed sign-in is fixed from here, without leaving
         self.agent.observer = self.observe
@@ -3328,9 +3329,9 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
                  overrides: dict[str, Any] | None = None) -> tuple[int, str]:
     """Run a session without the interface. A new one works on its task.md; with *message* an earlier one gets that
     as its next message (*overrides*: the model and effort for this run) and ends when the model replies."""
-    agent = Agent(session_dir)
+    agent = StreamingClient(session_dir)
     agent.log_to_stderr = False
-    # Agent.__init__ keeps DEFAULT_CONFIG["workdir"] ("/app") until start()/run() reads config.json.
+    # StreamingClient.__init__ keeps DEFAULT_CONFIG["workdir"] ("/app") until start()/run() reads config.json.
     try:
         saved_cfg = json.loads((session_dir / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):

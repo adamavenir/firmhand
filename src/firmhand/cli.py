@@ -60,7 +60,7 @@ def reasoning_round_trip(token: str, model: str, api_base: str) -> tuple[bool, s
                 "reasoning": {"effort": "high"}, "include": ["reasoning.encrypted_content"], "input": items}
         req = urllib.request.Request(f"{api_base.rstrip('/')}/responses", data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
-                                              "User-Agent": runtime.Agent.user_agent})
+                                              "User-Agent": runtime.StreamHost.user_agent})
         with urllib.request.urlopen(req, timeout=300) as resp:
             return runtime.read_stream(resp)
 
@@ -589,7 +589,8 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
             # Nobody is asked here, so without this line the project's instructions would just quietly be missing.
             print(UNTRUSTED_HEADLESS, file=sys.stderr)
         d = session.create(cwd, interactive=False, overrides=overrides)
-        agent = runtime.Agent(d)
+        from firmhand.host.stream import StreamingClient
+        agent = StreamingClient(d)
         agent.load_config()
         problem = session.credentials_problem(agent.cfg)
         if problem:                                  # before any request: the service would only answer 401

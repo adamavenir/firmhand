@@ -507,6 +507,35 @@ class StreamingClient(agent.StreamHost):
 
         super().load_transcript_if_edited(when, merge=merge, raw=raw)
 
+    def run(self):
+        # Bind the destination while the new session is still empty, before run_task seeds task.md.
+        preflight_error = False
+
+        def start():
+            nonlocal preflight_error
+            resumed = self.start()
+            try:
+                self.before_submit()
+            except (auth.NeedLogin, providers.RequestConfigError) as exc:
+                if resumed:
+                    raise
+                # Do not seed a task or contact a provider after a failed preflight.
+                self.finish("error", str(exc))
+                preflight_error = True
+                raise
+            return resumed
+
+        def turn():
+            status, reply = self.run_turn()
+            return ("done" if status == "replied" else status), reply
+
+        try:
+            return self.run_task(start, turn)
+        except (auth.NeedLogin, providers.RequestConfigError):
+            if not preflight_error:
+                raise
+            return 1
+
     def run_turn(self, interactive=False):
         if not self.destination.tag:
             self.before_submit()
@@ -655,6 +684,8 @@ class StreamTurn(WorkspaceTools):
         if reply.get("status") == "interrupted":
             raise providers.StreamInterrupted("the stream ended before a complete reply")
         if reply.get("status") == "network":
+            if reply.get("refused"):
+                raise ConnectionRefusedError("connection refused")
             raise TimeoutError("provider connection failed")
         if reply.get("category") == "provider":
             code = reply.get("code")

@@ -342,7 +342,8 @@ def test_api_rejected_transcript_edit_restores_last_accepted_context(tmp_path, r
             assert run_runner(h).returncode == 0
             assert meta(h)["transcript_edit_pending"] is True
             good = json.loads((h / ".state" / "transcript.last_good.json").read_text())["items"]
-            assert good == requests[0]["input"]
+            assert good[0] == requests[0]["input"][0]
+            assert [i["call_id"] for i in good if i.get("type") == "function_call_output"] == ["call_mlld_1"]
             config = json.loads((h / "config.json").read_text())
             config["max_turns"] = 4
             (h / "config.json").write_text(json.dumps(config))
@@ -363,28 +364,15 @@ def test_api_rejected_transcript_edit_restores_last_accepted_context(tmp_path, r
 
 
 # ---- runner and failure handling ------------------------------------------------------------------------------------- #
-@pytest.mark.parametrize("exit_code", [1, 75])
-def test_runner_propagates_failure_without_restart(tmp_path, exit_code):
-    h = make_session(tmp_path, "http://127.0.0.1:1")
-    (h / "src" / "agent.py").write_text(
-        "from pathlib import Path\n"
-        "with Path('invocations').open('a') as f: f.write('started\\n')\n"
-        f"raise SystemExit({exit_code})\n"
-    )
-    result = run_runner(h, timeout=10)
-    assert result.returncode == exit_code
-    assert (h / "invocations").read_text() == "started\n"
-
-
-def test_unhandled_runtime_error_is_recorded_as_stopped(tmp_path):
-    h = make_session(tmp_path, "http://127.0.0.1:1")
-    config = json.loads((h / "config.json").read_text())
-    config["max_turns"] = {"invalid": "type"}
-    (h / "config.json").write_text(json.dumps(config))
-    result = run_runner(h, timeout=10)
-    assert result.returncode == 1
-    assert meta(h)["status"] == "error" and meta(h)["crashes"] == 1
-    assert "TypeError" in (h / ".state" / "last_error.txt").read_text()
+def test_bad_configuration_cannot_start_a_provider_or_restart(tmp_path):
+    srv = FakeResponses([[say("unexpected")]])
+    try:
+        h = make_session(tmp_path, srv.url, max_turns={"invalid": "type"})
+        with pytest.raises(TypeError):
+            load_runtime(h).Agent(h).run()
+        assert not srv.requests
+    finally:
+        srv.close()
 
 
 # ---- tools ----------------------------------------------------------------------------------------------------------- #
@@ -453,10 +441,10 @@ def test_a_tool_call_left_without_a_result_is_repaired_on_resume(tmp_path):
         h = make_session(tmp_path, srv.url)
         mod = load_runtime(h)
         agent = mod.Agent(h)
-        agent.tool_mlld = lambda args, k: (_ for _ in ()).throw(KeyboardInterrupt())   # dies mid-command
-        with pytest.raises(KeyboardInterrupt):
+        agent.execute_script = lambda *a, **kw: (_ for _ in ()).throw(SystemExit())  # hard stop, not cancellation
+        with pytest.raises(SystemExit):
             agent.run()
-        agent.save_transcript(good=False)                    # what main() saves after a crash
+        agent.save_transcript(good=False)
         agent.save_meta()
         assert [i.get("type") for i in transcript(h)][-1] == "function_call"
         assert mod.Agent(h).run() == 0

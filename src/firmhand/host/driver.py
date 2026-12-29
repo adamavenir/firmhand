@@ -1296,7 +1296,7 @@ def console():
             return cli.main(args)
         except (Stop, HistoryError, OSError) as exc:
             sys.exit(str(exc))
-    # The legacy CLI interprets any other positional argument as a prompt for its Python agent.
+    # Delegate only utility commands. Positional prompts belong to the console driver.
     if args and args[0] in ("--version", "models", "trace", "acp", "web", "stats", "doctor", "gc", "update", "check"):
         from firmhand.cli import main as command
         return command(args)
