@@ -460,6 +460,39 @@ def test_standalone_keyed_transfer(standalone, tmp_path):
     assert reply["answer"] == "Second" and "First" in str(server.requests[-1]["input"])
 
 
+def test_standalone_recovers_unmatched_dispatch(standalone, tmp_path, monkeypatch):
+    server, invoke = standalone
+    home = tmp_path / ".firmhand"
+    home.mkdir(exist_ok=True)
+    # Keep the hosted tape inside this fixture even when TMPDIR is inside a checkout.
+    (home / "mlld-config.json").write_text("{}")
+    cfg = dict(provider="openai-responses", auth="none", api_base=server.url, model="local")
+    (home / "config.json").write_text(json.dumps(cfg))
+    server.script = [[fakes.call("mlld", i, source='output "again" to "effects.txt"') for i in (1, 2)]]
+
+    record = run.History.call
+
+    def transport_id(history, call):
+        # Reproduce a different bridge ID on a valid tape, not a modified tape file.
+        row, = call["records"]
+        record(history, dict(call, call_id="transport", records=[dict(row, toolUseId="transport")]))
+
+    monkeypatch.setattr(run.History, "call", transport_id)
+
+    def stop(*args):
+        Path("effects.txt").write_text("ran once")
+        raise run.HistoryError("interrupted")
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", stop)
+    assert run.main() == 1
+    folder, = (home / "sessions").iterdir()
+    result = invoke([fakes.say("Recovered")], resume=folder.name)
+    assert result["usage"]["totals"]["model_calls"] == 2
+    first, second = outputs(server)
+    assert "Outcome unknown" in first and "Outcome unknown" in second
+    assert Path("effects.txt").read_text() == "ran once"
+
+
 def test_standalone_recovers_hosted_batch(standalone, tmp_path, monkeypatch):
     server, invoke = standalone
     home = tmp_path / ".firmhand"

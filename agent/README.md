@@ -156,7 +156,8 @@ checkpoint unchanged.
 
 If the launcher is killed mid-batch, `--resume` reconstructs it from native tape events before accepting a new
 prompt. A recorded dispatch without a result has an **unknown outcome**: the script might still be running.
-Check the workspace and running processes before resuming. A call with no dispatch is marked not started.
+Check the workspace and running processes before resuming. Only the untouched suffix of an ordered batch is marked
+not started. Unmatched dispatch IDs leave missing outcomes unknown; recovery never retries a script.
 `--history` and `--fork` see only completed checkpoints until `--resume` saves the recovered turn. A session
 that stopped before its first reply or batch record has no turn to recover.
 

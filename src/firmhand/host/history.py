@@ -165,7 +165,12 @@ class History:
                 raise HistoryError("Invalid protected tool outcome")
         elif mlldlive._secret(record) or record.get("error" if plan["failed"] else "value") != item["output"]:
             raise HistoryError("Inconsistent tool outcome")
-        self.record(plan["records"])
+        records = plan["records"]
+        if event.get("kind") == "skipped":
+            # A gate skip has no dispatch intent. Bind its receipt without inventing a tool call.
+            marker = dict(kind="event", type="firmhand.skip", data=dict(id=key))
+            records = [marker, record]
+        self.record(records)
         return item, event
 
     def redact(self, items):

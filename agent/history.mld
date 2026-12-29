@@ -68,16 +68,33 @@ exe @branch(query, end, name, source, totals) = [
 
 >> A tool_call records dispatch intent, not proof that a process finished or even started.
 exe @recover(query, batch, tail, restored) = [
-  let @calls = @tail.filter(@item.type == "tool_call").map(@item.payload.tool_use_id)
-  let @results = @tail.filter(@item.type == "tool_result" || @item.type == "tool_failed")
+  >> The host journals intent before each effect and settlement before advancing a slot. A bridge ID
+  >> outside this ordered prefix cannot be used to infer that an unmatched slot never ran.
+  let @kinds = ["tool_call", "firmhand.skip", "tool_result", "tool_failed"]
+  let @events = @tail.filter(@kinds.includes(@item.type))
+  let @results = @events.filter(@item.type == "tool_result" || @item.type == "tool_failed")
+  let @ids = for @e in @events => @e.type == "firmhand.skip" ? @e.payload.data.id : @e.payload.tool_use_id
+  let @ordered = for @event in @events [
+    let @i = @mx.for.index
+    let @slot = (@i - (@i % 2)) / 2
+    let @id = @batch.ids.at(@slot)
+    let @startsSlot = @event.type == "tool_call" || @event.type == "firmhand.skip"
+    => @id != null && @ids[@i] == @id && @startsSlot == (@i % 2 == 0)
+  ]
+  let @clean = @ordered.every(@item == true)
   let @outputs = for @id in @batch.ids [
-    let @result = @results.find(@item.payload.tool_use_id == @id)
-    let @part = @result ? @items(@result, [], null) : []
-    let @text = match [
-      @calls.includes(@id) => "Agent stopped. Outcome unknown; the script may still be running or have changed files."
-      * => "Not started: the agent stopped before dispatch."
+    let @at = @mx.for.index * 2
+    let @pair = @ids.filter(@item == @id)
+    let @unique = @batch.ids.filter(@item == @id).length == 1
+    if @unique && @pair.length == 2 && @ordered.at(@at) && @ordered.at(@at + 1) [
+      let @parts = @items(@events.at(@at + 1), [], null)
+      if @parts[0].output.isString() [ => @parts[0] ]
     ]
-    => @result ? @part[0] : { type: "function_call_output", call_id: @id, output: @text }
+    let @text = match [
+      @clean && @unique && !@pair.length => "Not started: the agent stopped before dispatch."
+      * => "Agent stopped. Outcome unknown; the script may still be running or have changed files."
+    ]
+    => { type: "function_call_output", call_id: @id, output: @text }
   ]
   let @hidden = @results.filter(@item.payload.result_withheld == "secret").map(@item.payload.tool_use_id)
   let @count = @history.select({ ...@query, type: "tool_call" }).length

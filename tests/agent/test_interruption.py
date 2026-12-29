@@ -337,6 +337,35 @@ def test_workspace_result_reports_steering_before_next_tool(launch, monkeypatch,
     assert context[-1]["content"][0]["text"] == "Report instead."
 
 
+def test_recover_redirected_batch(launch, monkeypatch, tmp_path):
+    server, _ = launch
+    server.script = [[fakes.call("mlld", i, source=f"show {i}") for i in (1, 2, 3)], [fakes.say("Recovered.")]]
+    waiting = []
+    original = run.History.result
+
+    def tool(self, args, number):
+        assert number == 1
+        waiting.append(["Redirect."])
+        return "Finished."
+
+    def stop_after_skip(self, key, plan):
+        result = original(self, key, plan)
+        if plan["event"]["kind"] == "skipped":
+            raise run.HistoryError("lost acknowledgement")
+        return result
+
+    monkeypatch.setattr(run.Driver, "tool_mlld", tool)
+    monkeypatch.setattr(run, "read_steering", lambda: waiting.pop() if waiting else [])
+    monkeypatch.setattr(run.History, "result", stop_after_skip)
+    assert chat(monkeypatch, "Start.\n") == 1
+    directory, = (tmp_path / ".firmhand" / "sessions").iterdir()
+    assert run.main(["--resume", directory.name, "-p", "continue"]) == 0
+    items = server.requests[-1]["input"]
+    first, second, third = [i["output"] for i in items if i.get("type") == "function_call_output"]
+    assert first == "Finished." and "redirected" in second and "Not started" in third
+    assert fakes.meta(directory)["tool_calls"] == 1
+
+
 def test_steering_at_last_tool_after_edit_resets_turn_budget(launch, tmp_path, monkeypatch, updates):
     server, _ = launch
     server.script = [[fakes.call("mlld", 1, source="show 1")], [fakes.say("Done.")]]
